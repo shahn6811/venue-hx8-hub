@@ -20,7 +20,7 @@ BACKUPS_PREMIGRATION_DIR = BACKUPS_DIR / "pre_migration"
 LOGS_DIR = DATA_DIR / "logs"
 
 HOST = os.environ.get("TELEMETRY_HOST", "127.0.0.1")
-PORT = int(os.environ.get("TELEMETRY_PORT", "5000"))
+PORT = int(os.environ.get("TELEMETRY_PORT") or os.environ.get("PORT") or "5000")
 DEBUG = os.environ.get("TELEMETRY_DEBUG", "false").lower() in ("1", "true", "yes")
 
 DEFAULT_SETTINGS = {
