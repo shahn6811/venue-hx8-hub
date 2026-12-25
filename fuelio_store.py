@@ -1,0 +1,1535 @@
+"""
+Fuelio Free + Pro companion store sharing the same SQLite database as TelemetryStore.
+
+Provides:
+- Multi-vehicle management (configurable default vehicle via environment variables)
+- Exact Fuelio fuel consumption math (full, partial, missed previous, first full after missed)
+- Receipt/photo attachments (stored locally in data/uploads/)
+- Cost & Income Log (Pro) with Fuelio categories, repeat rules & TCO
+- Reminders (Pro) unified across custom, recurring costs & Hyundai maintenance
+- Visited & Favorite Petrol Stations directory
+- 12 Fuelio Period presets, Trends, Weekly/Monthly Trip Reports (Pro), Year in Review
+- Manual & Fuelio Trip Log integration alongside live Bluelink journeys
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import sqlite3
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+import uuid
+
+from db_manager import connect_sqlite, get_db_lock
+from fuelio_importer import fuel_type_label, parse_fuelio_csv
+
+logger = logging.getLogger("venue_hub")
+
+
+def _opt_nonneg(payload: Dict[str, Any], key: str) -> Optional[float]:
+    val = payload.get(key)
+    if val in (None, ""):
+        return None
+    f = float(val)
+    if not math.isfinite(f) or f < 0:
+        raise ValueError(f"{key} must be a non-negative finite number.")
+    return f
+
+
+def _csv_safe(val: Any) -> Any:
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + val
+    return val
+
+from time_utils import FMT, IST, now_ist as _now_ist, now_ist_str as _now_str, parse_dt as _parse_dt
+
+PERIOD_CHOICES = [
+    ("all", "All time"),
+    ("ytd", "Year-To-Date"),
+    ("prev_year", "Previous year"),
+    ("this_month", "This month"),
+    ("prev_month", "Previous month"),
+    ("30d", "Last 30 days"),
+    ("3m", "Last 3 months"),
+    ("6m", "Last 6 months"),
+    ("12m", "Last 12 months"),
+    ("today", "Today"),
+    ("yesterday", "Yesterday"),
+    ("since_fill", "Since last fill-up"),
+]
+
+DEFAULT_COST_CATEGORIES = [
+    (1, "Service", 1, "#9E9E9E"),
+    (2, "Maintenance", 2, "#FFC107"),
+    (3, "Insurance", 3, "#64748B"),
+    (4, "Registration", 4, "#E91E63"),
+    (5, "Parking", 5, "#38BDF8"),
+    (6, "Wash", 6, "#22D3EE"),
+    (7, "Tolls", 7, "#818CF8"),
+    (8, "Tickets/Fines", 8, "#F87171"),
+    (9, "Tuning", 9, "#B71C1C"),
+]
+
+DEFAULT_TRIP_CATEGORIES = [
+    (1, "Private"),
+    (2, "Work"),
+]
+
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, col: str, ddl: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+
+def _period_bounds(period: str, last_fill_time: Optional[str]) -> Tuple[Optional[datetime], Optional[datetime]]:
+    now = _now_ist()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "today":
+        return today_start, now
+    if period == "yesterday":
+        return today_start - timedelta(days=1), today_start - timedelta(seconds=1)
+    if period == "this_month":
+        return today_start.replace(day=1), now
+    if period == "prev_month":
+        first_this = today_start.replace(day=1)
+        last_prev = first_this - timedelta(seconds=1)
+        return last_prev.replace(day=1, hour=0, minute=0, second=0, microsecond=0), last_prev
+    if period == "ytd":
+        return today_start.replace(month=1, day=1), now
+    if period == "prev_year":
+        return today_start.replace(year=now.year - 1, month=1, day=1), today_start.replace(year=now.year, month=1, day=1) - timedelta(seconds=1)
+    if period == "30d":
+        return now - timedelta(days=30), now
+    if period == "3m":
+        return now - timedelta(days=90), now
+    if period == "6m":
+        return now - timedelta(days=182), now
+    if period == "12m":
+        return now - timedelta(days=365), now
+    if period == "since_fill":
+        return _parse_dt(last_fill_time), now
+    return None, None
+
+
+class FuelioStore:
+    def __init__(self, db_path: Path, seed_csv_path: Optional[Path] = None) -> None:
+        self.db_path = db_path
+        self.uploads_dir = db_path.parent / "uploads"
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        self.seed_csv_path = seed_csv_path
+        self._lock = get_db_lock(self.db_path)
+        self._init_schema()
+        if self.seed_csv_path and self.seed_csv_path.exists():
+            self._auto_import_seed()
+
+    def _connect(self) -> sqlite3.Connection:
+        return connect_sqlite(self.db_path, timeout=20.0)
+
+    def _init_schema(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS vehicles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    make TEXT DEFAULT 'Hyundai',
+                    model TEXT DEFAULT 'Venue HX8',
+                    year INTEGER DEFAULT 2026,
+                    plate TEXT DEFAULT '',
+                    tank_capacity_l REAL DEFAULT 45.0,
+                    fuel_type_default TEXT DEFAULT 'Petrol',
+                    insurance TEXT DEFAULT '',
+                    description TEXT DEFAULT '',
+                    is_active INTEGER DEFAULT 1
+                );
+
+                CREATE TABLE IF NOT EXISTS cost_categories (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    priority INTEGER DEFAULT 10,
+                    color TEXT DEFAULT '#64748B'
+                );
+
+                CREATE TABLE IF NOT EXISTS costs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vehicle_id INTEGER DEFAULT 1,
+                    title TEXT NOT NULL,
+                    event_time TEXT NOT NULL,
+                    odometer_km REAL,
+                    category_id INTEGER DEFAULT 1,
+                    amount REAL NOT NULL DEFAULT 0.0,
+                    is_income INTEGER DEFAULT 0,
+                    notes TEXT,
+                    repeat_odo INTEGER DEFAULT 0,
+                    repeat_months INTEGER DEFAULT 0,
+                    remind_odo REAL,
+                    remind_date TEXT,
+                    external_guid TEXT UNIQUE
+                );
+
+                CREATE TABLE IF NOT EXISTS trip_categories (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    guid TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vehicle_id INTEGER DEFAULT 1,
+                    title TEXT NOT NULL,
+                    category TEXT DEFAULT 'Service',
+                    due_odo_km REAL,
+                    due_date TEXT,
+                    repeat_km INTEGER DEFAULT 0,
+                    repeat_months INTEGER DEFAULT 0,
+                    completed INTEGER DEFAULT 0,
+                    notes TEXT,
+                    created_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS fav_stations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    brand TEXT,
+                    lat REAL,
+                    lon REAL,
+                    address TEXT,
+                    notes TEXT,
+                    last_price_l REAL,
+                    created_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS attachments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    target_type TEXT NOT NULL,
+                    target_id INTEGER NOT NULL,
+                    filename TEXT NOT NULL,
+                    original_name TEXT,
+                    mime_type TEXT,
+                    created_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS geofences (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    radius_m INTEGER DEFAULT 250,
+                    category TEXT DEFAULT 'place',
+                    created_at TEXT
+                );
+                """
+            )
+
+            # Safe migrations on existing telemetry_store tables
+            refuel_cols = {
+                "vehicle_id": "INTEGER DEFAULT 1",
+                "full_tank": "INTEGER DEFAULT 1",
+                "missed_prev": "INTEGER DEFAULT 0",
+                "fuel_type": "TEXT DEFAULT 'Petrol'",
+                "fuel_type_code": "TEXT DEFAULT '106'",
+                "discount": "REAL DEFAULT 0.0",
+                "tank_before_pct": "INTEGER",
+                "lat": "REAL",
+                "lon": "REAL",
+                "city": "TEXT",
+                "weather_temp_c": "REAL",
+                "weather_desc": "TEXT",
+                "exclude_distance": "REAL DEFAULT 0.0",
+                "fuelio_uid": "TEXT",
+                "station_id": "INTEGER",
+                "status": "TEXT DEFAULT 'confirmed'",
+                "range_before_km": "INTEGER",
+                "range_after_km": "INTEGER",
+            }
+            for col, ddl in refuel_cols.items():
+                _ensure_column(conn, "refuel_events", col, ddl)
+
+            journey_cols = {
+                "vehicle_id": "INTEGER DEFAULT 1",
+                "source": "TEXT DEFAULT 'bluelink'",
+                "title": "TEXT",
+                "start_name": "TEXT",
+                "end_name": "TEXT",
+                "trip_cost": "REAL",
+                "trip_cost_km": "REAL",
+                "category_id": "INTEGER",
+                "external_guid": "TEXT",
+            }
+            for col, ddl in journey_cols.items():
+                _ensure_column(conn, "journeys", col, ddl)
+
+            # Dedicated external_trips table so Bluelink rebuild_journeys() NEVER wipes Fuelio/manual trips!
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS external_trips (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vehicle_id INTEGER DEFAULT 1,
+                    source TEXT NOT NULL DEFAULT 'fuelio',
+                    title TEXT,
+                    label TEXT,
+                    notes TEXT,
+                    start_name TEXT,
+                    start_lat REAL,
+                    start_lon REAL,
+                    start_time TEXT NOT NULL,
+                    start_odo_km REAL,
+                    end_name TEXT,
+                    end_lat REAL,
+                    end_lon REAL,
+                    end_time TEXT NOT NULL,
+                    end_odo_km REAL,
+                    distance_km REAL DEFAULT 0.0,
+                    duration_min REAL DEFAULT 0.0,
+                    avg_speed_kmh REAL,
+                    max_speed_kmh REAL,
+                    trip_cost REAL DEFAULT 0.0,
+                    trip_cost_km REAL DEFAULT 0.0,
+                    category_id INTEGER,
+                    external_guid TEXT UNIQUE
+                )
+                """
+            )
+
+            # Seed default cost categories & trip categories
+            for cid, name, prio, color in DEFAULT_COST_CATEGORIES:
+                conn.execute(
+                    "INSERT OR IGNORE INTO cost_categories (id, name, priority, color) VALUES (?, ?, ?, ?)",
+                    (cid, name, prio, color),
+                )
+            for cid, name in DEFAULT_TRIP_CATEGORIES:
+                conn.execute(
+                    "INSERT OR IGNORE INTO trip_categories (id, name) VALUES (?, ?)",
+                    (cid, name),
+                )
+
+            # Ensure at least one vehicle exists (no personal plate hardcoded)
+            if conn.execute("SELECT COUNT(*) AS c FROM vehicles").fetchone()["c"] == 0:
+                conn.execute(
+                    "INSERT INTO vehicles (name, make, model, year, plate, tank_capacity_l, fuel_type_default, is_active) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'Petrol', 1)",
+                    (
+                        os.environ.get("DEFAULT_VEHICLE_NAME", "My Vehicle"),
+                        os.environ.get("DEFAULT_VEHICLE_MAKE", "Hyundai"),
+                        os.environ.get("DEFAULT_VEHICLE_MODEL", "HX8"),
+                        int(os.environ.get("DEFAULT_VEHICLE_YEAR", "2026")),
+                        os.environ.get("DEFAULT_VEHICLE_PLATE", ""),
+                        float(os.environ.get("TANK_CAPACITY_LITERS", "45.0")),
+                    ),
+                )
+
+    def _auto_import_seed(self) -> None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT value FROM app_meta WHERE key = 'fuelio_seed_imported'").fetchone()
+            if row and row["value"] in ("true", "1"):
+                return
+        try:
+            text = self.seed_csv_path.read_text(encoding="utf-8")
+            res = self.import_fuelio_csv(text)
+            with self._lock, self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO app_meta (key, value) VALUES ('fuelio_seed_imported', 'true') "
+                    "ON CONFLICT(key) DO UPDATE SET value = 'true'"
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO events_log (event_time, event_type, severity, message, dedupe_key) "
+                    "VALUES (?, 'fuelio_import', 'success', ?, 'fuelio_seed_done')",
+                    (
+                        _now_str(),
+                        f"Imported Fuelio backup: {res['refuels_imported']} fill-ups, {res['trips_imported']} trips, {res['costs_imported']} costs.",
+                    ),
+                )
+        except Exception as exc:
+            logger.warning("Auto-import of Fuelio seed CSV failed: %s", exc)
+
+    def import_fuelio_csv(self, csv_text: str, vehicle_id: int = 1) -> Dict[str, Any]:
+        parsed = parse_fuelio_csv(csv_text)
+        counts = {
+            "vehicles_updated": 0,
+            "refuels_imported": 0,
+            "trips_imported": 0,
+            "costs_imported": 0,
+            "stations_imported": 0,
+        }
+        with self._lock, self._connect() as conn:
+            if parsed["vehicles"]:
+                v = parsed["vehicles"][0]
+                existing = conn.execute("SELECT id FROM vehicles WHERE id = ?", (vehicle_id,)).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE vehicles SET name=?, model=?, year=?, plate=?, tank_capacity_l=?, insurance=?, description=? WHERE id=?",
+                        (v["name"], v["model"], v["year"], v["plate"], v["tank_capacity_l"], v["insurance"], v["description"], vehicle_id),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO vehicles (id, name, make, model, year, plate, tank_capacity_l, fuel_type_default, insurance, description, is_active) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                        (vehicle_id, v["name"], "Hyundai", v["model"], v["year"], v["plate"], v["tank_capacity_l"], v["fuel_type_default"], v["insurance"], v["description"]),
+                    )
+                counts["vehicles_updated"] += 1
+
+            for cat in parsed["cost_categories"]:
+                color = cat["color"] if cat["color"] and cat["color"].lower() != "#000000" else "#64748B"
+                conn.execute(
+                    "INSERT INTO cost_categories (id, name, priority, color) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, priority=excluded.priority, color=excluded.color",
+                    (cat["id"], cat["name"], cat["priority"], color),
+                )
+
+            for tc in parsed["trip_categories"]:
+                conn.execute(
+                    "INSERT INTO trip_categories (id, name, guid) VALUES (?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, guid=excluded.guid",
+                    (tc["id"], tc["name"], tc.get("guid")),
+                )
+
+            for log in parsed["logs"]:
+                dup = conn.execute(
+                    "SELECT id FROM refuel_events WHERE event_time = ? AND ABS(COALESCE(odometer_km,0) - ?) < 0.5",
+                    (log["event_time"], log["odometer_km"]),
+                ).fetchone()
+                if dup:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO refuel_events (
+                        vehicle_id, event_time, source, source_snapshot_time, odometer_km,
+                        liters_actual, cost_inr, price_per_l, full_tank, missed_prev,
+                        fuel_type, fuel_type_code, lat, lon, city, station, notes,
+                        weather_temp_c, exclude_distance, fuelio_uid
+                    ) VALUES (?, ?, 'fuelio', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        vehicle_id, log["event_time"], f"fuelio:{log['event_time']}", log["odometer_km"],
+                        log["liters_actual"], log["cost_inr"], log["price_per_l"], log["full_tank"],
+                        log["missed_prev"], log["fuel_type"], log["fuel_type_code"], log["lat"], log["lon"],
+                        log["city"], log["station"], log["notes"], log["weather_temp_c"],
+                        log["exclude_distance"], log["fuelio_uid"],
+                    ),
+                )
+                counts["refuels_imported"] += 1
+
+            for c in parsed["costs"]:
+                guid = c.get("external_guid") or f"fcost:{c['event_time']}:{c['title']}"
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO costs (
+                        vehicle_id, title, event_time, odometer_km, category_id, amount, is_income,
+                        notes, repeat_odo, repeat_months, remind_odo, remind_date, external_guid
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        vehicle_id, c["title"], c["event_time"], c["odometer_km"], c["category_id"],
+                        c["amount"], int(c["is_income"]), c["notes"], c["repeat_odo"], c["repeat_months"],
+                        c["remind_odo"], c["remind_date"], guid,
+                    ),
+                )
+                counts["costs_imported"] += cur.rowcount
+
+            for t in parsed["trips"]:
+                guid = t.get("external_guid") or f"ftrip:{t['start_time']}:{t['distance_km']}"
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO external_trips (
+                        vehicle_id, source, title, start_name, start_lat, start_lon, start_time,
+                        start_odo_km, end_name, end_lat, end_lon, end_time, end_odo_km,
+                        distance_km, duration_min, avg_speed_kmh, max_speed_kmh,
+                        trip_cost, trip_cost_km, category_id, notes, external_guid
+                    ) VALUES (?, 'fuelio', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        vehicle_id, t["title"], t["start_name"], t["start_lat"], t["start_lon"], t["start_time"],
+                        t["start_odo_km"], t["end_name"], t["end_lat"], t["end_lon"], t["end_time"],
+                        t["end_odo_km"], t["distance_km"], t["duration_min"], t["avg_speed_kmh"],
+                        t["max_speed_kmh"], t["trip_cost"], t["trip_cost_km"], t["category_id"],
+                        t["notes"], guid,
+                    ),
+                )
+                counts["trips_imported"] += cur.rowcount
+
+            for s in parsed["fav_stations"]:
+                dup = conn.execute(
+                    "SELECT id FROM fav_stations WHERE name = ? AND ABS(lat - ?) < 0.001",
+                    (s["name"], s["lat"]),
+                ).fetchone()
+                if dup:
+                    continue
+                conn.execute(
+                    "INSERT INTO fav_stations (name, brand, lat, lon, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (s["name"], s.get("brand"), s["lat"], s["lon"], s.get("description"), _now_str()),
+                )
+                counts["stations_imported"] += 1
+
+        return counts
+
+    # ------------------------------------------------------------------
+    # Exact Fuelio consumption math & enriched refuel list
+    # ------------------------------------------------------------------
+    def _compute_refuel_rows(self, conn: sqlite3.Connection, vehicle_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed' "
+        params: Tuple[Any, ...] = ()
+        if vehicle_id is not None:
+            sql += "AND COALESCE(vehicle_id, 1) = ? "
+            params = (vehicle_id,)
+        sql += "ORDER BY event_time ASC, COALESCE(odometer_km, 0) ASC, id ASC"
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+        att_map: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+        for a in conn.execute("SELECT id, target_id, filename, original_name, mime_type, created_at FROM attachments WHERE target_type = 'refuel' AND deleted_at IS NULL ORDER BY id ASC").fetchall():
+            att_map[a["target_id"]].append(dict(a))
+
+        last_full_idx: Optional[int] = None
+        partial_liters = 0.0
+        partial_cost = 0.0
+        prev_was_missed = False
+
+        for i, r in enumerate(rows):
+            full_flag = r.get("full_tank")
+            if full_flag is None:
+                full_flag = 1
+            missed = bool(r.get("missed_prev"))
+            odo = r.get("odometer_km")
+            liters = r.get("liters_actual")
+            r["full_tank"] = int(full_flag)
+            r["missed_prev"] = missed
+            r["fuel_type"] = r.get("fuel_type") or fuel_type_label(r.get("fuel_type_code") or "106")
+            r["attachments"] = att_map.get(r["id"], [])
+
+            if r.get("price_per_l") is None and r.get("cost_inr") and liters:
+                r["price_per_l"] = round(r["cost_inr"] / liters, 2)
+            discount = r.get("discount") or 0.0
+            r["effective_cost_inr"] = round((r.get("cost_inr") or 0.0) - discount, 2) if r.get("cost_inr") is not None else None
+
+            if i > 0 and odo is not None and rows[i - 1].get("odometer_km") is not None:
+                r["distance_since_prev_km"] = round(max(0.0, odo - rows[i - 1]["odometer_km"] - (r.get("exclude_distance") or 0.0)), 1)
+            else:
+                r["distance_since_prev_km"] = None
+
+            r["computed_kml"] = None
+            r["cycle_distance_km"] = None
+            r["status_badge"] = "partial" if full_flag == 0 else "full"
+
+            if missed:
+                r["status_badge"] = "missed_prev"
+                last_full_idx = None
+                partial_liters = 0.0
+                partial_cost = 0.0
+                prev_was_missed = True
+                continue
+
+            if full_flag == 1:
+                if last_full_idx is None:
+                    r["status_badge"] = "first_full_after_missed" if prev_was_missed else "baseline"
+                    last_full_idx = i
+                    partial_liters = 0.0
+                    partial_cost = 0.0
+                    prev_was_missed = False
+                else:
+                    prev_full = rows[last_full_idx]
+                    if odo is not None and prev_full.get("odometer_km") is not None and liters is not None and liters > 0:
+                        dist = odo - prev_full["odometer_km"] - (r.get("exclude_distance") or 0.0)
+                        total_l = partial_liters + liters
+                        total_c = partial_cost + (r.get("effective_cost_inr") or 0.0)
+                        if dist > 0 and total_l > 0:
+                            r["computed_kml"] = round(dist / total_l, 2)
+                            r["cycle_distance_km"] = round(dist, 1)
+                            r["cycle_liters"] = round(total_l, 2)
+                            r["cycle_cost_inr"] = round(total_c, 2)
+                            last_full_idx = i
+                            partial_liters = 0.0
+                            partial_cost = 0.0
+                            prev_was_missed = False
+                        else:
+                            # Invalid non-positive odometer delta: preserve prior anchor & partial liters/cost.
+                            r["status_badge"] = "invalid_delta"
+                    else:
+                        r["status_badge"] = "incomplete"
+            else:
+                if liters is not None:
+                    partial_liters += liters
+                    partial_cost += (r.get("effective_cost_inr") or 0.0)
+                r["status_badge"] = "partial"
+
+        rows.reverse()  # newest first for UI
+        return rows
+
+    def _unified_trips(self, conn: sqlite3.Connection, vehicle_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        cat_map = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM trip_categories").fetchall()}
+        trips: List[Dict[str, Any]] = []
+
+        sql_j = "SELECT * FROM journeys "
+        params: Tuple[Any, ...] = ()
+        if vehicle_id is not None:
+            sql_j += "WHERE COALESCE(vehicle_id, 1) = ? "
+            params = (vehicle_id,)
+        for r in conn.execute(sql_j, params).fetchall():
+            d = dict(r)
+            trips.append({
+                "uid": f"bluelink:{d['id']}",
+                "id": d["id"],
+                "source": "bluelink",
+                "status": d["status"],
+                "title": d.get("label") or d.get("title") or f"Venue Drive #{d['id']}",
+                "label": d.get("label"),
+                "notes": d.get("notes"),
+                "start_name": d.get("start_name"),
+                "end_name": d.get("end_name"),
+                "start_time": d["start_time"],
+                "end_time": d["end_time"],
+                "start_odo_km": d.get("start_odo_km"),
+                "end_odo_km": d.get("end_odo_km"),
+                "distance_km": round(d.get("distance_km") or 0.0, 2),
+                "duration_min": round(d.get("duration_min") or 0.0, 1),
+                "avg_speed_kmh": d.get("avg_speed_kmh"),
+                "max_speed_kmh": d.get("max_speed_kmh"),
+                "trip_avg_kml": d.get("trip_avg_kml"),
+                "fuel_used_l_est": d.get("fuel_used_l_est"),
+                "start_battery_pct": d.get("start_battery_pct"),
+                "end_battery_pct": d.get("end_battery_pct"),
+                "trip_cost": d.get("trip_cost"),
+                "trip_cost_km": d.get("trip_cost_km"),
+                "category_id": d.get("category_id"),
+                "category_name": cat_map.get(d.get("category_id")) if d.get("category_id") else "Private",
+                "start_lat": d.get("start_lat"),
+                "start_lon": d.get("start_lon"),
+                "end_lat": d.get("end_lat"),
+                "end_lon": d.get("end_lon"),
+                "point_count": d.get("point_count") or 0,
+                "snapshot_count": d.get("snapshot_count") or 0,
+            })
+
+        sql_e = "SELECT * FROM external_trips WHERE deleted_at IS NULL "
+        if vehicle_id is not None:
+            sql_e += "AND COALESCE(vehicle_id, 1) = ? "
+        for r in conn.execute(sql_e, params).fetchall():
+            d = dict(r)
+            trips.append({
+                "uid": f"{d['source']}:{d['id']}",
+                "id": d["id"],
+                "source": d["source"],
+                "status": "completed",
+                "title": d.get("label") or d.get("title") or "Drive",
+                "label": d.get("label"),
+                "notes": d.get("notes"),
+                "start_name": d.get("start_name"),
+                "end_name": d.get("end_name"),
+                "start_time": d["start_time"],
+                "end_time": d["end_time"],
+                "start_odo_km": d.get("start_odo_km"),
+                "end_odo_km": d.get("end_odo_km"),
+                "distance_km": round(d.get("distance_km") or 0.0, 2),
+                "duration_min": round(d.get("duration_min") or 0.0, 1),
+                "avg_speed_kmh": d.get("avg_speed_kmh"),
+                "max_speed_kmh": d.get("max_speed_kmh"),
+                "trip_avg_kml": None,
+                "fuel_used_l_est": None,
+                "start_battery_pct": None,
+                "end_battery_pct": None,
+                "trip_cost": round(d.get("trip_cost") or 0.0, 2),
+                "trip_cost_km": round(d.get("trip_cost_km") or 0.0, 2),
+                "category_id": d.get("category_id"),
+                "category_name": cat_map.get(d.get("category_id")) if d.get("category_id") else "Private",
+                "start_lat": d.get("start_lat"),
+                "start_lon": d.get("start_lon"),
+                "end_lat": d.get("end_lat"),
+                "end_lon": d.get("end_lon"),
+                "point_count": int(bool(d.get("start_lat"))) + int(bool(d.get("end_lat"))),
+                "snapshot_count": 0,
+            })
+
+        for t in trips:
+            spd = t.get("avg_speed_kmh")
+            if t.get("status") == "recovered" or spd is None or spd <= 0:
+                t["speed_class"] = None
+            elif spd < 25:
+                t["speed_class"] = "city"
+            elif spd >= 50:
+                t["speed_class"] = "highway"
+            else:
+                t["speed_class"] = "mixed"
+        trips.sort(key=lambda t: t["start_time"], reverse=True)
+        return trips
+
+    def _list_draft_refuels(self, conn: sqlite3.Connection, vehicle_id: Optional[int] = None, tank_l: float = 45.0) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND status = 'draft' "
+        params: Tuple[Any, ...] = ()
+        if vehicle_id is not None:
+            sql += "AND COALESCE(vehicle_id, 1) = ? "
+            params = (vehicle_id,)
+        sql += "ORDER BY event_time DESC, id DESC"
+        drafts = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        for d in drafts:
+            pct = d.get("added_pct")
+            d["est_liters_from_pct"] = round((pct / 100.0) * tank_l, 1) if pct else None
+        return drafts
+
+    def get_fuelio_payload(self, period: str = "all", vehicle_id: Optional[int] = None, latest_odo_km: Optional[float] = None) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            vehicles = [dict(r) for r in conn.execute("SELECT * FROM vehicles ORDER BY id ASC").fetchall()]
+            cost_categories = [dict(r) for r in conn.execute("SELECT * FROM cost_categories ORDER BY priority ASC, id ASC").fetchall()]
+            trip_categories = [dict(r) for r in conn.execute("SELECT * FROM trip_categories ORDER BY id ASC").fetchall()]
+            cat_map = {c["id"]: c for c in cost_categories}
+
+            refuels = self._compute_refuel_rows(conn, vehicle_id=vehicle_id)
+            active_veh = next((v for v in vehicles if v.get("id") == vehicle_id), None) or (vehicles[0] if vehicles else None)
+            tank_cap = float((active_veh or {}).get("tank_capacity_l") or 45.0)
+            draft_refuels = self._list_draft_refuels(conn, vehicle_id=vehicle_id, tank_l=tank_cap)
+            trips = self._unified_trips(conn, vehicle_id=vehicle_id)
+
+            sql_c = "SELECT * FROM costs WHERE deleted_at IS NULL "
+            params: Tuple[Any, ...] = ()
+            if vehicle_id is not None:
+                sql_c += "AND COALESCE(vehicle_id, 1) = ? "
+                params = (vehicle_id,)
+            sql_c += "ORDER BY event_time DESC, id DESC"
+            costs = []
+            cost_att_map: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+            for a in conn.execute("SELECT id, target_id, filename, original_name, mime_type, created_at FROM attachments WHERE target_type = 'cost' AND deleted_at IS NULL ORDER BY id ASC").fetchall():
+                cost_att_map[a["target_id"]].append(dict(a))
+            for r in conn.execute(sql_c, params).fetchall():
+                cd = dict(r)
+                cat = cat_map.get(cd["category_id"]) or {"name": "Other", "color": "#64748B"}
+                cd["category_name"] = cat["name"]
+                cd["category_color"] = cat["color"]
+                cd["is_income"] = bool(cd["is_income"])
+                cd["attachments"] = cost_att_map.get(cd["id"], [])
+                costs.append(cd)
+
+            # Calculate true weighted avg km/L (Fuelio method!)
+            valid_cycles = [r for r in refuels if r.get("computed_kml") is not None and r.get("cycle_distance_km") and r.get("cycle_liters")]
+            tot_cycle_km = sum(r["cycle_distance_km"] for r in valid_cycles)
+            tot_cycle_l = sum(r["cycle_liters"] for r in valid_cycles)
+            weighted_avg_kml = round(tot_cycle_km / tot_cycle_l, 2) if tot_cycle_l > 0 else None
+            eff_vals = [r["computed_kml"] for r in valid_cycles]
+            best_kml = round(max(eff_vals), 2) if eff_vals else None
+            worst_kml = round(min(eff_vals), 2) if eff_vals else None
+            last_kml = valid_cycles[0]["computed_kml"] if valid_cycles else None
+
+            total_fuel_spend = round(sum((r.get("effective_cost_inr") or 0.0) for r in refuels), 2)
+            total_fuel_liters = round(sum((r.get("liters_actual") or 0.0) for r in refuels), 2)
+            total_other_expense = round(sum(c["amount"] for c in costs if not c["is_income"]), 2)
+            total_income = round(sum(c["amount"] for c in costs if c["is_income"]), 2)
+
+            # Fill missing trip_cost on Bluelink journeys using real weighted fuel cost/km (never hardcoded)
+            latest_price_l = next((r["price_per_l"] for r in refuels if r.get("price_per_l")), None)
+            est_cost_per_km = (
+                round(latest_price_l / weighted_avg_kml, 2)
+                if (latest_price_l and weighted_avg_kml and weighted_avg_kml > 0)
+                else None
+            )
+            for t in trips:
+                if (t.get("trip_cost") is None or t.get("trip_cost") == 0) and t.get("distance_km", 0) > 0 and est_cost_per_km is not None:
+                    t["trip_cost"] = round(t["distance_km"] * est_cost_per_km, 2)
+                    t["trip_cost_km"] = est_cost_per_km
+
+            # Period filtering for Trip Log summary card
+            last_fill_time = refuels[0]["event_time"] if refuels else None
+            p_start, p_end = _period_bounds(period, last_fill_time)
+            period_trips = []
+            for t in trips:
+                dt = _parse_dt(t["start_time"])
+                if not dt:
+                    continue
+                if p_start and dt < p_start:
+                    continue
+                if p_end and dt > p_end:
+                    continue
+                period_trips.append(t)
+
+            p_dist = round(sum(t["distance_km"] for t in period_trips), 2)
+            p_timed = [t for t in period_trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
+            p_timed_dist = sum(t["distance_km"] for t in p_timed)
+            p_dur = round(sum(t["duration_min"] for t in p_timed), 1)
+            p_cost = round(sum((t.get("trip_cost") or 0.0) for t in period_trips), 2)
+            p_avg_spd = round(p_timed_dist / (p_dur / 60.0), 1) if p_dur >= 1.0 else None
+
+            # Last fuel price + days ago
+            last_fuel = refuels[0] if refuels else None
+            last_price_days_ago = None
+            if last_fuel:
+                dt_f = _parse_dt(last_fuel["event_time"])
+                if dt_f:
+                    last_price_days_ago = max(0, (_now_ist() - dt_f).days)
+
+            # Price trends grouped by fuel type
+            refuels_asc = list(reversed(refuels))
+            price_by_type: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+            for r in refuels_asc:
+                if r.get("price_per_l"):
+                    price_by_type[r["fuel_type"]].append({
+                        "date": r["event_time"][:10],
+                        "price": r["price_per_l"],
+                    })
+            price_trends = []
+            for ftype, pts in price_by_type.items():
+                vals = [p["price"] for p in pts]
+                pct_change = round(((vals[-1] - vals[0]) / vals[0]) * 100.0, 1) if (len(vals) >= 2 and vals[0] > 0) else 0.0
+                price_trends.append({
+                    "fuel_type": ftype,
+                    "last": round(vals[-1], 2),
+                    "avg": round(sum(vals) / len(vals), 2),
+                    "min": round(min(vals), 2),
+                    "max": round(max(vals), 2),
+                    "change_pct": pct_change,
+                    "points": pts,
+                })
+
+            # Monthly breakdown (Fuel spend, Other costs, Liters, Distance from fills)
+            monthly: Dict[str, Dict[str, Any]] = defaultdict(lambda: {
+                "month": "", "fuel_spend": 0.0, "fuel_liters": 0.0, "other_cost": 0.0,
+                "income": 0.0, "trip_dist_km": 0.0, "trip_count": 0, "trip_min": 0.0, "fills": 0,
+            })
+            for r in refuels_asc:
+                m = r["event_time"][:7]
+                monthly[m]["month"] = m
+                monthly[m]["fuel_spend"] = round(monthly[m]["fuel_spend"] + (r.get("effective_cost_inr") or 0.0), 2)
+                monthly[m]["fuel_liters"] = round(monthly[m]["fuel_liters"] + (r.get("liters_actual") or 0.0), 2)
+                monthly[m]["fills"] += 1
+            for c in costs:
+                m = c["event_time"][:7]
+                monthly[m]["month"] = m
+                if c["is_income"]:
+                    monthly[m]["income"] = round(monthly[m]["income"] + c["amount"], 2)
+                else:
+                    monthly[m]["other_cost"] = round(monthly[m]["other_cost"] + c["amount"], 2)
+            for t in trips:
+                m = t["start_time"][:7]
+                monthly[m]["month"] = m
+                monthly[m]["trip_dist_km"] = round(monthly[m]["trip_dist_km"] + t["distance_km"], 2)
+                monthly[m]["trip_count"] += 1
+                if t.get("status") != "recovered" and t.get("source") != "recovered":
+                    monthly[m]["trip_min"] = round(monthly[m]["trip_min"] + t["duration_min"], 1)
+            monthly_series = [monthly[k] for k in sorted(monthly.keys())]
+
+            # Weekly trip report (PRO) — excludes PC-OFF recovered durations
+            weekly: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"week": "", "trips": 0, "distance_km": 0.0, "duration_min": 0.0, "cost": 0.0})
+            for t in trips:
+                dt = _parse_dt(t["start_time"])
+                if not dt:
+                    continue
+                iso_y, iso_w, _ = dt.isocalendar()
+                wk = f"{iso_y}-W{iso_w:02d}"
+                weekly[wk]["week"] = wk
+                weekly[wk]["trips"] += 1
+                weekly[wk]["distance_km"] = round(weekly[wk]["distance_km"] + t["distance_km"], 2)
+                if t.get("status") != "recovered" and t.get("source") != "recovered":
+                    weekly[wk]["duration_min"] = round(weekly[wk]["duration_min"] + t["duration_min"], 1)
+                weekly[wk]["cost"] = round(weekly[wk]["cost"] + (t.get("trip_cost") or 0.0), 2)
+            weekly_series = [weekly[k] for k in sorted(weekly.keys(), reverse=True)]
+
+            # Cost by category donut
+            cost_by_cat: Dict[str, Dict[str, Any]] = {}
+            if total_fuel_spend > 0:
+                cost_by_cat["Fuel"] = {"name": "Fuel", "color": "#8B5CF6", "total": total_fuel_spend}
+            for c in costs:
+                if c["is_income"]:
+                    continue
+                nm = c["category_name"]
+                if nm not in cost_by_cat:
+                    cost_by_cat[nm] = {"name": nm, "color": c["category_color"], "total": 0.0}
+                cost_by_cat[nm]["total"] = round(cost_by_cat[nm]["total"] + c["amount"], 2)
+
+            # TCO ₹/km across fuel odometer span
+            odo_vals = [r["odometer_km"] for r in refuels if r.get("odometer_km") is not None]
+            if latest_odo_km is not None:
+                odo_vals.append(latest_odo_km)
+            span_km = round(max(odo_vals) - min(odo_vals), 1) if len(odo_vals) >= 2 else 0.0
+            cycle_spend = sum((r.get("cycle_cost_inr") if r.get("cycle_cost_inr") is not None else (r.get("effective_cost_inr") or 0.0)) for r in valid_cycles)
+            if tot_cycle_km > 0:
+                fuel_cost_per_km = round(cycle_spend / tot_cycle_km, 2)
+            elif span_km > 0 and len(refuels) >= 2:
+                # Exclude baseline initial fill spend (newest-first list)
+                fuel_cost_per_km = round(sum((r.get("effective_cost_inr") or 0.0) for r in refuels[:-1]) / span_km, 2)
+            else:
+                fuel_cost_per_km = est_cost_per_km
+            all_fill_spend_per_km = round(total_fuel_spend / span_km, 2) if span_km > 0 else fuel_cost_per_km
+            non_fuel_cost_per_km = round((total_other_expense - total_income) / span_km, 2) if span_km > 0 else 0.0
+            # Aligned TCO: equals fuel_cost_per_km identically when no non-fuel expenses are logged!
+            tco_per_km = round(fuel_cost_per_km + non_fuel_cost_per_km, 2) if fuel_cost_per_km is not None else None
+
+            # Visited stations aggregated from refuels + saved favorite stations
+            visited_map: Dict[str, Dict[str, Any]] = {}
+            for r in refuels:
+                sname = (r.get("station") or "").strip()
+                if not sname:
+                    continue
+                key = sname.lower()
+                if key not in visited_map:
+                    visited_map[key] = {
+                        "name": sname,
+                        "lat": r.get("lat"),
+                        "lon": r.get("lon"),
+                        "visits": 0,
+                        "total_liters": 0.0,
+                        "total_spend": 0.0,
+                        "last_price_l": r.get("price_per_l"),
+                        "last_visit": r["event_time"],
+                        "fuel_types": set(),
+                        "kml_samples": [],
+                        "is_favorite": False,
+                    }
+                vm = visited_map[key]
+                vm["visits"] += 1
+                vm["total_liters"] = round(vm["total_liters"] + (r.get("liters_actual") or 0.0), 2)
+                vm["total_spend"] = round(vm["total_spend"] + (r.get("effective_cost_inr") or 0.0), 2)
+                vm["fuel_types"].add(r["fuel_type"])
+                if r.get("computed_kml"):
+                    vm["kml_samples"].append(r["computed_kml"])
+                if vm["lat"] is None and r.get("lat") is not None:
+                    vm["lat"], vm["lon"] = r["lat"], r["lon"]
+            visited_stations = []
+            for vm in visited_map.values():
+                samples = vm.pop("kml_samples")
+                vm["fuel_types"] = sorted(vm["fuel_types"])
+                vm["avg_kml"] = round(sum(samples) / len(samples), 2) if samples else None
+                visited_stations.append(vm)
+            visited_stations.sort(key=lambda s: (s["visits"], s["last_visit"]), reverse=True)
+
+            fav_stations = [dict(r) for r in conn.execute("SELECT * FROM fav_stations WHERE deleted_at IS NULL ORDER BY name ASC").fetchall()]
+
+            # Unified reminders (custom + recurring costs + Hyundai maintenance)
+            reminders = self._build_unified_reminders(conn, latest_odo_km or 0.0, costs, vehicle_id=vehicle_id)
+
+            # Year in Review (current year or latest year with data)
+            years = sorted({r["event_time"][:4] for r in refuels} | {t["start_time"][:4] for t in trips} | {str(_now_ist().year)}, reverse=True)
+            yir_year = years[0]
+            yir_fills = [r for r in refuels if r["event_time"].startswith(yir_year)]
+            yir_trips = [t for t in trips if t["start_time"].startswith(yir_year)]
+            yir_timed_trips = [t for t in yir_trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
+            yir_costs = [c for c in costs if c["event_time"].startswith(yir_year) and not c["is_income"]]
+            yir_effs = [r["computed_kml"] for r in yir_fills if r.get("computed_kml")]
+            longest_trip = max(yir_trips, key=lambda x: x["distance_km"], default=None)
+            top_station = visited_stations[0]["name"] if visited_stations else None
+            year_in_review = {
+                "year": yir_year,
+                "available_years": years,
+                "fill_count": len(yir_fills),
+                "total_liters": round(sum(r.get("liters_actual") or 0.0 for r in yir_fills), 2),
+                "fuel_spend_inr": round(sum(r.get("effective_cost_inr") or 0.0 for r in yir_fills), 2),
+                "other_spend_inr": round(sum(c["amount"] for c in yir_costs), 2),
+                "trip_count": len(yir_trips),
+                "trip_distance_km": round(sum(t["distance_km"] for t in yir_trips), 1),
+                "trip_duration_min": round(sum(t["duration_min"] for t in yir_timed_trips), 1),
+                "odo_distance_km": span_km,
+                "avg_kml": weighted_avg_kml,
+                "best_kml": round(max(yir_effs), 2) if yir_effs else None,
+                "worst_kml": round(min(yir_effs), 2) if yir_effs else None,
+                "avg_price_l": round(sum(r["price_per_l"] for r in yir_fills if r.get("price_per_l")) / max(1, sum(1 for r in yir_fills if r.get("price_per_l"))), 2) if yir_fills else None,
+                "cheapest_price_l": round(min((r["price_per_l"] for r in yir_fills if r.get("price_per_l")), default=0.0), 2),
+                "priciest_price_l": round(max((r["price_per_l"] for r in yir_fills if r.get("price_per_l")), default=0.0), 2),
+                "longest_trip": {"title": longest_trip["title"], "distance_km": longest_trip["distance_km"], "date": longest_trip["start_time"]} if longest_trip else None,
+                "favorite_station": top_station,
+            }
+
+            all_trip_dist = round(sum(t["distance_km"] for t in trips), 2)
+            # Exclude PC-OFF gap-bridge ("recovered") spans from driving duration & avg speed
+            # so a multi-day gap never distorts real driving stats (e.g. "25d 10h / 1.3 km/h").
+            timed_trips = [t for t in trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
+            recovered_trips = [t for t in trips if t.get("status") == "recovered" or t.get("source") == "recovered"]
+            timed_dist = sum(t["distance_km"] for t in timed_trips)
+            recovered_gap_km = round(sum(t["distance_km"] for t in recovered_trips), 1)
+            all_trip_min = round(sum(t["duration_min"] for t in timed_trips), 1)
+            all_trip_cost = round(sum((t.get("trip_cost") or 0.0) for t in trips), 2)
+
+        return {
+            "vehicles": vehicles,
+            "cost_categories": cost_categories,
+            "trip_categories": trip_categories,
+            "period_choices": [{"id": k, "label": lbl} for k, lbl in PERIOD_CHOICES],
+            "active_period": period,
+            "refuels": refuels,
+            "draft_refuels": draft_refuels,
+            "costs": costs,
+            "trips": trips,
+            "reminders": reminders,
+            "visited_stations": visited_stations,
+            "fav_stations": fav_stations,
+            "stats": {
+                "weighted_avg_kml": weighted_avg_kml,
+                "last_kml": last_kml,
+                "best_kml": best_kml,
+                "worst_kml": worst_kml,
+                "total_fuel_spend": total_fuel_spend,
+                "total_fuel_liters": total_fuel_liters,
+                "total_other_expense": total_other_expense,
+                "total_income": total_income,
+                "fuel_cost_per_km": fuel_cost_per_km,
+                "non_fuel_cost_per_km": non_fuel_cost_per_km,
+                "all_fill_spend_per_km": all_fill_spend_per_km,
+                "tco_per_km": tco_per_km,
+                "cycle_km_total": round(tot_cycle_km, 1),
+                "cycle_count": len(valid_cycles),
+                "odo_span_km": span_km,
+                "est_cost_per_km": est_cost_per_km,
+                "last_fuel_price": last_fuel.get("price_per_l") if last_fuel else None,
+                "last_fuel_type": last_fuel.get("fuel_type") if last_fuel else None,
+                "last_price_days_ago": last_price_days_ago,
+                "fill_count": len(refuels),
+                "draft_count": len(draft_refuels),
+                "all_trips_count": len(trips),
+                "all_trips_dist_km": all_trip_dist,
+                "live_timed_km": round(timed_dist, 1),
+                "recovered_gap_km": recovered_gap_km,
+                "all_trips_min": all_trip_min,
+                "all_trips_cost": all_trip_cost,
+                "all_trips_avg_speed": round(timed_dist / (all_trip_min / 60.0), 1) if all_trip_min >= 1.0 else None,
+            },
+            "period_trip_summary": {
+                "period": period,
+                "count": len(period_trips),
+                "distance_km": p_dist,
+                "duration_min": p_dur,
+                "total_cost": p_cost,
+                "avg_speed_kmh": p_avg_spd,
+            },
+            "trends": {
+                "consumption_points": [
+                    {"date": r["event_time"][:10], "kml": r["computed_kml"], "odo": r["odometer_km"], "fuel_type": r["fuel_type"]}
+                    for r in refuels_asc
+                    if r.get("computed_kml") is not None
+                ],
+                "price_by_type": price_trends,
+                "monthly": monthly_series,
+                "weekly_trips": weekly_series,
+                "cost_by_category": list(cost_by_cat.values()),
+            },
+            "year_in_review": year_in_review,
+        }
+
+    def _build_unified_reminders(
+        self,
+        conn: sqlite3.Connection,
+        curr_odo: float,
+        costs: List[Dict[str, Any]],
+        vehicle_id: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        today = _now_ist().date()
+        out: List[Dict[str, Any]] = []
+
+        rem_sql = "SELECT * FROM reminders WHERE deleted_at IS NULL "
+        rem_params: Tuple[Any, ...] = ()
+        if vehicle_id is not None:
+            rem_sql += "AND COALESCE(vehicle_id, 1) = ? "
+            rem_params = (vehicle_id,)
+        rem_sql += "ORDER BY completed ASC, id DESC"
+        for r in conn.execute(rem_sql, rem_params).fetchall():
+            d = dict(r)
+            rem_km = round(d["due_odo_km"] - curr_odo, 1) if (d.get("due_odo_km") is not None and curr_odo > 0) else None
+            rem_days = None
+            if d.get("due_date"):
+                dt = _parse_dt(d["due_date"])
+                if dt:
+                    rem_days = (dt.date() - today).days
+            status = "done" if d["completed"] else (
+                "overdue" if ((rem_km is not None and rem_km <= 0) or (rem_days is not None and rem_days < 0))
+                else ("due_soon" if ((rem_km is not None and rem_km <= 1000) or (rem_days is not None and rem_days <= 30)) else "ok")
+            )
+            out.append({
+                "source": "custom",
+                "id": d["id"],
+                "title": d["title"],
+                "category": d["category"],
+                "due_odo_km": d.get("due_odo_km"),
+                "due_date": d.get("due_date"),
+                "remaining_km": rem_km,
+                "remaining_days": rem_days,
+                "repeat_km": d.get("repeat_km") or 0,
+                "repeat_months": d.get("repeat_months") or 0,
+                "completed": bool(d["completed"]),
+                "status": status,
+                "notes": d.get("notes"),
+            })
+
+        # Recurring cost reminders
+        for c in costs:
+            if not (c.get("remind_odo") or c.get("remind_date")):
+                continue
+            rem_km = round(c["remind_odo"] - curr_odo, 1) if (c.get("remind_odo") and curr_odo > 0) else None
+            rem_days = None
+            if c.get("remind_date"):
+                dt = _parse_dt(c["remind_date"])
+                if dt:
+                    rem_days = (dt.date() - today).days
+            status = "overdue" if ((rem_km is not None and rem_km <= 0) or (rem_days is not None and rem_days < 0)) else (
+                "due_soon" if ((rem_km is not None and rem_km <= 1000) or (rem_days is not None and rem_days <= 30)) else "ok"
+            )
+            out.append({
+                "source": "cost",
+                "id": c["id"],
+                "title": c["title"],
+                "category": c["category_name"],
+                "due_odo_km": c.get("remind_odo"),
+                "due_date": c.get("remind_date"),
+                "remaining_km": rem_km,
+                "remaining_days": rem_days,
+                "repeat_km": c.get("repeat_odo") or 0,
+                "repeat_months": c.get("repeat_months") or 0,
+                "completed": False,
+                "status": status,
+                "notes": c.get("notes"),
+            })
+
+        # Hyundai maintenance reminders (bound to primary Bluelink vehicle id=1)
+        if vehicle_id in (None, 1):
+            for m in conn.execute("SELECT * FROM maintenance_items WHERE enabled = 1 ORDER BY interval_km ASC").fetchall():
+                if m["interval_km"] <= 0:
+                    continue
+                due = (m["last_service_km"] or 0.0) + m["interval_km"]
+                rem_km = round(due - curr_odo, 1) if curr_odo > 0 else None
+                status = "overdue" if (rem_km is not None and rem_km <= 0) else ("due_soon" if (rem_km is not None and rem_km <= 1000) else "ok")
+                out.append({
+                    "source": "bluelink",
+                    "id": None,
+                    "title": m["item_name"],
+                    "category": "Hyundai Schedule",
+                    "due_odo_km": due,
+                    "due_date": None,
+                    "remaining_km": rem_km,
+                    "remaining_days": None,
+                    "repeat_km": m["interval_km"],
+                    "repeat_months": m["interval_months"],
+                    "completed": False,
+                    "status": status,
+                    "notes": f"Every {m['interval_km']} km / {m['interval_months']} mo",
+                })
+
+        order = {"overdue": 0, "due_soon": 1, "ok": 2, "done": 3}
+        out.sort(key=lambda x: (order.get(x["status"], 9), x["remaining_km"] if x["remaining_km"] is not None else 999999))
+        return out
+
+    # ------------------------------------------------------------------
+    # CRUD helpers
+    # ------------------------------------------------------------------
+    def dismiss_draft_refuel(self, refuel_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE refuel_events SET status = 'dismissed' WHERE id = ? AND status = 'draft' AND deleted_at IS NULL",
+                (refuel_id,),
+            )
+            return cur.rowcount > 0
+
+    def seed_default_reminders(self, vehicle_id: int = 1, current_odo_km: float = 0.0) -> int:
+        today = _now_ist().date()
+        defaults = [
+            ("Annual Insurance Renewal", "Insurance", None, (today + timedelta(days=365)).strftime("%Y-%m-%d"), 0, 12, "Zero-dep comprehensive policy"),
+            ("PUC Certificate Check", "PUC", None, (today + timedelta(days=180)).strftime("%Y-%m-%d"), 0, 6, "Carry offline PDF in Glovebox"),
+            ("Wheel Alignment & Rotation", "Maintenance", round(current_odo_km + 10000.0, 0) if current_odo_km > 0 else 10000.0, None, 10000, 12, "Check tread depth & spare PSI"),
+            ("Wiper Blades Inspection", "Maintenance", None, (today + timedelta(days=180)).strftime("%Y-%m-%d"), 0, 12, "Replace before monsoon"),
+        ]
+        inserted = 0
+        with self._lock, self._connect() as conn:
+            for title, cat, due_odo, due_date, rep_km, rep_mo, notes in defaults:
+                exists = conn.execute(
+                    "SELECT 1 FROM reminders WHERE COALESCE(vehicle_id, 1) = ? AND LOWER(title) = LOWER(?) AND deleted_at IS NULL",
+                    (vehicle_id, title),
+                ).fetchone()
+                if exists:
+                    continue
+                conn.execute(
+                    "INSERT INTO reminders (vehicle_id, title, category, due_odo_km, due_date, repeat_km, repeat_months, completed, notes, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                    (vehicle_id, title, cat, due_odo, due_date, rep_km, rep_mo, notes, _now_str()),
+                )
+                inserted += 1
+        return inserted
+
+    def target_exists(self, target_type: str, target_id: int) -> bool:
+        if target_type == "refuel":
+            sql = "SELECT 1 FROM refuel_events WHERE id = ? AND deleted_at IS NULL"
+        elif target_type == "cost":
+            sql = "SELECT 1 FROM costs WHERE id = ? AND deleted_at IS NULL"
+        else:
+            return False
+        with self._lock, self._connect() as conn:
+            return conn.execute(sql, (target_id,)).fetchone() is not None
+
+    def save_refuel_full(self, payload: Dict[str, Any], refuel_id: Optional[int] = None) -> Dict[str, Any]:
+        liters = _opt_nonneg(payload, "liters_actual")
+        cost = _opt_nonneg(payload, "cost_inr")
+        price = _opt_nonneg(payload, "price_per_l")
+        discount = _opt_nonneg(payload, "discount") or 0.0
+        if liters is not None and liters == 0:
+            raise ValueError("liters_actual must be greater than 0.")
+        if price is not None and price == 0:
+            raise ValueError("price_per_l must be greater than 0.")
+        if cost is None and liters is not None and price is not None:
+            cost = round(liters * price, 2)
+        if price is None and cost is not None and liters is not None and liters > 0:
+            price = round(cost / liters, 2)
+        if liters is None and cost is not None and price is not None and price > 0:
+            liters = round(cost / price, 2)
+        if cost is not None and discount > cost:
+            raise ValueError("discount cannot exceed cost_inr.")
+
+        event_time = str(payload.get("event_time") or _now_str()).strip()
+        if len(event_time) == 16:
+            event_time += ":00"
+        odo = _opt_nonneg(payload, "odometer_km")
+        fb = int(payload["fuel_before_pct"]) if payload.get("fuel_before_pct") not in (None, "") else None
+        fa = int(payload["fuel_after_pct"]) if payload.get("fuel_after_pct") not in (None, "") else None
+        full_tank = int(payload["full_tank"]) if payload.get("full_tank") not in (None, "") else 1
+        missed_prev = 1 if payload.get("missed_prev") in (True, 1, "1", "true") else 0
+        f_type = str(payload.get("fuel_type") or "Petrol").strip()
+        w_temp = float(payload["weather_temp_c"]) if payload.get("weather_temp_c") not in (None, "") else None
+        w_desc = (payload.get("weather_desc") or "").strip() or None
+        lat = float(payload["lat"]) if payload.get("lat") not in (None, "") else None
+        lon = float(payload["lon"]) if payload.get("lon") not in (None, "") else None
+        station = (payload.get("station") or "").strip() or None
+        city = (payload.get("city") or "").strip() or None
+        notes = (payload.get("notes") or "").strip() or None
+        vid = int(payload.get("vehicle_id") or 1)
+
+        with self._lock, self._connect() as conn:
+            if refuel_id is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE refuel_events SET
+                        vehicle_id=?, event_time=?, odometer_km=?, fuel_before_pct=?, fuel_after_pct=?,
+                        added_pct=?, liters_actual=?, cost_inr=?, price_per_l=?, discount=?,
+                        full_tank=?, missed_prev=?, fuel_type=?, lat=?, lon=?, city=?,
+                        station=?, notes=?, weather_temp_c=?, weather_desc=?, status='confirmed'
+                    WHERE id=? AND deleted_at IS NULL
+                    """,
+                    (
+                        vid, event_time, odo, fb, fa,
+                        (fa - fb) if (fa is not None and fb is not None) else None,
+                        round(liters, 2) if liters is not None else None,
+                        round(cost, 2) if cost is not None else None,
+                        round(price, 2) if price is not None else None,
+                        round(discount, 2),
+                        full_tank, missed_prev, f_type, lat, lon, city,
+                        station, notes, w_temp, w_desc, refuel_id,
+                    ),
+                )
+                if cur.rowcount == 0:
+                    raise LookupError("Refuel record not found.")
+                rid = refuel_id
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO refuel_events (
+                        vehicle_id, event_time, source, odometer_km, fuel_before_pct, fuel_after_pct,
+                        added_pct, liters_actual, cost_inr, price_per_l, discount,
+                        full_tank, missed_prev, fuel_type, lat, lon, city,
+                        station, notes, weather_temp_c, weather_desc
+                    ) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        vid, event_time, odo, fb, fa,
+                        (fa - fb) if (fa is not None and fb is not None) else None,
+                        round(liters, 2) if liters is not None else None,
+                        round(cost, 2) if cost is not None else None,
+                        round(price, 2) if price is not None else None,
+                        round(discount, 2),
+                        full_tank, missed_prev, f_type, lat, lon, city,
+                        station, notes, w_temp, w_desc,
+                    ),
+                )
+                rid = cur.lastrowid
+            return dict(conn.execute("SELECT * FROM refuel_events WHERE id = ?", (rid,)).fetchone())
+
+    def save_cost(self, payload: Dict[str, Any], cost_id: Optional[int] = None) -> Dict[str, Any]:
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            raise ValueError("Title is required.")
+        amount = float(payload.get("amount") or 0.0)
+        if not math.isfinite(amount) or amount < 0:
+            raise ValueError("amount must be a non-negative finite number.")
+        event_time = str(payload.get("event_time") or _now_str()).strip()
+        if len(event_time) == 16:
+            event_time += ":00"
+        odo = _opt_nonneg(payload, "odometer_km")
+        cat_id = int(payload.get("category_id") or 1)
+        is_income = 1 if payload.get("is_income") in (True, 1, "1", "true") else 0
+        notes = (payload.get("notes") or "").strip() or None
+        rep_odo = int(payload["repeat_odo"]) if payload.get("repeat_odo") not in (None, "") else 0
+        rep_mo = int(payload["repeat_months"]) if payload.get("repeat_months") not in (None, "") else 0
+        rem_odo = _opt_nonneg(payload, "remind_odo")
+        rem_date = (payload.get("remind_date") or "").strip() or None
+        vid = int(payload.get("vehicle_id") or 1)
+
+        with self._lock, self._connect() as conn:
+            if cost_id is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE costs SET vehicle_id=?, title=?, event_time=?, odometer_km=?, category_id=?,
+                        amount=?, is_income=?, notes=?, repeat_odo=?, repeat_months=?, remind_odo=?, remind_date=?
+                    WHERE id=? AND deleted_at IS NULL
+                    """,
+                    (vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, cost_id),
+                )
+                if cur.rowcount == 0:
+                    raise LookupError("Cost record not found.")
+                cid = cost_id
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO costs (vehicle_id, title, event_time, odometer_km, category_id, amount,
+                        is_income, notes, repeat_odo, repeat_months, remind_odo, remind_date, external_guid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, f"manual:{uuid.uuid4()}"),
+                )
+                cid = cur.lastrowid
+            return dict(conn.execute("SELECT * FROM costs WHERE id = ?", (cid,)).fetchone())
+
+    def delete_cost(self, cost_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("UPDATE costs SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), cost_id)).rowcount > 0
+
+    def add_cost_category(self, name: str, color: str = "#64748B") -> Dict[str, Any]:
+        nm = name.strip()
+        if not nm:
+            raise ValueError("Category name required.")
+        with self._lock, self._connect() as conn:
+            nxt = (conn.execute("SELECT MAX(id) AS m FROM cost_categories").fetchone()["m"] or 0) + 1
+            conn.execute("INSERT INTO cost_categories (id, name, priority, color) VALUES (?, ?, ?, ?)", (nxt, nm, nxt, color))
+            return dict(conn.execute("SELECT * FROM cost_categories WHERE id = ?", (nxt,)).fetchone())
+
+    def save_external_trip(self, payload: Dict[str, Any], trip_id: Optional[int] = None) -> Dict[str, Any]:
+        start_time = str(payload.get("start_time") or _now_str()).strip()
+        end_time = str(payload.get("end_time") or start_time).strip()
+        if len(start_time) == 16:
+            start_time += ":00"
+        if len(end_time) == 16:
+            end_time += ":00"
+        dist_km = _opt_nonneg(payload, "distance_km") or 0.0
+        dur_min = _opt_nonneg(payload, "duration_min") or 0.0
+        cost = _opt_nonneg(payload, "trip_cost") or 0.0
+        max_spd = _opt_nonneg(payload, "max_speed_kmh")
+        cat_id = int(payload["category_id"]) if payload.get("category_id") not in (None, "") else 1
+        title = (payload.get("title") or payload.get("label") or "Manual Drive").strip()
+        avg_spd = round(dist_km / (dur_min / 60.0), 1) if dur_min >= 1.0 else None
+
+        with self._lock, self._connect() as conn:
+            if trip_id is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE external_trips SET title=?, label=?, notes=?, start_name=?, end_name=?,
+                        start_time=?, end_time=?, distance_km=?, duration_min=?, avg_speed_kmh=?,
+                        max_speed_kmh=?, trip_cost=?, category_id=?
+                    WHERE id=? AND deleted_at IS NULL
+                    """,
+                    (
+                        title, payload.get("label") or title, payload.get("notes"),
+                        payload.get("start_name"), payload.get("end_name"), start_time, end_time,
+                        round(dist_km, 2), round(dur_min, 1), avg_spd,
+                        max_spd, round(cost, 2), cat_id, trip_id,
+                    ),
+                )
+                if cur.rowcount == 0:
+                    raise LookupError("Trip record not found.")
+                tid = trip_id
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO external_trips (
+                        vehicle_id, source, title, label, notes, start_name, end_name,
+                        start_lat, start_lon, end_lat, end_lon, start_time, end_time,
+                        distance_km, duration_min, avg_speed_kmh, max_speed_kmh,
+                        trip_cost, category_id, external_guid
+                    ) VALUES (?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(payload.get("vehicle_id") or 1), title, title, payload.get("notes"),
+                        payload.get("start_name"), payload.get("end_name"),
+                        payload.get("start_lat"), payload.get("start_lon"),
+                        payload.get("end_lat"), payload.get("end_lon"),
+                        start_time, end_time, round(dist_km, 2), round(dur_min, 1), avg_spd,
+                        max_spd, round(cost, 2), cat_id, f"manual:{uuid.uuid4()}",
+                    ),
+                )
+                tid = cur.lastrowid
+            return dict(conn.execute("SELECT * FROM external_trips WHERE id = ?", (tid,)).fetchone())
+
+    def get_external_trip(self, trip_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            r = conn.execute("SELECT * FROM external_trips WHERE id = ?", (trip_id,)).fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            pts = []
+            if d.get("start_lat") is not None and d.get("start_lon") is not None:
+                pts.append({"lat": d["start_lat"], "lon": d["start_lon"], "location_time": d["start_time"], "name": d.get("start_name") or "Start"})
+            if d.get("end_lat") is not None and d.get("end_lon") is not None:
+                pts.append({"lat": d["end_lat"], "lon": d["end_lon"], "location_time": d["end_time"], "name": d.get("end_name") or "End"})
+            d["points"] = pts
+            d["snapshots"] = []
+            d["driving_modes"] = []
+            return d
+
+    def delete_external_trip(self, trip_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("UPDATE external_trips SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), trip_id)).rowcount > 0
+
+    def save_reminder(self, payload: Dict[str, Any], reminder_id: Optional[int] = None) -> Dict[str, Any]:
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            raise ValueError("Reminder title required.")
+        due_odo = _opt_nonneg(payload, "due_odo_km")
+        with self._lock, self._connect() as conn:
+            if reminder_id is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE reminders SET title=?, category=?, due_odo_km=?, due_date=?,
+                        repeat_km=?, repeat_months=?, completed=?, notes=?
+                    WHERE id=? AND deleted_at IS NULL
+                    """,
+                    (
+                        title, payload.get("category") or "Service",
+                        due_odo,
+                        (payload.get("due_date") or "").strip() or None,
+                        int(payload["repeat_km"]) if payload.get("repeat_km") not in (None, "") else 0,
+                        int(payload["repeat_months"]) if payload.get("repeat_months") not in (None, "") else 0,
+                        1 if payload.get("completed") in (True, 1, "1", "true") else 0,
+                        (payload.get("notes") or "").strip() or None,
+                        reminder_id,
+                    ),
+                )
+                if cur.rowcount == 0:
+                    raise LookupError("Reminder not found.")
+                rid = reminder_id
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO reminders (vehicle_id, title, category, due_odo_km, due_date, repeat_km, repeat_months, completed, notes, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        int(payload.get("vehicle_id") or 1), title, payload.get("category") or "Service",
+                        due_odo,
+                        (payload.get("due_date") or "").strip() or None,
+                        int(payload["repeat_km"]) if payload.get("repeat_km") not in (None, "") else 0,
+                        int(payload["repeat_months"]) if payload.get("repeat_months") not in (None, "") else 0,
+                        (payload.get("notes") or "").strip() or None,
+                        _now_str(),
+                    ),
+                )
+                rid = cur.lastrowid
+            return dict(conn.execute("SELECT * FROM reminders WHERE id = ?", (rid,)).fetchone())
+
+    def delete_reminder(self, reminder_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("UPDATE reminders SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), reminder_id)).rowcount > 0
+
+    def save_fav_station(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("Station name required.")
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO fav_stations (name, brand, lat, lon, address, notes, last_price_l, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    name, payload.get("brand"),
+                    float(payload["lat"]) if payload.get("lat") not in (None, "") else None,
+                    float(payload["lon"]) if payload.get("lon") not in (None, "") else None,
+                    payload.get("address"), payload.get("notes"),
+                    float(payload["last_price_l"]) if payload.get("last_price_l") not in (None, "") else None,
+                    _now_str(),
+                ),
+            )
+            return dict(conn.execute("SELECT * FROM fav_stations WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def delete_fav_station(self, station_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("UPDATE fav_stations SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), station_id)).rowcount > 0
+
+    def save_vehicle(self, payload: Dict[str, Any], vehicle_id: Optional[int] = None) -> Dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("Vehicle name required.")
+        tank_l = _opt_nonneg(payload, "tank_capacity_l")
+        tank_l = tank_l if (tank_l is not None and tank_l > 0) else 45.0
+        with self._lock, self._connect() as conn:
+            if vehicle_id is not None:
+                cur = conn.execute(
+                    "UPDATE vehicles SET name=?, make=?, model=?, year=?, plate=?, tank_capacity_l=?, fuel_type_default=?, insurance=?, description=? WHERE id=?",
+                    (
+                        name, payload.get("make") or "Hyundai", payload.get("model") or "",
+                        int(payload.get("year") or 2026), payload.get("plate") or "",
+                        tank_l, payload.get("fuel_type_default") or "Petrol",
+                        payload.get("insurance") or "", payload.get("description") or "", vehicle_id,
+                    ),
+                )
+                if cur.rowcount == 0:
+                    raise LookupError("Vehicle not found.")
+                vid = vehicle_id
+            else:
+                cur = conn.execute(
+                    "INSERT INTO vehicles (name, make, model, year, plate, tank_capacity_l, fuel_type_default, insurance, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                    (
+                        name, payload.get("make") or "Hyundai", payload.get("model") or "",
+                        int(payload.get("year") or 2026), payload.get("plate") or "",
+                        tank_l, payload.get("fuel_type_default") or "Petrol",
+                        payload.get("insurance") or "", payload.get("description") or "",
+                    ),
+                )
+                vid = cur.lastrowid
+            return dict(conn.execute("SELECT * FROM vehicles WHERE id = ?", (vid,)).fetchone())
+
+    def add_attachment(self, target_type: str, target_id: int, stored_filename: str, original_name: str, mime_type: str) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO attachments (target_type, target_id, filename, original_name, mime_type, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (target_type, target_id, stored_filename, original_name, mime_type, _now_str()),
+            )
+            return dict(conn.execute("SELECT * FROM attachments WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def delete_attachment(self, att_id: int) -> Optional[str]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT filename FROM attachments WHERE id = ? AND deleted_at IS NULL", (att_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute("UPDATE attachments SET deleted_at = ? WHERE id = ?", (_now_str(), att_id))
+            return row["filename"]
+
+    def list_geofences(self) -> List[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM geofences WHERE deleted_at IS NULL ORDER BY name ASC").fetchall()]
+
+    def save_geofence(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name or payload.get("lat") is None or payload.get("lon") is None:
+            raise ValueError("name, lat, and lon are required.")
+        lat = float(payload["lat"])
+        lon = float(payload["lon"])
+        radius_m = max(50, min(5000, int(payload.get("radius_m") or 250)))
+        cat = str(payload.get("category") or "place").strip()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO geofences (name, lat, lon, radius_m, category, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, lat, lon, radius_m, cat, _now_str()),
+            )
+            return dict(conn.execute("SELECT * FROM geofences WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def delete_geofence(self, gf_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            return conn.execute("UPDATE geofences SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), gf_id)).rowcount > 0
+
+    def export_costs_csv(self) -> str:
+        import csv, io
+        buf = io.StringIO()
+        with self._lock, self._connect() as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT c.id, c.event_time, c.title, cc.name AS category, c.odometer_km, "
+                    "c.amount, c.is_income, c.remind_odo, c.remind_date, c.notes "
+                    "FROM costs c LEFT JOIN cost_categories cc ON cc.id = c.category_id "
+                    "WHERE c.deleted_at IS NULL "
+                    "ORDER BY c.event_time DESC"
+                ).fetchall()
+            ]
+        fields = ["id", "event_time", "title", "category", "odometer_km", "amount", "is_income", "remind_odo", "remind_date", "notes"]
+        w = csv.DictWriter(buf, fieldnames=fields)
+        w.writeheader()
+        w.writerows([{k: _csv_safe(v) for k, v in r.items()} for r in rows])
+        return buf.getvalue()

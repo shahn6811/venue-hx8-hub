@@ -1,0 +1,470 @@
+"""
+Centralized SQLite manager:
+- PRAGMA WAL + busy_timeout + foreign_keys
+- Startup PRAGMA quick_check integrity audit
+- Versioned schema migrations (PRAGMA user_version) with pre-migration backups
+- Soft-delete columns (deleted_at) + Trash/Restore across all user-editable tables
+- Targeted performance indexes + ANALYZE
+- Multi-tier backups: daily SQLite online backup (30d) + weekly full ZIP w/ SHA-256 manifest (12w)
+- Verified full ZIP export & safe atomic restore
+- New v3 tables: documents (glovebox vault), tyre_logs, obd_samples, geocode_cache
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import logging
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
+import threading
+from typing import Any, Dict, List, Optional
+import zipfile
+
+from config import (
+    APP_VERSION,
+    SCHEMA_VERSION,
+)
+
+from time_utils import IST
+logger = logging.getLogger("venue_hub")
+
+SOFT_DELETE_TABLES = {
+    "refuel_events": "event_time",
+    "costs": "event_time",
+    "external_trips": "start_time",
+    "reminders": "created_at",
+    "fav_stations": "created_at",
+    "geofences": "created_at",
+    "documents": "created_at",
+    "tyre_logs": "event_time",
+    "attachments": "created_at",
+}
+
+SOFT_DELETE_LABELS = {
+    "refuel_events": "title_or_station",
+    "costs": "title",
+    "external_trips": "title",
+    "reminders": "title",
+    "fav_stations": "name",
+    "geofences": "name",
+    "documents": "title",
+    "tyre_logs": "event_type",
+    "attachments": "original_name",
+}
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, col: str, ddl: str) -> None:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        return
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if col not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+
+_DB_LOCKS_GUARD = threading.Lock()
+_DB_LOCKS: Dict[Path, threading.RLock] = {}
+
+
+def get_db_lock(db_path: Path) -> threading.RLock:
+    key = db_path.resolve()
+    with _DB_LOCKS_GUARD:
+        if key not in _DB_LOCKS:
+            _DB_LOCKS[key] = threading.RLock()
+        return _DB_LOCKS[key]
+
+
+def is_turso_enabled() -> bool:
+    return bool(
+        os.environ.get("TURSO_DATABASE_URL", "").strip()
+        and os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+    )
+
+
+def connect_sqlite(db_path: Path, timeout: float = 20.0):
+    if is_turso_enabled() and Path(db_path).name == "telemetry.db":
+        from turso_adapter import TursoConnection
+        return TursoConnection(
+            os.environ["TURSO_DATABASE_URL"],
+            os.environ["TURSO_AUTH_TOKEN"],
+            timeout=timeout,
+        )
+    conn = sqlite3.connect(db_path, timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def online_sqlite_backup(src_path: Path, dst_path: Path) -> None:
+    if is_turso_enabled() and Path(src_path).name == "telemetry.db":
+        return
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    with get_db_lock(src_path):
+        src = sqlite3.connect(src_path, timeout=20.0)
+        dst = sqlite3.connect(dst_path, timeout=20.0)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+
+
+class DatabaseManager:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.data_dir = db_path.parent
+        self.uploads_dir = self.data_dir / "uploads"
+        self.documents_dir = self.data_dir / "documents"
+        self.backups_daily_dir = self.data_dir / "backups" / "daily"
+        self.backups_weekly_dir = self.data_dir / "backups" / "weekly"
+        self.backups_premig_dir = self.data_dir / "backups" / "pre_migration"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        for d in (self.uploads_dir, self.documents_dir, self.backups_daily_dir, self.backups_weekly_dir, self.backups_premig_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        self._lock = get_db_lock(self.db_path)
+        self.integrity_status = "unknown"
+        self.schema_version = 0
+        self.run_integrity_and_migrations()
+
+    def connect(self) -> sqlite3.Connection:
+        return connect_sqlite(self.db_path, timeout=20.0)
+
+    def run_integrity_and_migrations(self) -> Dict[str, Any]:
+        with self._lock:
+            with self.connect() as conn:
+                qc = conn.execute("PRAGMA quick_check").fetchone()
+                self.integrity_status = str(qc[0]) if qc else "error"
+                current_v = int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+            if self.integrity_status != "ok":
+                logger.error("SQLite quick_check reported issue: %s", self.integrity_status)
+
+            if not is_turso_enabled() and current_v < SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
+                ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
+                pre_bak = self.backups_premig_dir / f"telemetry_v{current_v}_to_v{SCHEMA_VERSION}_{ts}.db"
+                try:
+                    online_sqlite_backup(self.db_path, pre_bak)
+                    logger.info("Pre-migration backup saved: %s", pre_bak.name)
+                except Exception as exc:
+                    logger.warning("Pre-migration backup failed: %s", exc)
+
+            with self.connect() as conn:
+                # New v3 tables (idempotent)
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS documents (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        vehicle_id INTEGER DEFAULT 1,
+                        title TEXT NOT NULL,
+                        doc_type TEXT NOT NULL DEFAULT 'Other',
+                        doc_number TEXT,
+                        issue_date TEXT,
+                        expiry_date TEXT,
+                        filename TEXT,
+                        original_name TEXT,
+                        mime_type TEXT,
+                        notes TEXT,
+                        created_at TEXT,
+                        deleted_at TEXT
+                    );
+
+                    CREATE TABLE IF NOT EXISTS tyre_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        vehicle_id INTEGER DEFAULT 1,
+                        event_time TEXT NOT NULL,
+                        odometer_km REAL,
+                        event_type TEXT NOT NULL DEFAULT 'inspection',
+                        fl_psi REAL, fr_psi REAL, rl_psi REAL, rr_psi REAL, spare_psi REAL,
+                        fl_tread_mm REAL, fr_tread_mm REAL, rl_tread_mm REAL, rr_tread_mm REAL,
+                        notes TEXT,
+                        deleted_at TEXT
+                    );
+
+                    CREATE TABLE IF NOT EXISTS obd_samples (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        vehicle_id INTEGER DEFAULT 1,
+                        recorded_at TEXT NOT NULL,
+                        rpm REAL,
+                        speed_kmh REAL,
+                        coolant_c REAL,
+                        throttle_pct REAL,
+                        engine_load_pct REAL,
+                        intake_c REAL,
+                        voltage_v REAL,
+                        fuel_trim_pct REAL,
+                        maf_gs REAL,
+                        raw_json TEXT
+                    );
+
+                    CREATE TABLE IF NOT EXISTS geocode_cache (
+                        lat_key TEXT NOT NULL,
+                        lon_key TEXT NOT NULL,
+                        place_name TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (lat_key, lon_key)
+                    );
+                    """
+                )
+
+                # Soft-delete support across all user-editable tables
+                for tbl in SOFT_DELETE_TABLES:
+                    _ensure_column(conn, tbl, "deleted_at", "TEXT")
+
+                # v3.3 Auto-Refuel draft isolation & DTE capture columns
+                _ensure_column(conn, "refuel_events", "status", "TEXT DEFAULT 'confirmed'")
+                _ensure_column(conn, "refuel_events", "range_before_km", "INTEGER")
+                _ensure_column(conn, "refuel_events", "range_after_km", "INTEGER")
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='refuel_events'").fetchone():
+                    conn.execute("UPDATE refuel_events SET status = 'confirmed' WHERE status IS NULL")
+
+                # Additional performance indexes (idempotent)
+                idx_statements = [
+                    ("telemetry_snapshots", "idx_snap_vtime", "CREATE INDEX IF NOT EXISTS idx_snap_vtime ON telemetry_snapshots(vehicle_time)"),
+                    ("telemetry_snapshots", "idx_snap_source", "CREATE INDEX IF NOT EXISTS idx_snap_source ON telemetry_snapshots(source, vehicle_time)"),
+                    ("location_points", "idx_loc_time", "CREATE INDEX IF NOT EXISTS idx_loc_time ON location_points(location_time)"),
+                    ("location_points", "idx_loc_jid", "CREATE INDEX IF NOT EXISTS idx_loc_jid ON location_points(journey_id)"),
+                    ("journeys", "idx_journeys_start", "CREATE INDEX IF NOT EXISTS idx_journeys_start ON journeys(start_time)"),
+                    ("external_trips", "idx_ext_trips_vd", "CREATE INDEX IF NOT EXISTS idx_ext_trips_vd ON external_trips(vehicle_id, deleted_at, start_time)"),
+                    ("refuel_events", "idx_refuels_vd", "CREATE INDEX IF NOT EXISTS idx_refuels_vd ON refuel_events(vehicle_id, deleted_at, event_time)"),
+                    ("costs", "idx_costs_vd", "CREATE INDEX IF NOT EXISTS idx_costs_vd ON costs(vehicle_id, deleted_at, event_time)"),
+                    ("reminders", "idx_rem_vd", "CREATE INDEX IF NOT EXISTS idx_rem_vd ON reminders(vehicle_id, deleted_at)"),
+                    ("documents", "idx_docs_vd", "CREATE INDEX IF NOT EXISTS idx_docs_vd ON documents(vehicle_id, deleted_at, expiry_date)"),
+                    ("tyre_logs", "idx_tyres_vd", "CREATE INDEX IF NOT EXISTS idx_tyres_vd ON tyre_logs(vehicle_id, deleted_at, event_time)"),
+                    ("obd_samples", "idx_obd_time", "CREATE INDEX IF NOT EXISTS idx_obd_time ON obd_samples(recorded_at)"),
+                    ("events_log", "idx_events_time", "CREATE INDEX IF NOT EXISTS idx_events_time ON events_log(event_time)"),
+                    ("attachments", "idx_att_target", "CREATE INDEX IF NOT EXISTS idx_att_target ON attachments(target_type, target_id, deleted_at)"),
+                    ("fav_stations", "idx_fav_del", "CREATE INDEX IF NOT EXISTS idx_fav_del ON fav_stations(deleted_at)"),
+                    ("geofences", "idx_gf_del", "CREATE INDEX IF NOT EXISTS idx_gf_del ON geofences(deleted_at)"),
+                    ("refuel_events", "idx_refuels_status", "CREATE INDEX IF NOT EXISTS idx_refuels_status ON refuel_events(status, deleted_at)"),
+                ]
+                for tbl, _, ddl in idx_statements:
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
+                        conn.execute(ddl)
+
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                conn.execute("ANALYZE")
+                self.schema_version = SCHEMA_VERSION
+
+        return {"integrity": self.integrity_status, "schema_version": self.schema_version}
+
+    # ------------------------------------------------------------------
+    # Soft-Delete Trash & Undo Restore
+    # ------------------------------------------------------------------
+    def count_trash(self) -> int:
+        total = 0
+        with self._lock, self.connect() as conn:
+            for tbl in SOFT_DELETE_TABLES:
+                if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
+                    continue
+                total += int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
+        return total
+
+    def list_trash(self) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        with self._lock, self.connect() as conn:
+            for tbl in SOFT_DELETE_TABLES:
+                if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
+                    continue
+                rows = conn.execute(f"SELECT * FROM {tbl} WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 100").fetchall()
+                for r in rows:
+                    d = dict(r)
+                    label = (
+                        d.get("title") or d.get("name") or d.get("station")
+                        or d.get("original_name") or d.get("event_type")
+                        or f"{tbl} #{d['id']}"
+                    )
+                    items.append({
+                        "table": tbl,
+                        "id": d["id"],
+                        "label": str(label),
+                        "deleted_at": d.get("deleted_at"),
+                        "summary": d.get("event_time") or d.get("start_time") or d.get("created_at") or "",
+                    })
+        items.sort(key=lambda x: x.get("deleted_at") or "", reverse=True)
+        return items
+
+    def restore_item(self, table: str, item_id: int) -> bool:
+        if table not in SOFT_DELETE_TABLES:
+            raise ValueError("Invalid table.")
+        with self._lock, self.connect() as conn:
+            cur = conn.execute(f"UPDATE {table} SET deleted_at = NULL WHERE id = ?", (item_id,))
+            return cur.rowcount > 0
+
+    def purge_trash_item(self, table: str, item_id: int) -> bool:
+        if table not in SOFT_DELETE_TABLES:
+            raise ValueError("Invalid table.")
+        with self._lock, self.connect() as conn:
+            cur = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
+            return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Multi-tier Backups & Verified Restore
+    # ------------------------------------------------------------------
+    def _copy_off_machine(self, src_file: Path) -> None:
+        raw_dir = os.environ.get("BACKUP_COPY_DIR", "").strip()
+        if not raw_dir:
+            return
+        try:
+            dst_dir = Path(raw_dir)
+            if dst_dir.exists() and dst_dir.is_dir():
+                tmp = dst_dir / f".{src_file.name}.tmp"
+                shutil.copy2(src_file, tmp)
+                tmp.replace(dst_dir / src_file.name)
+                logger.info("Copied backup off-machine: %s", src_file.name)
+        except Exception as exc:
+            logger.warning("Off-machine backup copy failed: %s", exc)
+
+    def maybe_daily_backup(self, keep_days: int = 30) -> Optional[str]:
+        if is_turso_enabled():
+            return None
+        self.backups_daily_dir.mkdir(parents=True, exist_ok=True)
+        target = self.backups_daily_dir / f"telemetry_{datetime.now(IST).strftime('%Y-%m-%d')}.db"
+        if target.exists():
+            return None
+        try:
+            online_sqlite_backup(self.db_path, target)
+            for old in sorted(self.backups_daily_dir.glob("telemetry_*.db"), reverse=True)[keep_days:]:
+                old.unlink(missing_ok=True)
+            self._copy_off_machine(target)
+            logger.info("Daily SQLite backup created: %s", target.name)
+            return str(target)
+        except Exception as exc:
+            logger.warning("Daily backup failed: %s", exc)
+            return None
+
+    def maybe_weekly_zip_backup(self, keep_weeks: int = 12) -> Optional[str]:
+        if is_turso_enabled():
+            return None
+        self.backups_weekly_dir.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(IST)
+        y, w, _ = now.isocalendar()
+        target = self.backups_weekly_dir / f"venue_full_{y}-W{w:02d}.zip"
+        if target.exists():
+            return None
+        try:
+            self.build_full_zip_backup(target)
+            for old in sorted(self.backups_weekly_dir.glob("venue_full_*.zip"), reverse=True)[keep_weeks:]:
+                old.unlink(missing_ok=True)
+            self._copy_off_machine(target)
+            logger.info("Weekly full ZIP backup created: %s", target.name)
+            return str(target)
+        except Exception as exc:
+            logger.warning("Weekly ZIP backup failed: %s", exc)
+            return None
+
+    def build_full_zip_backup(self, dest_zip: Path) -> Path:
+        dest_zip.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_db = Path(tmpdir) / "telemetry.db"
+            online_sqlite_backup(self.db_path, tmp_db)
+            checksums: Dict[str, str] = {"telemetry.db": _sha256_file(tmp_db)}
+            with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(tmp_db, arcname="telemetry.db")
+                for folder, prefix in ((self.uploads_dir, "uploads"), (self.documents_dir, "documents")):
+                    if not folder.exists():
+                        continue
+                    for fp in folder.iterdir():
+                        if fp.is_file():
+                            arc = f"{prefix}/{fp.name}"
+                            zf.write(fp, arcname=arc)
+                            checksums[arc] = _sha256_file(fp)
+                manifest = {
+                    "app": "Venue HX8 Hub",
+                    "app_version": APP_VERSION,
+                    "schema_version": self.schema_version,
+                    "created_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
+                    "sha256": checksums,
+                }
+                zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+        return dest_zip
+
+    def verify_and_restore_zip(self, zip_path: Path, require_manifest: bool = True) -> Dict[str, Any]:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extract_dir = Path(tmpdir).resolve()
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for info in zf.infolist():
+                    if info.file_size > 200 * 1024 * 1024:
+                        raise ValueError(f"Archive member too large: {info.filename}")
+                    target_p = (extract_dir / info.filename).resolve()
+                    if not target_p.is_relative_to(extract_dir):
+                        raise ValueError("Unsafe archive path detected.")
+                zf.extractall(extract_dir)
+
+            manifest_p = extract_dir / "manifest.json"
+            restored_db = extract_dir / "telemetry.db"
+            if not restored_db.exists():
+                raise ValueError("Backup archive missing telemetry.db.")
+
+            if require_manifest and not manifest_p.exists():
+                raise ValueError("Backup archive missing required manifest.json.")
+
+            if manifest_p.exists():
+                manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+                checksums = manifest.get("sha256")
+                if not isinstance(checksums, dict) or "telemetry.db" not in checksums:
+                    raise ValueError("Backup manifest missing telemetry.db SHA-256 entry.")
+                for rel_path, expected_hash in checksums.items():
+                    file_p = (extract_dir / rel_path).resolve()
+                    if not file_p.is_relative_to(extract_dir) or not file_p.is_file():
+                        raise ValueError(f"Manifest entry missing or invalid: {rel_path}")
+                    actual_hash = _sha256_file(file_p)
+                    if not hmac.compare_digest(actual_hash, str(expected_hash).lower()):
+                        raise ValueError(f"Checksum mismatch on {rel_path} inside backup ZIP.")
+
+            # Validate SQLite integrity before touching live DB
+            chk_conn = sqlite3.connect(restored_db)
+            try:
+                res = chk_conn.execute("PRAGMA quick_check").fetchone()[0]
+                if res != "ok":
+                    raise ValueError(f"Backup database failed integrity check: {res}")
+            finally:
+                chk_conn.close()
+
+            # Back up current live DB safely first and restore under shared DB lock
+            ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
+            safety = self.backups_premig_dir / f"telemetry_before_restore_{ts}.db"
+            with self._lock:
+                online_sqlite_backup(self.db_path, safety)
+                online_sqlite_backup(restored_db, self.db_path)
+                for folder_name, target_dir in (("uploads", self.uploads_dir), ("documents", self.documents_dir)):
+                    src_f = extract_dir / folder_name
+                    if not src_f.exists():
+                        continue
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                    for fp in src_f.iterdir():
+                        if fp.is_file():
+                            tmp_dst = target_dir / f".{fp.name}.tmp"
+                            shutil.copy2(fp, tmp_dst)
+                            tmp_dst.replace(target_dir / fp.name)
+                self.run_integrity_and_migrations()
+            logger.info("Backup restored successfully; safety backup at %s", safety.name)
+            return {"ok": True, "safety_backup": safety.name}
+
+    def get_backup_summary(self) -> Dict[str, Any]:
+        daily = sorted(self.backups_daily_dir.glob("telemetry_*.db"), reverse=True)
+        weekly = sorted(self.backups_weekly_dir.glob("venue_full_*.zip"), reverse=True)
+        return {
+            "daily_count": len(daily),
+            "latest_daily": daily[0].name if daily else None,
+            "weekly_count": len(weekly),
+            "latest_weekly": weekly[0].name if weekly else None,
+            "db_size_bytes": self.db_path.stat().st_size if self.db_path.exists() else 0,
+            "integrity": self.integrity_status,
+            "schema_version": self.schema_version,
+        }

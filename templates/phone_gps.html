@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Venue HX8 — Phone Live GPS Logger</title>
+  <script src="{{ url_for('static', filename='vendor/tailwindcss.js') }}"></script>
+</head>
+<body class="bg-[#090812] text-slate-100 min-h-screen flex items-center justify-center p-5">
+  <div class="w-full max-w-md rounded-2xl border border-violet-500/30 bg-[#141122] p-6 space-y-5 text-center">
+    <div>
+      <h1 class="text-xl font-bold text-white">Venue HX8 Live GPS Companion</h1>
+      <p class="text-xs text-slate-400 mt-1">Logs real-time 5s GPS breadcrumbs straight into your hub with <strong class="text-emerald-300">0% car 12V battery drain</strong>.</p>
+    </div>
+
+    <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-4 space-y-1 text-xs tabular-nums">
+      <div id="status" class="text-violet-300 font-semibold">Idle — tap Start Driving GPS</div>
+      <div id="coords" class="text-slate-400">Lat/Lon: —</div>
+      <div id="count" class="text-emerald-300">Points pushed: 0</div>
+    </div>
+
+    <div class="flex gap-3">
+      <button id="startBtn" class="flex-1 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold cursor-pointer">Start Logging</button>
+      <button id="stopBtn" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer" disabled>Stop</button>
+    </div>
+
+    <p class="text-[11px] text-slate-500">Keep this page open while driving (or automate <code>POST /api/location/push</code> from Tasker / iOS Shortcuts / OwnTracks). Note: browsers require HTTPS or localhost for geolocation on some phones.</p>
+  </div>
+
+  <script>
+    let watchId = null;
+    let pushed = 0;
+    let lastPush = 0;
+
+    async function pushPos(pos) {
+      const now = Date.now();
+      if (now - lastPush < 5000) return;
+      lastPush = now;
+      const c = pos.coords;
+      const spd = c.speed !== null && c.speed >= 0 ? (c.speed * 3.6) : null;
+      document.getElementById("coords").textContent = `Lat/Lon: ${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)} • ${spd !== null ? spd.toFixed(1) + " km/h" : "—"}`;
+      try {
+        const r = await fetch("/api/location/push", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            lat: c.latitude,
+            lon: c.longitude,
+            alt_m: c.altitude,
+            speed_kmh: spd,
+            heading_deg: c.heading,
+          }),
+        });
+        if (r.ok) {
+          pushed += 1;
+          document.getElementById("count").textContent = `Points pushed: ${pushed}`;
+          document.getElementById("status").textContent = "Logging live GPS (active)";
+        }
+      } catch (e) {
+        document.getElementById("status").textContent = `Push error: ${e.message}`;
+      }
+    }
+
+    document.getElementById("startBtn").onclick = () => {
+      if (!navigator.geolocation) {
+        document.getElementById("status").textContent = "Geolocation not supported in this browser.";
+        return;
+      }
+      watchId = navigator.geolocation.watchPosition(pushPos, (err) => {
+        document.getElementById("status").textContent = `GPS error: ${err.message}`;
+      }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 });
+      document.getElementById("startBtn").disabled = true;
+      document.getElementById("stopBtn").disabled = false;
+      document.getElementById("status").textContent = "Waiting for GPS fix…";
+    };
+
+    document.getElementById("stopBtn").onclick = () => {
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+      document.getElementById("startBtn").disabled = false;
+      document.getElementById("stopBtn").disabled = true;
+      document.getElementById("status").textContent = "Stopped";
+    };
+  </script>
+</body>
+</html>

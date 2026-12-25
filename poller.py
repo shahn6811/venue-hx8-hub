@@ -1,0 +1,205 @@
+"""
+Adaptive cached-only background poller for Hyundai Venue HX8.
+
+Polls Hyundai's cached server state faster while driving (to capture every
+journey update without waking the car) and slows down when parked/sleeping.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import threading
+import time
+from typing import Any, Dict, Optional
+
+from bluelink_client import BluelinkClient
+from telemetry_store import TelemetryStore, classify_activity
+
+from time_utils import IST
+
+
+class AdaptivePoller:
+    def __init__(self, client: BluelinkClient, store: TelemetryStore) -> None:
+        self.client = client
+        self.store = store
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._poll_lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+
+        self._state = "starting"
+        self._last_activity = "unknown"
+        self._next_poll_at: Optional[datetime] = None
+        self._error_streak = 0
+        self._last_error = ""
+        self._last_result: Optional[Dict[str, Any]] = None
+        self._last_force_mono = 0.0
+        self._last_tripinfo_check = 0.0
+        self._post_drive_settle_pending = False
+        self._last_heartbeat: Optional[datetime] = None
+        self._alert_callback = None
+
+    def set_alert_callback(self, cb) -> None:
+        self._alert_callback = cb
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run_loop, name="venue-adaptive-poller", daemon=True)
+        self._thread.start()
+
+    def stop(self, join_timeout: float = 0.0) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        if join_timeout > 0 and self._thread and self._thread.is_alive():
+            self._thread.join(timeout=join_timeout)
+
+    def reset_runtime_state(self) -> None:
+        self._last_activity = "unknown"
+        self._post_drive_settle_pending = False
+        self._error_streak = 0
+        self._last_error = ""
+        self._last_result = None
+        self._next_poll_at = None
+
+    def trigger_wake(self) -> None:
+        self._wake_event.set()
+
+    def _next_interval_s(self, activity: str, settings: Dict[str, Any]) -> int:
+        if activity in ("driving", "idle"):
+            base = int(settings["driving_interval_s"])
+        elif activity == "sleeping":
+            base = int(settings["sleep_interval_s"])
+        else:
+            base = int(settings["idle_interval_s"])
+        if self._error_streak > 0:
+            return min(900, base * (2 ** min(self._error_streak, 4)))
+        return max(15, base)
+
+    def poll_once(self, force: bool = False, refresh_maintenance: bool = False) -> Dict[str, Any]:
+        settings = self.store.get_settings()
+        if force:
+            cooldown = int(settings["force_cooldown_s"])
+            elapsed = time.monotonic() - self._last_force_mono
+            if self._last_force_mono > 0 and elapsed < cooldown:
+                remaining = int(round(cooldown - elapsed))
+                return {
+                    "ok": False,
+                    "error": f"Force refresh cooldown active ({remaining}s left) to protect 12V battery.",
+                    "cooldown_remaining_s": remaining,
+                }
+
+        if not self._poll_lock.acquire(blocking=False):
+            return {"ok": False, "error": "A poll is already in progress. Try again in a few seconds."}
+
+        try:
+            self._state = "polling_force" if force else "polling"
+            res = self.client.fetch_telemetry(force=force, refresh_maintenance=refresh_maintenance)
+            if res.get("vehicle_meta"):
+                self.store.set_runtime_meta("vehicle_meta", res["vehicle_meta"])
+            recorded = self.store.record_snapshot(res["snapshot"], maintenance=res.get("maintenance"))
+            prev_act = self._last_activity
+            self._last_activity = recorded["activity"]
+            # If vehicle just transitioned from driving/idle -> parked/sleeping,
+            # trigger a follow-up cached poll ~90s later to capture the fresh parking GPS pin!
+            if prev_act in ("driving", "idle") and self._last_activity in ("parked", "sleeping"):
+                self._post_drive_settle_pending = True
+            self._error_streak = 0
+            self._last_error = ""
+            self.store.set_runtime_meta("last_error", "")
+            if force:
+                self._last_force_mono = time.monotonic()
+
+            # Safe daily SQLite backup rotation
+            self.store.maybe_rotate_daily_backup(keep_days=30)
+            self._last_heartbeat = datetime.now(IST)
+
+            # Check official /tripinfo once per 12h so we detect if Hyundai enables it.
+            if (time.monotonic() - self._last_tripinfo_check) > 12 * 3600:
+                self._last_tripinfo_check = time.monotonic()
+                try:
+                    tinfo = self.client.fetch_official_trips()
+                    self.store.set_runtime_meta("tripinfo_available", bool(tinfo.get("available")))
+                except Exception:
+                    pass
+
+            self._last_result = {
+                "ok": True,
+                "mode": "force" if force else "cached",
+                **recorded,
+            }
+            if self._alert_callback is not None:
+                try:
+                    self._alert_callback()
+                except Exception:
+                    pass
+            return self._last_result
+        except Exception as exc:
+            self._error_streak += 1
+            raw_msg = str(exc)
+            low = raw_msg.lower()
+            if any(k in low for k in ("connection aborted", "connectionreseterror", "remotedisconnected", "timed out", "max retries")):
+                self._last_error = "Cloud connection dropped briefly — showing cached data and retrying automatically."
+            else:
+                self._last_error = raw_msg
+            self.store.set_runtime_meta("last_error", self._last_error)
+            self._last_result = {"ok": False, "error": self._last_error}
+            if force and any(k in low for k in ("not auto-retrying", "incomplete response", "connection dropped")):
+                self._last_force_mono = time.monotonic()
+            return self._last_result
+        finally:
+            self._state = "idle"
+            interval = self._next_interval_s(self._last_activity, self.store.get_settings())
+            self._next_poll_at = datetime.now(IST) + timedelta(seconds=interval)
+            self._poll_lock.release()
+
+    def get_status(self) -> Dict[str, Any]:
+        settings = self.store.get_settings()
+        cooldown = int(settings["force_cooldown_s"])
+        force_cd = 0
+        if self._last_force_mono > 0:
+            force_cd = max(0, int(round(cooldown - (time.monotonic() - self._last_force_mono))))
+        next_in = None
+        if self._next_poll_at and settings.get("auto_poll_enabled"):
+            next_in = max(0, int(round((self._next_poll_at - datetime.now(IST)).total_seconds())))
+        return {
+            "state": self._state,
+            "activity": self._last_activity,
+            "auto_poll_enabled": bool(settings.get("auto_poll_enabled")),
+            "interval_s": self._next_interval_s(self._last_activity, settings),
+            "next_poll_in_s": next_in,
+            "force_cooldown_remaining_s": force_cd,
+            "error_streak": self._error_streak,
+            "last_error": self._last_error,
+            "last_heartbeat": self._last_heartbeat.strftime("%Y-%m-%d %H:%M:%S") if self._last_heartbeat else None,
+            "last_result": self._last_result,
+        }
+
+    def _run_loop(self) -> None:
+        initial_settings = self.store.get_settings()
+        if initial_settings.get("auto_poll_enabled"):
+            self.poll_once(force=False, refresh_maintenance=True)
+        else:
+            self._state = "paused"
+        while not self._stop_event.is_set():
+            settings = self.store.get_settings()
+            if not settings.get("auto_poll_enabled"):
+                self._state = "paused"
+                self._next_poll_at = None
+                self._wake_event.wait(timeout=30)
+                self._wake_event.clear()
+                continue
+            if self._post_drive_settle_pending:
+                interval = 90
+                self._post_drive_settle_pending = False
+            else:
+                interval = self._next_interval_s(self._last_activity, settings)
+            self._next_poll_at = datetime.now(IST) + timedelta(seconds=interval)
+            self._wake_event.wait(timeout=interval)
+            self._wake_event.clear()
+            if self._stop_event.is_set():
+                break
+            settings = self.store.get_settings()
+            if settings.get("auto_poll_enabled"):
+                self.poll_once(force=False)

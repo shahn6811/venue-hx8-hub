@@ -1,0 +1,23 @@
+{
+  "name": "Venue HX8 Hub — Telemetry & Car OS",
+  "short_name": "Venue Hub",
+  "description": "All-in-one Hyundai Venue HX8 live Bluelink telemetry, Fuelio Pro, Car Life Timeline, Glovebox & Smart Analytics.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090812",
+  "theme_color": "#8b5cf6",
+  "icons": [
+    { "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/static/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Car Life Timeline", "short_name": "Timeline", "url": "/?tab=timeline" },
+    { "name": "Fuel Log", "short_name": "Fuel", "url": "/?tab=fuel" },
+    { "name": "Phone Live GPS", "short_name": "Live GPS", "url": "/phone-gps" },
+    { "name": "Smart Insights", "short_name": "Smart", "url": "/?tab=smart" }
+  ]
+}

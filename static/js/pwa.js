@@ -1,0 +1,54 @@
+import { flushQueue, getQueueCount } from "./offline-queue.js";
+import { showBanner } from "./core.js";
+
+let deferredPrompt = null;
+
+export function initPWA(onSyncComplete) {
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+    });
+  }
+
+  const installBtn = document.getElementById("pwaInstallBtn");
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    if (installBtn) installBtn.classList.remove("hidden");
+  });
+
+  if (installBtn) {
+    installBtn.addEventListener("click", async () => {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      installBtn.classList.add("hidden");
+    });
+  }
+
+  const offBadge = document.getElementById("offlineBadge");
+  async function updateNet() {
+    const q = await getQueueCount();
+    if (!offBadge) return;
+    if (!navigator.onLine) {
+      offBadge.classList.remove("hidden");
+      offBadge.textContent = q > 0 ? `Offline • ${q} queued` : "Offline mode";
+    } else if (q > 0) {
+      offBadge.classList.remove("hidden");
+      offBadge.textContent = `Syncing ${q}…`;
+      await flushQueue((n) => {
+        showBanner(`Synced ${n} offline change(s)!`, "success");
+        if (onSyncComplete) onSyncComplete();
+      });
+      const left = await getQueueCount();
+      if (left === 0) offBadge.classList.add("hidden");
+    } else {
+      offBadge.classList.add("hidden");
+    }
+  }
+
+  window.addEventListener("online", updateNet);
+  window.addEventListener("offline", updateNet);
+  updateNet();
+}

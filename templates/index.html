@@ -1,0 +1,1126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Venue HX8 Hub — Vehicle Telemetry &amp; Ownership OS</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/fonts.css') }}" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <script>
+    (function () {
+      var m = localStorage.getItem("venue_theme") || "dark";
+      var r = m === "system" ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : m;
+      document.documentElement.setAttribute("data-theme", r);
+      if (r === "dark") document.documentElement.classList.add("dark");
+    })();
+  </script>
+  <script src="{{ url_for('static', filename='vendor/tailwindcss.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet.css') }}" />
+  <script src="{{ url_for('static', filename='vendor/leaflet.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Desktop Fixed Sidebar Rail -->
+    <aside id="sideNav" class="side-nav no-print" aria-label="Primary navigation">
+      <div class="flex items-center justify-between gap-2 px-2 pb-3 mb-1 border-b" style="border-color:var(--border)">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <img src="/static/icons/icon.svg" alt="Venue HX8 Hub" class="w-7 h-7 rounded-lg shrink-0" />
+          <div class="brand-text min-w-0">
+            <div class="font-semibold text-[13px] text-primary leading-tight truncate">Venue HX8 Hub</div>
+            <div class="text-[10.5px] text-muted tabular-nums">v{{ app_version }} · Car OS</div>
+          </div>
+        </div>
+        <button id="sidebarCollapseBtn" type="button" class="icon-btn hide-md" title="Collapse sidebar" aria-label="Collapse sidebar">
+          <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+      </div>
+
+      <div class="nav-section-label">Telemetry</div>
+      <button class="nav-item active" data-tab="overview" title="Home">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
+        <span class="nav-text">Home</span>
+      </button>
+      <button class="nav-item" data-tab="timeline" title="Car Timeline">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span class="nav-text">Car Timeline</span>
+      </button>
+      <button class="nav-item" data-tab="smart" title="Smart Insights">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.6 4.8a2 2 0 0 0 1.2 1.2L19.5 10.5l-4.7 1.5a2 2 0 0 0-1.2 1.2L12 18l-1.6-4.8a2 2 0 0 0-1.2-1.2L4.5 10.5l4.7-1.5a2 2 0 0 0 1.2-1.2Z"/></svg>
+        <span class="nav-text">Smart Insights</span>
+      </button>
+
+      <div class="nav-section-label">Ownership</div>
+      <button class="nav-item" data-tab="fuel" title="Fuel Log">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 22V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16"/><path d="M14 10h2a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0 2-2V9.5a2 2 0 0 0-.6-1.4L19 5.5"/><path d="M6 10h5"/><path d="M2 22h13"/></svg>
+        <span class="nav-text">Fuel Log</span>
+        <span id="tabFuelCount" class="nav-count nav-meta">0</span>
+      </button>
+      <button class="nav-item" data-tab="journeys" title="Trip Log">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M9 19h5.5a3.5 3.5 0 0 0 0-7h-5a3.5 3.5 0 0 1 0-7H15"/></svg>
+        <span class="nav-text">Trip Log</span>
+        <span id="tabJourneyCount" class="nav-count nav-meta">0</span>
+      </button>
+      <button class="nav-item" data-tab="costs" title="Costs">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+        <span class="nav-text">Costs</span>
+      </button>
+      <button class="nav-item" data-tab="stations" title="Stations">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3Z"/><path d="M9 3v15"/><path d="M15 6v15"/></svg>
+        <span class="nav-text">Stations</span>
+      </button>
+
+      <div class="nav-section-label">Vehicle Care</div>
+      <button class="nav-item" data-tab="vault" title="Glovebox & Tyres">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+        <span class="nav-text">Glovebox &amp; Tyres</span>
+      </button>
+      <button class="nav-item" data-tab="health" title="Health & Reminders">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+        <span class="nav-text">Health &amp; Reminders</span>
+      </button>
+      <button class="nav-item" data-tab="reports" title="Reports & Backups">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-4"/><path d="M12 16V8"/><path d="M17 16v-6"/></svg>
+        <span class="nav-text">Reports &amp; Backups</span>
+      </button>
+
+      <div class="mt-auto pt-3 border-t space-y-1" style="border-color:var(--border)">
+        <button id="openCmdBtn" type="button" class="nav-item" title="Command Search (Ctrl+K)">
+          <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="nav-text">Search</span>
+          <span class="nav-meta ml-auto text-[10px] text-muted border px-1.5 rounded" style="border-color:var(--border-strong)">⌘K</span>
+        </button>
+        <button id="openOnboardingBtn" type="button" class="nav-item" title="Setup & Demo Mode">
+          <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span class="nav-text">Setup &amp; Demo</span>
+        </button>
+        <a href="/phone-gps" target="_blank" class="nav-item" title="Phone Live GPS">
+          <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+          <span class="nav-text">Phone Live GPS</span>
+        </a>
+        <button id="openTrashBtn" type="button" class="nav-item" title="Trash / Undo">
+          <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+          <span class="nav-text">Trash / Undo</span>
+          <span id="trashBadge" class="nav-count nav-meta">0</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-area">
+      <!-- Sticky Single-Row Vehicle Command Header -->
+      <header class="cmd-bar no-print">
+        <div class="cmd-left">
+          <h1 id="headerVehicleTitle" class="text-[14.5px] sm:text-[15px] font-semibold text-primary tracking-tight whitespace-nowrap truncate">Hyundai Venue</h1>
+          <select id="vehicleSelect" class="vehicle-select" aria-label="Select vehicle"></select>
+          <span id="activityBadge" class="badge"><span id="activityDot" class="w-1.5 h-1.5 rounded-full bg-slate-400"></span><span id="activityText">Connecting</span></span>
+          <span id="offlineBadge" class="hidden badge badge-warn">Offline</span>
+
+          <!-- Compact Freshness Pill + Popover -->
+          <div class="relative hide-md">
+            <button id="freshnessTrigger" type="button" class="freshness-pill tabular-nums" aria-expanded="false" aria-controls="freshnessPopover">
+              <span id="relativeAgeLabel">initializing</span>
+              <span class="text-muted">·</span>
+              <span id="healthChip" class="font-semibold text-ok">DB OK</span>
+            </button>
+            <div id="freshnessPopover" class="hidden freshness-popover space-y-1.5">
+              <div class="micro-label">Snapshot Telemetry</div>
+              <div class="flex justify-between gap-4"><span class="text-muted">Last Sync</span><strong id="vehicleTimeLabel" class="text-primary tabular-nums">—</strong></div>
+              <div class="flex justify-between gap-4"><span class="text-muted">Stored Readings</span><strong id="snapshotCountBadge" class="text-primary tabular-nums">0 readings</strong></div>
+              <div class="flex justify-between gap-4"><span class="text-muted">Auto-Poll Cycle</span><strong id="nextPollBadge" class="text-accent tabular-nums">—</strong></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cmd-right">
+          <!-- Primary Refresh + Integrated Auto-Poll Progress Ring -->
+          <div class="refresh-group" role="group" aria-label="Telemetry refresh controls">
+            <button id="refreshCachedBtn" type="button" class="refresh-main" title="Refresh cached cloud data (R)">
+              <svg id="refreshCachedIcon" class="poll-ring" viewBox="0 0 20 20" aria-hidden="true">
+                <circle class="poll-ring-bg" cx="10" cy="10" r="7.5" />
+                <circle id="pollProgressRing" class="poll-ring-fg" cx="10" cy="10" r="7.5" stroke-dasharray="47.12" stroke-dashoffset="0" />
+              </svg>
+              <span class="hide-sm">Refresh</span>
+            </button>
+            <button id="autoPollToggleBtn" type="button" class="refresh-auto hide-sm" title="Pause or resume background cloud polling">Auto: ON</button>
+          </div>
+
+          <!-- Guarded Amber-Outlined Wake Car Action -->
+          <button id="forceWakeBtn" type="button" class="btn btn-wake hide-sm" title="Wake vehicle modem for live pull (uses 12V battery)">
+            <svg class="ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7Z"/></svg>
+            <span id="forceWakeText">Wake Car</span>
+          </button>
+
+          <!-- Compact Utility Cluster -->
+          <div class="util-cluster" role="group" aria-label="Display utilities">
+            <button id="privacyToggleBtn" type="button" class="icon-btn" title="Toggle Privacy Mode (P)" aria-label="Toggle privacy mode">
+              <span id="privacyIcon" class="flex items-center">
+                <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </span>
+              <span id="privacyLabel" class="sr-only">Privacy</span>
+            </button>
+            <button id="themeToggleBtn" type="button" class="icon-btn" title="Cycle Theme (T)" aria-label="Toggle theme">
+              <span id="themeIcon" class="flex items-center">
+                <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+              </span>
+              <span id="themeLabel" class="sr-only">Dark</span>
+            </button>
+            <button id="pwaInstallBtn" type="button" class="hidden icon-btn text-accent" title="Install app" aria-label="Install app">
+              <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+            </button>
+            <button id="openCmdBtnTop" type="button" class="icon-btn lg:hidden" title="Search" aria-label="Search">
+              <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <button id="openSettingsBtn" type="button" class="icon-btn" title="Settings" aria-label="Settings">
+              <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="space-y-4">
+        <!-- Buyer Demo Mode Ribbon -->
+        <div id="demoRibbon" class="hidden demo-ribbon no-print">
+          <span><strong>Buyer Demo Mode</strong> — Previewing sample vehicle telemetry. Your live SQLite database is untouched.</span>
+          <button id="exitDemoBtn" type="button" class="btn btn-sm btn-primary">Exit Demo</button>
+        </div>
+
+        <!-- Privacy Active Indicator -->
+        <div id="privacyActiveBanner" class="hidden privacy-active-banner no-print">
+          <span class="flex items-center gap-2">
+            <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>Privacy Mode active — registration plates, GPS coordinates, map links &amp; station names are masked</span>
+          </span>
+          <button id="disablePrivacyQuickBtn" type="button" class="btn btn-sm">Show</button>
+        </div>
+
+        <!-- Persistent Warning / Status Banner -->
+        <div id="statusBanner" style="display:none">
+          <span id="statusBannerText"></span>
+          <button id="statusBannerClose" type="button" class="btn btn-sm">Dismiss</button>
+        </div>
+
+        <!-- Auto-Detected Refuel Draft Confirmation Banner -->
+        <div id="draftRefuelsBanner" class="hidden space-y-2 no-print"></div>
+
+        <!-- Active Vehicle Alerts -->
+        <div id="alertsStrip" class="hidden space-y-2"></div>
+
+        <!-- ==================== TAB: HOME (BENTO AUTOMOTIVE COCKPIT) ==================== -->
+        <section id="tab-overview" class="space-y-4">
+          <!-- 2-Tap Real-World Quick Action Strip -->
+          <div class="flex flex-wrap items-center gap-2 no-print">
+            <button id="quickAddFuelBtn" type="button" class="btn btn-primary btn-sm">+ Log Fill-Up</button>
+            <button type="button" class="btn btn-sm" data-goto="vault">Glovebox (RC / INS / PUC)</button>
+            <button type="button" class="btn btn-sm" data-goto="vault">Tyre PSI</button>
+            <a id="quickParkMapsBtn" href="#" target="_blank" rel="noopener noreferrer" class="hidden btn btn-sm">Find Parked Car →</a>
+          </div>
+          <div id="activeJourneyBanner" class="hidden card p-4 flex flex-wrap items-center justify-between gap-3" style="border-color:var(--ok-border);background:var(--ok-bg)">
+            <div class="flex items-center gap-3">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 pulse-dot"></span>
+              <div>
+                <div class="text-sm font-semibold text-ok">Live Journey In Progress</div>
+                <div id="activeJourneySummary" class="text-xs text-secondary tabular-nums">—</div>
+              </div>
+            </div>
+            <button id="viewActiveJourneyBtn" type="button" class="btn btn-ok btn-sm">View Route</button>
+          </div>
+
+          <!-- Tier 1: Purposeful 3-Column Bento Hero Telemetry -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Hero Card A: Fuel & Real Range (5 cols) -->
+            <div class="card card-hover p-5 lg:col-span-5 flex flex-col justify-between gap-4">
+              <div class="flex items-start justify-between gap-3">
+                <div>
+                  <div class="micro-label">Fuel &amp; Real Range</div>
+                  <div class="flex items-baseline gap-2.5 mt-1.5">
+                    <div id="kpiFuel" class="hero-num text-[38px] text-primary">—</div>
+                    <span id="kpiFuelLitersTag" class="badge tabular-nums">—</span>
+                  </div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="micro-label">MID vs Real</div>
+                  <div class="flex flex-col items-end 2xl:flex-row 2xl:items-center gap-0.5 2xl:gap-2 mt-1.5 tabular-nums text-xs">
+                    <span class="text-muted whitespace-nowrap">MID <strong id="kpiMidDteMini" class="text-secondary">—</strong></span>
+                    <span class="text-muted hidden 2xl:inline">·</span>
+                    <span class="text-ok font-semibold whitespace-nowrap">Real <strong id="kpiRealDteMini">—</strong></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                <div id="kpiTankSegments" class="tank-segments" aria-hidden="true">
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                  <div class="tank-seg"><span style="width:0%"></span></div>
+                </div>
+                <div id="kpiFuelBar" class="hidden" style="width:0%"></div>
+                <div id="kpiFuelSub" class="text-xs text-muted tabular-nums">—</div>
+              </div>
+            </div>
+
+            <!-- Hero Card B: Odometer & Efficiency (4 cols) -->
+            <div class="card card-hover p-5 lg:col-span-4 flex flex-col justify-between gap-4">
+              <div>
+                <div class="micro-label">Odometer</div>
+                <div id="kpiOdo" class="hero-num text-[32px] text-primary mt-1.5">—</div>
+                <div id="kpiOdoSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
+              </div>
+              <div class="pt-3 border-t flex items-end justify-between gap-3" style="border-color:var(--border)">
+                <div>
+                  <div class="micro-label">Fuelio True Avg</div>
+                  <div id="kpiEcon" class="kpi-num text-[24px] text-accent mt-1">—</div>
+                </div>
+                <div id="kpiEconSub" class="text-[11.5px] text-muted text-right tabular-nums">—</div>
+              </div>
+            </div>
+
+            <!-- Hero Card C: 12V Battery Arc & Compact Contextual State (3 cols) -->
+            <div class="card card-hover p-5 lg:col-span-3 flex flex-col justify-between gap-3">
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="micro-label">12V Battery</div>
+                  <div id="kpiBattery" class="hero-num text-[30px] text-primary mt-1">—</div>
+                  <div id="kpiBatterySub" class="text-[11.5px] text-muted mt-0.5 tabular-nums">—</div>
+                </div>
+                <svg class="w-16 h-16 shrink-0" viewBox="0 0 64 64" aria-hidden="true">
+                  <circle cx="32" cy="32" r="25" fill="none" stroke="var(--ring-track)" stroke-width="5.5" />
+                  <circle id="kpiBatteryArc" cx="32" cy="32" r="25" fill="none" stroke="var(--ok)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="157.08" stroke-dashoffset="157.08" style="transition:stroke-dashoffset 320ms cubic-bezier(0.16,1,0.3,1)" />
+                  <circle cx="32" cy="57" r="1.8" fill="var(--warn)" />
+                </svg>
+              </div>
+              <div class="grid grid-cols-2 gap-2 pt-2.5 border-t" style="border-color:var(--border)">
+                <div class="card-subtle px-2.5 py-1.5">
+                  <div id="kpiCtx1Label" class="text-[10px] uppercase tracking-wider text-muted font-semibold">Security</div>
+                  <div id="kpiSpeed" class="text-xs font-semibold text-primary tabular-nums mt-0.5">—</div>
+                  <div id="kpiSpeedSub" class="text-[10px] text-muted truncate">—</div>
+                </div>
+                <div class="card-subtle px-2.5 py-1.5">
+                  <div id="kpiCtx2Label" class="text-[10px] uppercase tracking-wider text-muted font-semibold">Location</div>
+                  <div id="kpiDust" class="text-xs font-semibold text-primary tabular-nums mt-0.5">—</div>
+                  <div id="kpiDustSub" class="text-[10px] text-muted truncate">—</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tier 2: Editorial Year in Review Strip -->
+          <div class="editorial-card px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 cursor-pointer" data-goto="reports">
+            <div class="relative z-10 min-w-0">
+              <div class="text-[10.5px] uppercase tracking-widest text-slate-400 font-semibold">Annual Snapshot</div>
+              <div id="yirBannerTitle" class="text-base sm:text-lg font-semibold text-white mt-0.5">Your 2026 in Venue HX8</div>
+              <div id="yirBannerSub" class="text-xs text-slate-400 mt-0.5 tabular-nums truncate">Loading summary…</div>
+            </div>
+            <div class="relative z-10 flex flex-wrap items-center gap-5 sm:gap-7">
+              <div class="text-left md:text-right">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400">Fuel</div>
+                <div id="yirStatLiters" class="text-sm font-semibold text-white tabular-nums">—</div>
+              </div>
+              <div class="text-left md:text-right">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400">Spend</div>
+                <div id="yirStatSpend" class="text-sm font-semibold text-white tabular-nums">—</div>
+              </div>
+              <div class="text-left md:text-right">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400">Trips</div>
+                <div id="yirStatDist" class="text-sm font-semibold text-white tabular-nums">—</div>
+              </div>
+              <button type="button" data-goto="reports" class="btn btn-sm" style="background:rgba(255,255,255,0.10);border-color:rgba(255,255,255,0.18);color:#fff">Open Report →</button>
+            </div>
+          </div>
+
+          <!-- Tier 3: Equal-Height Fuel Summary & Trip Log Split -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <div class="card p-5 flex flex-col gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-semibold text-primary">Fuel Summary</h2>
+                <div class="seg-group">
+                  <button type="button" class="subtab-btn" data-goto-sub="fuel:stats">Stats</button>
+                  <button type="button" class="subtab-btn" data-goto-sub="fuel:charts">Charts</button>
+                  <button type="button" class="subtab-btn" data-goto-sub="fuel:map">Map</button>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-3 text-xs flex-1">
+                <div class="card-subtle p-3.5"><div class="micro-label">Avg Consumption</div><div id="homeFuelAvg" class="kpi-num text-xl text-accent mt-1">—</div><div id="homeFuelRange" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div></div>
+                <div class="card-subtle p-3.5"><div class="micro-label">Last Fuel Price</div><div id="homeLastPrice" class="kpi-num text-xl text-ok mt-1">—</div><div id="homeLastPriceMeta" class="text-[11px] text-muted mt-0.5">—</div></div>
+                <div class="card-subtle p-3.5"><div class="micro-label">Total Fuel Spend</div><div id="homeFuelSpend" class="kpi-num text-lg text-primary mt-1">—</div><div id="homeFuelLiters" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div></div>
+                <div class="card-subtle p-3.5"><div class="micro-label">Cost / km</div><div id="homeCostKm" class="kpi-num text-lg text-primary mt-1">—</div><div id="homeTcoKm" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div></div>
+              </div>
+            </div>
+
+            <div class="card p-5 flex flex-col gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 class="text-sm font-semibold text-primary">Trip Log</h2>
+                  <div id="homeTripCoverage" class="text-[11px] text-muted tabular-nums">—</div>
+                </div>
+                <select id="homePeriodSelect" class="app-input" style="width:auto;padding:4px 10px;font-size:12px" aria-label="Trip summary period"></select>
+              </div>
+              <div class="grid grid-cols-2 gap-3 text-xs flex-1">
+                <div class="card-subtle p-3.5 flex flex-col justify-between"><span class="micro-label">Total Trips</span><strong id="homeTripCount" class="kpi-num text-2xl text-primary mt-1">0</strong></div>
+                <div class="card-subtle p-3.5 flex flex-col justify-between"><span class="micro-label">Distance</span><strong id="homeTripDist" class="kpi-num text-2xl text-primary mt-1">0 km</strong></div>
+                <div class="card-subtle p-3.5 flex flex-col justify-between"><span class="micro-label">Total Costs</span><strong id="homeTripCost" class="kpi-num text-xl text-ok mt-1">₹0</strong></div>
+                <div class="card-subtle p-3.5 flex flex-col justify-between"><span class="micro-label">Total Time</span><strong id="homeTripTime" class="kpi-num text-xl text-primary mt-1">0m</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Trends -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="card p-5 space-y-2.5">
+              <div class="flex items-start justify-between gap-2">
+                <div><div class="micro-label">Fuel Consumption Trend</div><div id="trendEffMeta" class="text-xs text-muted mt-0.5 tabular-nums">—</div></div>
+              </div>
+              <div class="h-[190px] relative"><canvas id="trendConsumptionChart"></canvas></div>
+            </div>
+            <div class="card p-5 space-y-2.5">
+              <div class="flex items-start justify-between gap-2">
+                <div><div class="micro-label">Fuel Price Trend</div><div id="trendPriceMeta" class="text-xs text-muted mt-0.5 tabular-nums">—</div></div>
+                <select id="trendPriceTypeSelect" class="app-input" style="width:auto;padding:3px 8px;font-size:12px" aria-label="Fuel grade"></select>
+              </div>
+              <div class="h-[190px] relative"><canvas id="trendPriceChart"></canvas></div>
+            </div>
+          </div>
+
+          <!-- Live Telemetry Chart + Location Map -->
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="card p-5 xl:col-span-2 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div><h2 class="text-sm font-semibold text-primary">Live Vehicle Telemetry</h2><p class="text-xs text-muted mt-0.5">Smoothed fuel % filters tank slosh; raw readings shown dashed</p></div>
+                <div class="flex gap-2">
+                  <select id="chartMetricSelect" class="app-input" style="width:auto;padding:4px 9px;font-size:12px" aria-label="Telemetry metric">
+                    <option value="fuel">Fuel % &amp; Range</option><option value="odometer">Odometer</option><option value="battery">12V %</option>
+                    <option value="efficiency">MID Avg</option><option value="speed">Speed</option><option value="dust">Fine Dust</option>
+                  </select>
+                  <select id="chartRangeSelect" class="app-input" style="width:auto;padding:4px 9px;font-size:12px" aria-label="Telemetry time range">
+                    <option value="6h">6h</option><option value="24h">24h</option><option value="7d">7d</option><option value="all" selected>All</option>
+                  </select>
+                </div>
+              </div>
+              <div class="h-[260px] relative"><canvas id="mainTelemetryChart"></canvas></div>
+            </div>
+            <div class="card p-5 space-y-2.5 flex flex-col">
+              <div class="flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-primary">Live Location</h2>
+                <span id="miniMapMeta" class="text-[11px] text-muted tabular-nums">—</span>
+              </div>
+              <div id="overviewMap" class="h-[260px] w-full flex-1 themed-tiles"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: CAR LIFE TIMELINE ==================== -->
+        <section id="tab-timeline" class="hidden space-y-4">
+          <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base font-semibold text-primary">Car Life Timeline</h2>
+              <p class="text-xs text-muted mt-0.5">Drives, parked dwell &amp; 12V drain, refuels, costs, tyres, documents &amp; alerts</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="search-wrap" style="width:200px">
+                <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="tlSearchInput" type="text" placeholder="Search events…" class="app-input" />
+                <span class="kbd-hint">/</span>
+              </div>
+              <select id="tlKindSelect" class="app-input" style="width:auto">
+                <option value="all">All Events</option><option value="trip">Drives</option><option value="dwell">Parked Dwell</option>
+                <option value="fuel">Refuels</option><option value="cost">Costs</option><option value="tyre">Tyres</option>
+                <option value="document">Docs</option><option value="alert">Alerts</option>
+              </select>
+              <select id="tlGroupSelect" class="app-input" style="width:auto">
+                <option value="day">By Day</option><option value="week">By Week</option><option value="month">By Month</option><option value="year">By Year</option>
+              </select>
+            </div>
+          </div>
+          <div id="timelineContainer" class="space-y-4"></div>
+          <div class="card px-4 py-2.5 flex items-center justify-between text-xs">
+            <span id="timelineMeta" class="text-muted tabular-nums">—</span>
+            <div class="flex gap-2">
+              <button id="tlPrevBtn" type="button" class="btn btn-sm">← Prev</button>
+              <button id="tlNextBtn" type="button" class="btn btn-sm">Next →</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: SMART INSIGHTS ==================== -->
+        <section id="tab-smart" class="hidden space-y-4">
+          <div id="mergeSuggestBanner" class="hidden card p-4 flex flex-wrap items-center justify-between gap-3 text-xs" style="border-color:var(--border-accent);background:var(--accent-soft)">
+            <span id="mergeSuggestText" class="text-primary font-medium"></span>
+            <button id="applyQuickMergeBtn" type="button" class="btn btn-primary btn-sm">Merge Quick Stops (≤ 6m)</button>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            <!-- Dual-Bar Real vs Hyundai MID Range -->
+            <div class="card p-5 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <div class="micro-label">Real vs MID Range</div>
+                <span id="smRangeGapBadge" class="badge tabular-nums">—</span>
+              </div>
+              <div id="smRealDte" class="hero-num text-[28px] text-primary">—</div>
+              <div class="space-y-1.5 text-[11px] tabular-nums">
+                <div class="flex justify-between text-muted"><span>Real-World</span><span id="smRangeRealLbl">—</span></div>
+                <div class="range-bar-track"><div id="smRangeRealBar" class="range-bar-fill" style="width:0%;background:var(--ok)"></div></div>
+                <div class="flex justify-between text-muted pt-1"><span>Hyundai MID</span><span id="smRangeMidLbl">—</span></div>
+                <div class="range-bar-track"><div id="smRangeMidBar" class="range-bar-fill" style="width:0%;background:var(--muted)"></div></div>
+              </div>
+              <div id="smMidDteSub" class="hidden">—</div>
+            </div>
+
+            <div class="card p-5 flex flex-col justify-between gap-2">
+              <div class="micro-label">Next Refuel Predictor</div>
+              <div>
+                <div id="smRefuelDays" class="hero-num text-[28px] text-primary">—</div>
+                <div id="smRefuelSub" class="text-xs text-muted mt-1.5 tabular-nums">—</div>
+              </div>
+            </div>
+
+            <div class="card p-5 flex flex-col justify-between gap-2">
+              <div class="micro-label">Find My Venue / Parking</div>
+              <div>
+                <div id="smParkState" class="text-lg font-semibold text-primary">—</div>
+                <div id="smParkSub" class="text-xs text-muted mt-0.5">—</div>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <a id="smParkMapLink" href="#" target="_blank" rel="noopener noreferrer" class="hidden btn btn-sm w-fit">Open in Maps →</a>
+                <button id="saveParkHomeBtn" type="button" class="hidden btn btn-sm w-fit">Save as Home</button>
+              </div>
+            </div>
+
+            <div class="card p-5 flex flex-col justify-between gap-2">
+              <div class="micro-label">12V Battery Safety</div>
+              <div>
+                <div id="smDrainRisk" class="text-base font-semibold text-ok">—</div>
+                <div id="smWakeSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
+              </div>
+              <span class="badge badge-ok w-fit">Cloud-cached safe</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="card p-5 space-y-3">
+              <div class="flex justify-between items-center">
+                <h3 class="text-sm font-semibold text-primary">Monthly Budget</h3>
+                <span id="smBudgetPct" class="badge badge-accent tabular-nums">—</span>
+              </div>
+              <div id="smBudgetVals" class="text-xs text-secondary tabular-nums font-medium">—</div>
+              <div class="budget-track">
+                <div id="smBudgetBar" class="budget-fill" style="width:0%"></div>
+                <div id="smBudgetProjMarker" class="hidden budget-marker" style="left:0%" title="Projected month-end spend"></div>
+              </div>
+              <div class="flex items-center justify-between text-[11.5px] text-muted tabular-nums">
+                <span id="smBudgetProj">—</span>
+                <button id="openBudgetSettingsBtn" type="button" class="text-accent font-semibold hover:underline cursor-pointer">Set budget</button>
+              </div>
+            </div>
+
+            <div id="smWorkCard" class="hidden card p-5 flex flex-col justify-between gap-2">
+              <h3 class="text-sm font-semibold text-primary">Work Mileage Deduction</h3>
+              <div>
+                <div id="smWorkVal" class="hero-num text-[28px] text-ok">₹0</div>
+                <div id="smWorkSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
+              </div>
+            </div>
+
+            <div class="card p-5 flex items-center justify-between gap-4">
+              <div class="min-w-0">
+                <h3 class="text-sm font-semibold text-primary">Efficiency Drift &amp; Score</h3>
+                <div id="smDriftVal" class="kpi-num text-xl text-primary mt-2">—</div>
+                <div id="smDriftSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
+              </div>
+              <div class="relative w-16 h-16 shrink-0 flex items-center justify-center">
+                <svg class="w-16 h-16" viewBox="0 0 64 64" aria-hidden="true">
+                  <circle cx="32" cy="32" r="26" fill="none" stroke="var(--ring-track)" stroke-width="5.5" />
+                  <circle id="smScoreRing" cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="163.36" stroke-dashoffset="163.36" />
+                </svg>
+                <span id="smScoreVal" class="absolute text-sm font-bold text-primary tabular-nums">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div class="card overflow-hidden">
+              <div class="p-4 border-b" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Fuel Grade Comparison (91 vs 95 vs E20)</h3></div>
+              <div class="overflow-x-auto">
+                <table class="data-table">
+                  <thead><tr><th>Grade</th><th class="num">Fills</th><th class="num">Avg ₹/L</th><th class="num">Avg km/L</th><th class="num">Actual ₹/km</th></tr></thead>
+                  <tbody id="smGradeBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card p-5 space-y-3"><h3 class="text-sm font-semibold text-primary">Best-Value Petrol Stations</h3><div id="smStationRank" class="space-y-2 max-h-60 overflow-y-auto text-xs"></div></div>
+          </div>
+
+          <details class="card overflow-hidden">
+            <summary class="p-4 text-sm font-semibold text-primary cursor-pointer select-none">Driving Patterns (Hour &amp; Weekday Heatmaps)</summary>
+            <div class="p-4 pt-0 grid grid-cols-1 lg:grid-cols-2 gap-4 border-t" style="border-color:var(--border)">
+              <div class="pt-3 space-y-2.5"><div class="flex justify-between items-center"><h3 class="text-xs font-semibold text-muted uppercase">By Hour</h3><span id="smPeakHour" class="badge tabular-nums"></span></div><div class="h-[200px] relative"><canvas id="smHourChart"></canvas></div></div>
+              <div class="pt-3 space-y-2.5"><div class="flex justify-between items-center"><h3 class="text-xs font-semibold text-muted uppercase">By Weekday</h3><span id="smPeakDay" class="badge"></span></div><div class="h-[200px] relative"><canvas id="smDayChart"></canvas></div></div>
+            </div>
+          </details>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div class="card p-5 space-y-3"><h3 class="text-sm font-semibold text-primary">Predicted Service Dates</h3><div id="smServiceForecasts" class="space-y-2 max-h-64 overflow-y-auto text-xs"></div></div>
+            <div class="card p-5 space-y-3">
+              <h3 class="text-sm font-semibold text-primary">Geofences / Saved Places</h3>
+              <div id="smGeofenceList" class="space-y-2 text-xs"></div>
+              <form id="geofenceForm" class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t text-xs" style="border-color:var(--border)">
+                <input id="gfName" required placeholder="Home / Office" class="app-input" />
+                <input id="gfLat" type="number" step="any" placeholder="Lat (auto)" class="app-input" />
+                <input id="gfLon" type="number" step="any" placeholder="Lon (auto)" class="app-input" />
+                <button type="submit" class="btn btn-primary">+ Save</button>
+              </form>
+            </div>
+          </div>
+
+          <details class="card overflow-hidden">
+            <summary class="p-4 flex flex-wrap justify-between items-center gap-2 cursor-pointer select-none">
+              <span class="text-sm font-semibold text-primary">Data Truth Matrix &amp; Sensor Limits</span>
+              <span id="smLagBadge" class="badge badge-warn tabular-nums"></span>
+            </summary>
+            <div class="overflow-x-auto border-t" style="border-color:var(--border)"><table class="data-table"><thead><tr><th>Metric</th><th>Source</th><th>Details</th></tr></thead><tbody id="smTruthBody"></tbody></table></div>
+          </details>
+        </section>
+
+        <!-- ==================== TAB: FUEL LOG ==================== -->
+        <section id="tab-fuel" class="hidden space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="seg-group">
+              <button class="subtab-btn active" data-fuel-sub="list">Log</button>
+              <button class="subtab-btn" data-fuel-sub="stats">Stats</button>
+              <button class="subtab-btn" data-fuel-sub="charts">Charts</button>
+              <button class="subtab-btn" data-fuel-sub="map">Map</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="search-wrap" style="width:220px">
+                <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="fuelSearchInput" placeholder="Search station, grade…" class="app-input" />
+                <span class="kbd-hint">/</span>
+              </div>
+              <a href="/api/export/csv/refuels" class="btn">CSV</a>
+              <button id="openAddRefuelBtn" type="button" class="btn btn-primary">+ Add Fill-Up</button>
+            </div>
+          </div>
+          <div id="fuelSub-list" class="space-y-5"></div>
+          <div id="fuelSub-stats" class="hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
+          <div id="fuelSub-charts" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="card p-5 space-y-2"><h3 class="text-sm font-semibold text-primary">Consumption per Fill-Up</h3><div class="h-[260px] relative"><canvas id="fuelEffFullChart"></canvas></div></div>
+            <div class="card p-5 space-y-2"><h3 class="text-sm font-semibold text-primary">Monthly Fuel Spend &amp; Liters</h3><div class="h-[260px] relative"><canvas id="fuelMonthlyChart"></canvas></div></div>
+          </div>
+          <div id="fuelSub-map" class="hidden card p-5 space-y-2"><h3 class="text-sm font-semibold text-primary">Fill-Up Locations Map</h3><div id="fuelLogMap" class="h-[440px] w-full themed-tiles"></div></div>
+        </section>
+
+        <!-- ==================== TAB: COSTS (PRO) ==================== -->
+        <section id="tab-costs" class="hidden space-y-4">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div class="card p-4"><div class="micro-label">Fuel Spend</div><div id="cStatFuel" class="kpi-num text-2xl text-accent mt-1.5">₹0</div></div>
+            <div class="card p-4"><div class="micro-label">Other Costs</div><div id="cStatOther" class="kpi-num text-2xl text-primary mt-1.5">₹0</div></div>
+            <div class="card p-4"><div class="micro-label">Income</div><div id="cStatIncome" class="kpi-num text-2xl text-ok mt-1.5">₹0</div></div>
+            <div class="card p-4"><div class="micro-label">Total Cost / km</div><div id="cStatTco" class="kpi-num text-2xl text-warn mt-1.5">—</div><div id="cStatTcoSub" class="text-[11px] text-muted mt-0.5 tabular-nums"></div></div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Category Breakdown</h3><div class="h-[220px] relative"><canvas id="costDonutChart"></canvas></div></div>
+            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Monthly Fuel vs Costs</h3><div class="h-[220px] relative"><canvas id="costStackedChart"></canvas></div></div>
+          </div>
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="card p-5 space-y-3">
+              <div class="flex justify-between items-center"><h3 id="costFormTitle" class="text-sm font-semibold text-primary">Add Cost / Income</h3><button id="addCostCatBtn" type="button" class="btn btn-sm">+ Category</button></div>
+              <div class="flex flex-wrap gap-1.5" id="costQuickChips">
+                <button type="button" class="btn btn-sm" data-qcost="FASTag Recharge|Tolls|500">FASTag ₹500</button>
+                <button type="button" class="btn btn-sm" data-qcost="Foam Wash|Wash|400">Wash ₹400</button>
+                <button type="button" class="btn btn-sm" data-qcost="Parking|Parking|50">Parking ₹50</button>
+                <button type="button" class="btn btn-sm" data-qcost="Highway Toll|Tolls|150">Toll ₹150</button>
+              </div>
+              <form id="costForm" class="space-y-2.5 text-xs">
+                <input type="hidden" id="costEditId" />
+                <input id="costTitle" required placeholder="FASTag, Service, Wash, Insurance…" class="app-input" />
+                <div class="grid grid-cols-2 gap-2"><input id="costAmount" type="number" step="0.01" required placeholder="Amount ₹" class="app-input" /><select id="costCategory" class="app-input"></select></div>
+                <details class="card-subtle p-2.5 space-y-2">
+                  <summary class="text-[11.5px] font-medium text-muted cursor-pointer">Recurring reminder, odo &amp; notes</summary>
+                  <div class="grid grid-cols-2 gap-2 pt-2"><select id="costIsIncome" class="app-input"><option value="0">Expense</option><option value="1">Income</option></select><input id="costOdo" type="number" step="0.1" placeholder="Odo km" class="app-input" /></div>
+                  <input id="costTime" placeholder="YYYY-MM-DD HH:MM:SS" class="app-input" />
+                  <div class="grid grid-cols-2 gap-2"><input id="costRepeatOdo" type="number" placeholder="Repeat km" class="app-input" /><input id="costRepeatMonths" type="number" placeholder="Repeat mo" class="app-input" /></div>
+                  <div class="grid grid-cols-2 gap-2"><input id="costRemindOdo" type="number" step="0.1" placeholder="Remind km" class="app-input" /><input id="costRemindDate" type="date" class="app-input" /></div>
+                  <textarea id="costNotes" rows="2" placeholder="Notes…" class="app-input"></textarea>
+                </details>
+                <div class="flex gap-2"><button type="submit" class="btn btn-primary">Save</button><button id="costCancelBtn" type="button" class="hidden btn">Cancel</button></div>
+              </form>
+            </div>
+            <div class="card xl:col-span-2 overflow-hidden">
+              <div class="p-4 border-b flex flex-wrap justify-between items-center gap-2" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Cost &amp; Income Log</h3><div id="costCatFilterChips" class="seg-group flex-wrap"></div></div>
+              <div class="overflow-x-auto"><table class="data-table"><thead><tr><th>Item</th><th>Category</th><th class="num">Odo</th><th class="num">Amount</th><th>Reminder</th><th></th></tr></thead><tbody id="costsTableBody"></tbody></table></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: PETROL STATIONS ==================== -->
+        <section id="tab-stations" class="hidden space-y-4">
+          <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div><h2 class="text-sm font-semibold text-primary">Petrol Stations &amp; On-Route Finder</h2><p class="text-xs text-muted mt-0.5">Visited pumps, favorites, nearby OpenStreetMap search &amp; route corridor lookup</p></div>
+            <div class="flex flex-wrap gap-2">
+              <button id="findNearbyStationsBtn" type="button" class="btn btn-primary">Find Nearby Car</button>
+              <select id="onRouteTripSelect" class="app-input" style="width:auto;max-width:220px"></select>
+              <button id="findOnRouteBtn" type="button" class="btn btn-ok">Stations on Route</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="card xl:col-span-2 p-5 space-y-3">
+              <div id="stationsMap" class="h-[420px] w-full themed-tiles"></div>
+              <div id="osmResultsBox" class="hidden space-y-2 pt-3 border-t" style="border-color:var(--border)">
+                <div class="flex justify-between items-center"><h3 id="osmResultsTitle" class="micro-label text-accent">Results</h3><button id="clearOsmResultsBtn" type="button" class="btn btn-sm">Clear</button></div>
+                <div id="osmResultsList" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs max-h-56 overflow-y-auto"></div>
+              </div>
+            </div>
+            <div class="space-y-4">
+              <div class="card p-5 space-y-3"><h3 class="text-sm font-semibold text-primary">Visited Stations</h3><div id="visitedStationsList" class="space-y-2 max-h-60 overflow-y-auto text-xs"></div></div>
+              <div class="card p-5 space-y-3">
+                <h3 class="text-sm font-semibold text-primary">Favorites</h3>
+                <div id="favStationsList" class="space-y-2 max-h-36 overflow-y-auto text-xs"></div>
+                <form id="favStationForm" class="space-y-2 pt-3 border-t text-xs" style="border-color:var(--border)">
+                  <input id="favName" required placeholder="Station name" class="app-input" />
+                  <div class="grid grid-cols-2 gap-2"><input id="favBrand" placeholder="Brand" class="app-input" /><input id="favPrice" type="number" step="0.01" placeholder="₹/L" class="app-input" /></div>
+                  <div class="grid grid-cols-2 gap-2"><input id="favLat" type="number" step="any" placeholder="Lat" class="app-input" /><input id="favLon" type="number" step="any" placeholder="Lon" class="app-input" /></div>
+                  <button type="submit" class="btn w-full">+ Save Favorite</button>
+                </form>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: TRIP LOG + PLAYBACK + COMPARE ==================== -->
+        <section id="tab-journeys" class="hidden space-y-4">
+          <div class="fuelio-hero p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div class="flex flex-wrap items-baseline gap-6 sm:gap-8">
+              <div>
+                <div class="text-[10.5px] uppercase tracking-widest text-slate-400 font-semibold">Total Distance</div>
+                <div id="jHeroDist" class="hero-num text-3xl text-white mt-0.5">0 km</div>
+              </div>
+              <div class="flex gap-6 text-xs">
+                <div><div class="text-[10px] uppercase text-slate-400">Trips</div><div id="jHeroCount" class="text-lg font-semibold text-white tabular-nums">0</div></div>
+                <div><div class="text-[10px] uppercase text-slate-400">Drive Time</div><div id="jHeroTime" class="text-lg font-semibold text-white tabular-nums">0m</div></div>
+                <div><div class="text-[10px] uppercase text-slate-400">Avg Speed</div><div id="jHeroSpeed" class="text-lg font-semibold text-white tabular-nums">—</div></div>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="seg-group">
+                <button class="subtab-btn active" data-trip-sub="list">Trips</button>
+                <button class="subtab-btn" data-trip-sub="weekly">Weekly</button>
+                <button class="subtab-btn" data-trip-sub="monthly">Monthly</button>
+                <button class="subtab-btn" data-trip-sub="compare">Compare</button>
+              </div>
+              <button id="openAddTripBtn" type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.12);border-color:rgba(255,255,255,0.2);color:#fff">+ Add Trip</button>
+              <button id="rebuildJourneysBtn" type="button" class="btn btn-sm" style="background:transparent;border-color:rgba(255,255,255,0.18);color:rgba(255,255,255,0.85)">Rebuild</button>
+            </div>
+          </div>
+
+          <div id="tripSub-list" class="grid grid-cols-1 xl:grid-cols-5 gap-4">
+            <div class="card xl:col-span-3 p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-sm font-semibold text-primary">All Trips</h2>
+                <div class="search-wrap" style="width:210px">
+                  <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                  <input id="tripSearchInput" placeholder="Filter place, title…" class="app-input" />
+                  <span class="kbd-hint">/</span>
+                </div>
+              </div>
+              <div id="tripsGroupedList" class="space-y-3 max-h-[620px] overflow-y-auto pr-1"></div>
+            </div>
+            <div class="card xl:col-span-2 p-5 space-y-3">
+              <div class="flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-primary">Route &amp; Playback</h2>
+                <div id="journeyExportLinks" class="hidden flex gap-1.5">
+                  <a id="journeyExportGpx" href="#" class="btn btn-sm">GPX</a>
+                  <a id="journeyExportJson" href="#" class="btn btn-sm">JSON</a>
+                  <button id="deleteTripBtn" type="button" class="hidden btn btn-danger btn-sm">Delete</button>
+                </div>
+              </div>
+              <div id="journeyDetailEmpty" class="text-xs text-muted py-12 text-center border border-dashed rounded-xl" style="border-color:var(--border-strong)">Select any trip to inspect its route map and animated playback.</div>
+              <div id="journeyDetailPanel" class="hidden space-y-3">
+                <div id="journeyMap" class="h-[240px] w-full themed-tiles"></div>
+                <div id="playbackBar" class="hidden card-subtle p-2.5 flex flex-wrap items-center gap-2 text-xs">
+                  <button id="playToggleBtn" type="button" class="btn btn-primary btn-sm">Play</button>
+                  <input id="playSlider" type="range" min="0" max="10" value="0" class="flex-1 min-w-[100px]" />
+                  <span id="playStatusLabel" class="text-[11px] text-muted tabular-nums">—</span>
+                </div>
+                <div id="journeyMetricsGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs"></div>
+                <div class="space-y-2 pt-3 border-t" style="border-color:var(--border)">
+                  <input id="journeyLabelInput" placeholder="Title / label" class="app-input" />
+                  <textarea id="journeyNotesInput" rows="2" placeholder="Trip notes…" class="app-input"></textarea>
+                  <button id="saveJourneyMetaBtn" type="button" class="btn btn-primary btn-sm">Save Notes</button>
+                </div>
+                <div id="journeySnapshotsWrap" class="hidden pt-2 border-t" style="border-color:var(--border)">
+                  <div class="micro-label mb-1.5">Live Snapshots</div>
+                  <div id="journeySnapshotsMini" class="max-h-36 overflow-y-auto space-y-1 text-[11px] text-secondary tabular-nums"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="tripSub-weekly" class="hidden card overflow-hidden">
+            <div class="p-4 border-b" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Weekly Trip Report</h3></div>
+            <div class="overflow-x-auto"><table class="data-table"><thead><tr><th>Week</th><th class="num">Trips</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Est. Cost</th></tr></thead><tbody id="weeklyTripsBody"></tbody></table></div>
+          </div>
+
+          <div id="tripSub-monthly" class="hidden card p-5 space-y-3">
+            <h3 class="text-sm font-semibold text-primary">Monthly Trip Report</h3>
+            <div class="h-[240px] relative"><canvas id="monthlyTripsChart"></canvas></div>
+            <div class="overflow-x-auto"><table class="data-table"><thead><tr><th>Month</th><th class="num">Trips</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Fuel Spend</th></tr></thead><tbody id="monthlyTripsBody"></tbody></table></div>
+          </div>
+
+          <div id="tripSub-compare" class="hidden card p-5 space-y-3">
+            <h3 class="text-sm font-semibold text-primary">Side-by-Side Trip Comparison</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select id="cmpTripA" class="app-input"></select>
+              <select id="cmpTripB" class="app-input"></select>
+              <button id="runCompareBtn" type="button" class="btn btn-primary">Compare Drives</button>
+            </div>
+            <div id="compareResultGrid" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: DIGITAL GLOVEBOX & TYRE TRACKER ==================== -->
+        <section id="tab-vault" class="hidden space-y-4">
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="card xl:col-span-2 p-5 space-y-3 order-1 xl:order-2">
+              <div class="flex flex-wrap justify-between items-center gap-2">
+                <h2 class="text-sm font-semibold text-primary">Stored Documents &amp; Expiry Watch</h2>
+                <span class="badge badge-ok">Auto-cached offline</span>
+              </div>
+              <div id="documentsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs"></div>
+            </div>
+            <div class="card p-5 space-y-3 order-2 xl:order-1">
+              <h2 class="text-sm font-semibold text-primary">Add Document</h2>
+              <form id="docForm" class="space-y-2.5 text-xs">
+                <input id="docTitle" required placeholder="e.g. Comprehensive Insurance 2026-27" class="app-input" />
+                <select id="docType" class="app-input"><option>RC</option><option>Insurance</option><option>PUC</option><option>Warranty</option><option>Invoice</option><option>RSA</option><option>Service Bill</option><option>License</option><option>Other</option></select>
+                <input id="docNumber" placeholder="Policy / Document No." class="app-input" />
+                <div class="grid grid-cols-2 gap-2"><div><label class="text-[10.5px] text-muted">Issue</label><input id="docIssue" type="date" class="app-input" /></div><div><label class="text-[10.5px] text-muted">Expiry</label><input id="docExpiry" type="date" class="app-input" /></div></div>
+                <input id="docFile" type="file" accept=".pdf,image/*" class="app-input" />
+                <input id="docNotes" placeholder="Notes / insurer helpline…" class="app-input" />
+                <button type="submit" class="btn btn-primary w-full">+ Save to Glovebox</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="card p-5 space-y-3">
+              <div class="flex justify-between items-center gap-2">
+                <h2 class="text-sm font-semibold text-primary">Tyre Pressure &amp; Rotation</h2>
+                <button id="tyreSpecPresetBtn" type="button" class="btn btn-sm">33/33/32/32</button>
+              </div>
+              <form id="tyreForm" class="space-y-2.5 text-xs">
+                <div class="grid grid-cols-2 gap-2">
+                  <select id="tyreEventType" class="app-input"><option value="inspection">PSI Check</option><option value="rotation">Rotation</option><option value="alignment">Alignment &amp; Balance</option><option value="replacement">Replacement</option></select>
+                  <input id="tyreOdo" type="number" step="0.1" placeholder="Odo km" class="app-input" />
+                </div>
+                <div class="grid grid-cols-4 gap-2">
+                  <div><label class="text-[10px] text-muted">FL</label><input id="tyreFL" type="number" step="0.5" placeholder="33" class="app-input" /></div>
+                  <div><label class="text-[10px] text-muted">FR</label><input id="tyreFR" type="number" step="0.5" placeholder="33" class="app-input" /></div>
+                  <div><label class="text-[10px] text-muted">RL</label><input id="tyreRL" type="number" step="0.5" placeholder="32" class="app-input" /></div>
+                  <div><label class="text-[10px] text-muted">RR</label><input id="tyreRR" type="number" step="0.5" placeholder="32" class="app-input" /></div>
+                </div>
+                <details class="card-subtle p-2.5 space-y-2">
+                  <summary class="text-[11.5px] font-medium text-muted cursor-pointer">Spare PSI, tread depth (mm) &amp; notes</summary>
+                  <div class="pt-2"><label class="text-[10px] text-muted">Spare PSI</label><input id="tyreSpare" type="number" step="0.5" placeholder="35" class="app-input" /></div>
+                  <div class="grid grid-cols-4 gap-2">
+                    <div><label class="text-[10px] text-muted">FL mm</label><input id="treadFL" type="number" step="0.1" placeholder="6.5" class="app-input" /></div>
+                    <div><label class="text-[10px] text-muted">FR mm</label><input id="treadFR" type="number" step="0.1" placeholder="6.5" class="app-input" /></div>
+                    <div><label class="text-[10px] text-muted">RL mm</label><input id="treadRL" type="number" step="0.1" placeholder="6.8" class="app-input" /></div>
+                    <div><label class="text-[10px] text-muted">RR mm</label><input id="treadRR" type="number" step="0.1" placeholder="6.8" class="app-input" /></div>
+                  </div>
+                  <input id="tyreNotes" placeholder="Nitrogen / workshop notes…" class="app-input" />
+                </details>
+                <button type="submit" class="btn btn-primary w-full">+ Log Tyre Check</button>
+              </form>
+            </div>
+            <div class="card xl:col-span-2 p-5 space-y-3">
+              <h2 class="text-sm font-semibold text-primary">4-Wheel Status &amp; History</h2>
+              <div id="tyreDiagram" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs"></div>
+              <div id="tyreHistoryList" class="space-y-2 max-h-48 overflow-y-auto text-xs"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: HEALTH, REMINDERS & VEHICLES ==================== -->
+        <section id="tab-health" class="hidden space-y-4">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="card p-5 space-y-3"><h2 class="text-sm font-semibold text-primary">Doors, Locks, Windows &amp; Panels (RHD Mapped)</h2><div id="doorsWindowsGrid" class="grid grid-cols-2 gap-2.5 text-xs"></div></div>
+            <div class="card p-5 space-y-3"><h2 class="text-sm font-semibold text-primary">Tires, Fluids, Power &amp; OBD-II</h2><div id="systemsHealthGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs"></div></div>
+          </div>
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="card p-5 space-y-3">
+              <h2 class="text-sm font-semibold text-primary">Add Reminder</h2>
+              <form id="reminderForm" class="space-y-2.5 text-xs">
+                <input id="remTitle" required placeholder="Insurance Renewal, PUC, Oil…" class="app-input" />
+                <input id="remCategory" value="Service" class="app-input" />
+                <div class="grid grid-cols-2 gap-2"><input id="remDueOdo" type="number" step="0.1" placeholder="Due km" class="app-input" /><input id="remDueDate" type="date" class="app-input" /></div>
+                <div class="grid grid-cols-2 gap-2"><input id="remRepKm" type="number" placeholder="Repeat km" class="app-input" /><input id="remRepMo" type="number" placeholder="Repeat mo" class="app-input" /></div>
+                <input id="remNotes" placeholder="Notes" class="app-input" />
+                <button type="submit" class="btn btn-primary w-full">+ Create Reminder</button>
+              </form>
+            </div>
+            <div class="card xl:col-span-2 p-5 space-y-3">
+              <div class="flex flex-wrap justify-between items-center gap-2">
+                <h2 class="text-sm font-semibold text-primary">Unified Reminders</h2>
+                <div class="flex flex-wrap gap-1.5">
+                  <button id="seedRemindersBtn" type="button" class="btn btn-sm">Load Care Defaults</button>
+                  <button type="button" onclick="window.print()" class="btn btn-sm no-print">Print Service Pack</button>
+                  <button id="refreshMaintenanceBtn" type="button" class="btn btn-sm">Sync Hyundai</button>
+                </div>
+              </div>
+              <div id="unifiedRemindersGrid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs"></div>
+            </div>
+          </div>
+          <div class="card p-5 space-y-3">
+            <div class="flex justify-between items-center"><h2 class="text-sm font-semibold text-primary">Vehicles</h2><button id="openAddVehicleBtn" type="button" class="btn btn-sm">+ Add Vehicle</button></div>
+            <div id="vehiclesListGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: REPORTS, BACKUPS, CALCULATOR & ARCHIVE ==================== -->
+        <section id="tab-reports" class="hidden space-y-4">
+          <div class="yir-banner p-5 space-y-4">
+            <div class="relative z-10 flex flex-wrap justify-between items-center gap-2">
+              <div><div class="text-[10.5px] uppercase tracking-widest text-slate-400 font-semibold">Year in Review</div><h2 id="yirFullTitle" class="text-xl sm:text-2xl font-semibold text-white mt-0.5">2026 Summary</h2></div>
+              <button type="button" onclick="window.print()" class="btn btn-sm no-print" style="background:rgba(255,255,255,0.10);border-color:rgba(255,255,255,0.18);color:#fff">Print / PDF</button>
+            </div>
+            <div id="yirStatsGrid" class="relative z-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5"></div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <div class="card p-5 space-y-3">
+              <h3 class="text-sm font-semibold text-primary">Trip &amp; Fuel Cost Calculator</h3>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div><label class="text-[10.5px] text-muted">Distance</label><input id="calcDist" type="number" value="250" class="app-input" /></div>
+                <div><label class="text-[10.5px] text-muted">Efficiency</label><input id="calcEff" type="number" step="0.1" value="9.17" class="app-input" /></div>
+                <div><label class="text-[10.5px] text-muted">Price/L</label><input id="calcPrice" type="number" step="0.1" value="102" class="app-input" /></div>
+                <div><label class="text-[10.5px] text-muted">Passengers</label><input id="calcPeople" type="number" min="1" value="1" class="app-input" /></div>
+              </div>
+              <div id="calcOutput" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+            </div>
+
+            <div class="card p-5 space-y-3">
+              <h3 class="text-sm font-semibold text-primary">Lifetime Backups, Restore &amp; Fuelio Import</h3>
+              <div id="backupStatusSummary" class="text-xs text-muted tabular-nums">—</div>
+              <div class="flex flex-wrap gap-2 text-xs">
+                <a href="/api/backup/zip" class="btn btn-primary btn-sm">Full Backup (.zip)</a>
+                <a href="/api/export/db" class="btn btn-sm">SQLite .db</a>
+                <a href="/api/export/json" class="btn btn-sm">JSON</a>
+                <a href="/api/export/csv/snapshots" class="btn btn-sm">Snapshots CSV</a>
+                <a href="/api/export/csv/journeys" class="btn btn-sm">Trips CSV</a>
+                <a href="/api/export/csv/refuels" class="btn btn-sm">Fuel CSV</a>
+                <a href="/api/export/csv/costs" class="btn btn-sm">Costs CSV</a>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t text-xs" style="border-color:var(--border)">
+                <div class="file-drop-row">
+                  <div class="font-semibold text-primary">Import Fuelio CSV Backup</div>
+                  <input id="fuelioCsvFile" type="file" accept=".csv,.txt" class="text-[11px] text-muted w-full" />
+                  <button id="importFuelioBtn" type="button" class="btn btn-sm w-full">Import CSV</button>
+                </div>
+                <div class="file-drop-row">
+                  <div class="font-semibold text-primary">Restore Full ZIP Archive</div>
+                  <input id="restoreZipFile" type="file" accept=".zip" class="text-[11px] text-muted w-full" />
+                  <button id="restoreZipBtn" type="button" class="btn btn-warn btn-sm w-full">Restore ZIP</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            <div class="card xl:col-span-2 overflow-hidden">
+              <div class="p-4 border-b flex flex-wrap justify-between items-center gap-2" style="border-color:var(--border)">
+                <h3 class="text-sm font-semibold text-primary">Snapshot Archive</h3>
+                <div class="search-wrap" style="width:190px">
+                  <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                  <input id="snapshotSearchInput" placeholder="Filter…" class="app-input" />
+                </div>
+              </div>
+              <div class="overflow-x-auto max-h-[380px] overflow-y-auto">
+                <table class="data-table"><thead class="sticky top-0" style="background:var(--surface)"><tr><th>Time</th><th>Src</th><th class="num">Odo</th><th class="num">Fuel/DTE</th><th class="num">MID</th><th class="num">12V</th><th class="num">Speed</th><th class="num">Dust</th><th>State</th></tr></thead><tbody id="snapshotsTableBody"></tbody></table>
+              </div>
+              <div class="px-4 py-2.5 border-t flex justify-between items-center text-xs" style="border-color:var(--border)"><span id="snapPageMeta" class="text-muted tabular-nums">—</span><div class="flex gap-1.5"><button id="snapPrevBtn" type="button" class="btn btn-sm">←</button><button id="snapNextBtn" type="button" class="btn btn-sm">→</button></div></div>
+            </div>
+            <div class="card p-5 space-y-2.5"><h3 class="text-sm font-semibold text-primary">Events &amp; Alerts</h3><div id="eventsTimeline" class="space-y-2 max-h-[410px] overflow-y-auto text-xs"></div></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Mobile Frosted-Glass Bottom Tab Bar -->
+  <nav class="mobile-bottom-nav no-print" aria-label="Mobile navigation">
+    <button class="mob-btn active" data-tab="overview">
+      <svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
+      <span>Home</span>
+    </button>
+    <button class="mob-btn" data-tab="timeline">
+      <svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <span>Timeline</span>
+    </button>
+    <button class="mob-btn" data-tab="fuel">
+      <svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 22V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16"/><path d="M14 10h2a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0 2-2V9.5a2 2 0 0 0-.6-1.4L19 5.5"/><path d="M6 10h5"/><path d="M2 22h13"/></svg>
+      <span>Fuel</span>
+    </button>
+    <button class="mob-btn" data-tab="journeys">
+      <svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M9 19h5.5a3.5 3.5 0 0 0 0-7h-5a3.5 3.5 0 0 1 0-7H15"/></svg>
+      <span>Trips</span>
+    </button>
+    <button id="mobileMoreBtn" type="button" class="mob-btn">
+      <svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+      <span>More</span>
+    </button>
+  </nav>
+
+  <!-- Mobile More Drawer (Bottom Sheet) -->
+  <div id="moreDrawer" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-md">
+      <div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)">
+        <h3 class="text-sm font-semibold text-primary">More Destinations</h3>
+        <button id="closeMoreDrawerBtn" type="button" class="btn btn-sm">Close</button>
+      </div>
+      <div class="p-4 grid grid-cols-2 gap-2 text-xs">
+        <button type="button" class="btn justify-start" data-drawer-tab="smart">Smart Insights</button>
+        <button type="button" class="btn justify-start" data-drawer-tab="costs">Costs</button>
+        <button type="button" class="btn justify-start" data-drawer-tab="stations">Stations</button>
+        <button type="button" class="btn justify-start" data-drawer-tab="vault">Glovebox &amp; Tyres</button>
+        <button type="button" class="btn justify-start" data-drawer-tab="health">Health &amp; Reminders</button>
+        <button type="button" class="btn justify-start" data-drawer-tab="reports">Reports &amp; Backups</button>
+        <button id="drawerWakeBtn" type="button" class="btn btn-wake justify-start col-span-2">Wake Car (12V Warning)</button>
+        <button id="drawerSetupBtn" type="button" class="btn justify-start">Setup &amp; Demo</button>
+        <button id="drawerTrashBtn" type="button" class="btn justify-start">Trash / Undo</button>
+        <a href="/phone-gps" target="_blank" class="btn justify-start col-span-2">Phone Live GPS Companion</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wake Car Confirmation Modal (non-blocking alternative to window.confirm) -->
+  <div id="wakeConfirmModal" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-sm">
+      <div class="px-5 py-4 border-b flex items-center gap-2.5" style="border-color:var(--border)">
+        <span class="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style="background:var(--warn-bg);color:var(--warn-text)">
+          <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7Z"/></svg>
+        </span>
+        <div>
+          <h3 class="text-sm font-semibold text-primary">Wake Vehicle Modem?</h3>
+          <p class="text-[11px] text-muted">Live cellular pull uses 12V battery power</p>
+        </div>
+      </div>
+      <div class="p-5 space-y-4 text-xs text-secondary leading-relaxed">
+        <p>Normal <strong>Refresh</strong> and <strong>Auto: ON</strong> read Hyundai's cloud cache with <strong>zero</strong> battery impact. Only use <strong>Wake Car</strong> when you need an immediate live status from a sleeping car.</p>
+        <div id="wakeLastMeta" class="text-[11px] text-muted tabular-nums">—</div>
+        <div class="flex justify-end gap-2">
+          <button id="wakeConfirmCancelBtn" type="button" class="btn btn-sm">Cancel</button>
+          <button id="wakeConfirmProceedBtn" type="button" class="btn btn-warn btn-sm">Wake Car Now</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modals -->
+  <!-- 10-Second Quick Pump Sheet -->
+  <div id="refuelModal" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-lg max-h-[92vh] overflow-y-auto">
+      <div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 id="refuelFormTitle" class="text-sm font-semibold text-primary">Quick Fill-Up</h3><button id="closeRefuelModalBtn" type="button" class="btn btn-sm">Close</button></div>
+      <form id="refuelForm" class="p-5 space-y-3 text-xs">
+        <input type="hidden" id="refuelEditId" />
+        <input type="hidden" id="refuelIsDraft" value="0" />
+        <div id="refuelPrefillHint" class="hidden card-subtle px-3 py-2 text-[11.5px] text-secondary tabular-nums"></div>
+        <!-- 3 Core Fields (10-second flow) -->
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label class="text-muted font-medium">Total Cost (₹)</label><input id="refuelCost" type="number" step="0.01" placeholder="2500" class="app-input text-base font-semibold tabular-nums" /></div>
+          <div><label class="text-muted font-medium">Fuel (L)</label><input id="refuelLiters" type="number" step="0.01" placeholder="24.5" class="app-input text-base font-semibold tabular-nums" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5 items-end">
+          <div><label class="text-muted font-medium">Fuel Grade</label><select id="refuelType" class="app-input"><option>95 E20</option><option>Petrol 91</option><option>Petrol 95</option><option>Petrol</option><option>Petrol 98</option><option>Diesel</option><option>CNG</option></select></div>
+          <label class="flex items-center gap-2 cursor-pointer text-primary pb-2"><input id="refuelFull" type="checkbox" checked /><span>Full Tank</span></label>
+        </div>
+        <!-- Camera Receipt Available IMMEDIATELY on Create! -->
+        <div id="refuelUploadWrap" class="card-subtle p-3 space-y-2">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <span class="font-semibold text-primary">Receipt Photo / PDF</span>
+            <input id="refuelPhotoInput" type="file" accept="image/*,.pdf" capture="environment" class="text-[11px]" />
+          </div>
+          <div id="refuelAttachmentsList" class="flex flex-wrap gap-2"></div>
+        </div>
+        <!-- Secondary Auto-Prefilled Fields Collapsed -->
+        <details class="card-subtle p-3 space-y-2.5">
+          <summary class="text-[11.5px] font-medium text-muted cursor-pointer">More details (auto-filled odometer, station, weather, notes)</summary>
+          <div class="grid grid-cols-2 gap-2 pt-2"><div><label class="text-muted">Odometer (km)</label><input id="refuelOdo" type="number" step="0.1" required class="app-input" /></div><div><label class="text-muted">Date/Time</label><input id="refuelTime" class="app-input" /></div></div>
+          <div class="grid grid-cols-2 gap-2"><div><label class="text-muted">Price/L ₹</label><input id="refuelPrice" type="number" step="0.01" class="app-input" /></div><div><label class="text-muted">Discount ₹</label><input id="refuelDiscount" type="number" step="0.01" value="0" class="app-input" /></div></div>
+          <label class="flex items-center gap-2 cursor-pointer text-primary"><input id="refuelMissed" type="checkbox" /><span>Missed previous fill-up</span></label>
+          <div class="grid grid-cols-2 gap-2"><input id="refuelStation" placeholder="Station" class="app-input" /><input id="refuelCity" placeholder="City" class="app-input" /></div>
+          <div class="grid grid-cols-2 gap-2"><input id="refuelLat" type="number" step="any" placeholder="Lat" class="app-input" /><input id="refuelLon" type="number" step="any" placeholder="Lon" class="app-input" /></div>
+          <div class="flex justify-between items-center gap-2"><span class="text-muted">Weather</span><button id="fetchWeatherBtn" type="button" class="btn btn-sm">Auto-Fetch</button></div>
+          <div class="grid grid-cols-2 gap-2"><input id="refuelWeatherTemp" type="number" step="0.1" placeholder="°C" class="app-input" /><input id="refuelWeatherDesc" placeholder="Condition" class="app-input" /></div>
+          <textarea id="refuelNotes" rows="2" placeholder="Notes…" class="app-input"></textarea>
+        </details>
+        <div class="flex justify-end gap-2">
+          <button type="submit" class="btn btn-primary w-full sm:w-auto">Save Fill-Up</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="tripModal" class="hidden modal-backdrop"><div class="modal-panel max-w-md"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Add Manual Trip</h3><button id="closeTripModalBtn" type="button" class="btn btn-sm">Close</button></div><form id="tripForm" class="p-5 space-y-2.5 text-xs"><input id="tripTitle" required placeholder="Trip title" class="app-input" /><div class="grid grid-cols-2 gap-2"><input id="tripStartName" placeholder="Start" class="app-input" /><input id="tripEndName" placeholder="End" class="app-input" /></div><div class="grid grid-cols-2 gap-2"><input id="tripStartTime" placeholder="Start YYYY-MM-DD HH:MM" class="app-input" /><input id="tripEndTime" placeholder="End YYYY-MM-DD HH:MM" class="app-input" /></div><div class="grid grid-cols-3 gap-2"><input id="tripDistKm" type="number" step="0.1" required placeholder="Dist km" class="app-input" /><input id="tripDurMin" type="number" placeholder="Min" class="app-input" /><input id="tripCost" type="number" step="0.01" placeholder="Cost ₹" class="app-input" /></div><select id="tripCategory" class="app-input"></select><textarea id="tripNotes" rows="2" placeholder="Notes" class="app-input"></textarea><button type="submit" class="btn btn-primary w-full">Save Trip</button></form></div></div>
+
+  <div id="vehicleModal" class="hidden modal-backdrop"><div class="modal-panel max-w-md"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 id="vehicleModalTitle" class="text-sm font-semibold text-primary">Add Vehicle</h3><button id="closeVehicleModalBtn" type="button" class="btn btn-sm">Close</button></div><form id="vehicleForm" class="p-5 space-y-2.5 text-xs"><input type="hidden" id="vehEditId" /><input id="vehName" required placeholder="Name" class="app-input" /><div class="grid grid-cols-2 gap-2"><input id="vehMake" value="Hyundai" class="app-input" /><input id="vehModel" placeholder="Model" class="app-input" /></div><div class="grid grid-cols-3 gap-2"><input id="vehYear" type="number" value="2026" class="app-input" /><input id="vehPlate" placeholder="Plate" class="app-input" /><input id="vehTank" type="number" step="0.5" value="45" class="app-input" /></div><button type="submit" class="btn btn-primary w-full">Save Vehicle</button></form></div></div>
+
+  <div id="rawModal" class="hidden modal-backdrop"><div class="modal-panel max-w-3xl max-h-[85vh] flex flex-col"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 id="rawModalTitle" class="text-sm font-semibold text-primary">Raw Snapshot</h3><button id="closeRawModalBtn" type="button" class="btn btn-sm">Close</button></div><pre id="rawModalContent" class="p-4 text-[11px] overflow-auto flex-1 tabular-nums" style="background:var(--input-bg);color:var(--text-2)"></pre></div></div>
+
+  <div id="cmdModal" class="hidden modal-backdrop"><div class="modal-panel max-w-lg"><div class="p-3 border-b flex gap-2" style="border-color:var(--border)"><input id="cmdSearchInput" placeholder="Search trips, fill-ups, costs, docs… or run action" class="app-input" autofocus /><button id="closeCmdBtn" type="button" class="btn btn-sm">Esc</button></div><div id="cmdResults" class="p-3 space-y-1.5 max-h-80 overflow-y-auto text-xs"></div></div></div>
+
+  <div id="trashModal" class="hidden modal-backdrop"><div class="modal-panel max-w-lg max-h-[80vh] flex flex-col"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Trash / Undo Restore</h3><button id="closeTrashBtn" type="button" class="btn btn-sm">Close</button></div><div id="trashList" class="p-4 space-y-2 overflow-y-auto text-xs"></div></div></div>
+
+  <div id="onboardingModal" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-2xl">
+      <div class="px-5 py-4 border-b flex justify-between items-center" style="border-color:var(--border)">
+        <div>
+          <h3 class="text-base font-semibold text-primary">Welcome to Venue HX8 Hub</h3>
+          <p class="text-xs text-muted mt-0.5">Use standalone, import Fuelio backups, connect Bluelink, or preview Demo Mode.</p>
+        </div>
+        <button id="closeOnboardingBtn" type="button" class="btn btn-sm">Close</button>
+      </div>
+      <div class="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <button id="onboardDemoBtn" type="button" class="onboard-card">
+          <div class="text-sm font-semibold text-primary mb-1">Try Instant Buyer Demo</div>
+          <div class="text-muted leading-relaxed">Explore all 10 views with sample car data without touching your real SQLite database.</div>
+        </button>
+        <button id="onboardVehicleBtn" type="button" class="onboard-card">
+          <div class="text-sm font-semibold text-primary mb-1">Add Your Own Vehicle</div>
+          <div class="text-muted leading-relaxed">Works standalone for any make or model — no Bluelink subscription required.</div>
+        </button>
+        <button id="onboardFuelioBtn" type="button" class="onboard-card">
+          <div class="text-sm font-semibold text-primary mb-1">Import Fuelio CSV</div>
+          <div class="text-muted leading-relaxed">Bring fill-ups, costs, and trips with exact tank-to-tank efficiency calculations.</div>
+        </button>
+        <button id="onboardBluelinkBtn" type="button" class="onboard-card">
+          <div class="text-sm font-semibold text-primary mb-1">Connect Bluelink (Optional)</div>
+          <div class="text-muted leading-relaxed">Set <code>BLUELINK_USERNAME</code> &amp; <code>BLUELINK_PASSWORD</code> as local env vars — cloud-cached only.</div>
+        </button>
+      </div>
+      <div class="px-5 py-3 border-t flex flex-wrap justify-between items-center gap-2 text-[11.5px] text-muted" style="border-color:var(--border)">
+        <span>Self-hosted &amp; private · Credentials never stored in database</span>
+        <button id="onboardPrivacyBtn" type="button" class="btn btn-sm">Toggle Privacy Mode</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settingsModal" class="hidden modal-backdrop"><div class="modal-panel max-w-lg max-h-[90vh] overflow-y-auto"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Settings</h3><button id="closeSettingsBtn" type="button" class="btn btn-sm">Close</button></div><form id="settingsForm" class="p-5 grid grid-cols-2 gap-3 text-xs"><div><label class="text-muted">Driving Poll (s)</label><input id="setDrivingInt" type="number" class="app-input" /></div><div><label class="text-muted">Idle Poll (s)</label><input id="setIdleInt" type="number" class="app-input" /></div><div><label class="text-muted">Sleep Poll (s)</label><input id="setSleepInt" type="number" class="app-input" /></div><div><label class="text-muted">Wake Cooldown (s)</label><input id="setForceCooldown" type="number" class="app-input" /></div><div><label class="text-muted">Tank L</label><input id="setTankCap" type="number" step="0.5" class="app-input" /></div><div><label class="text-muted">Journey Split (m)</label><input id="setJourneyGap" type="number" class="app-input" /></div><div><label class="text-muted">Refuel Jump %</label><input id="setRefuelJump" type="number" class="app-input" /></div><div><label class="text-muted">12V Alert %</label><input id="setLow12v" type="number" class="app-input" /></div><div><label class="text-muted">Fine Dust Alert</label><input id="setDustAlert" type="number" class="app-input" /></div><div><label class="text-muted">Monthly Budget ₹</label><input id="setBudget" type="number" step="100" class="app-input" /></div><div><label class="text-muted">Work Rate ₹/km</label><input id="setWorkRate" type="number" step="0.5" class="app-input" /></div><div><label class="text-muted">Merge Stops ≤ (m)</label><input id="setMergeStop" type="number" class="app-input" /></div><div class="col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style="border-color:var(--border)"><label class="flex items-center gap-2 cursor-pointer text-primary"><input id="setTrackWork" type="checkbox" /><span>Track business mileage</span></label><button id="unitToggleBtn" type="button" class="btn btn-sm tabular-nums">Units: km</button></div><div class="col-span-2 flex flex-wrap items-center justify-between gap-2"><label class="flex items-center gap-2 cursor-pointer text-primary"><input id="setQuietHours" type="checkbox" checked /><span>Alert quiet hours (22:00–07:00)</span></label><button id="testNotifyBtn" type="button" class="btn btn-sm">Send Test Alert</button></div><div class="col-span-2 flex flex-wrap items-center gap-2 text-[11px]"><span id="setNotifyStatus" class="badge" title="Set NOTIFY_WEBHOOK_URL or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID">Push alerts: checking…</span><span id="setBackupCopyStatus" class="badge" title="Set BACKUP_COPY_DIR to a cloud-synced folder">Off-machine backup: checking…</span></div><div class="col-span-2 flex justify-end pt-2"><button type="submit" class="btn btn-primary">Save Settings</button></div></form></div></div>
+
+  <!-- Non-blocking Toast Container -->
+  <div id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

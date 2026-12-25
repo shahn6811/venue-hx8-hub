@@ -1,0 +1,144 @@
+import { getChartPalette } from "./theme.js";
+
+const charts = {};
+
+function makeTooltipOptions(pal) {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
+  return {
+    enabled: true,
+    backgroundColor: dark ? "#181c27" : "#0b1220",
+    titleColor: "#f3f5f8",
+    bodyColor: "#cbd5e1",
+    borderColor: dark ? "rgba(255,255,255,0.12)" : "rgba(15,23,42,0.18)",
+    borderWidth: 1,
+    padding: 10,
+    cornerRadius: 8,
+    displayColors: true,
+    boxPadding: 4,
+    titleFont: { size: 11, weight: "600" },
+    bodyFont: { size: 11.5, weight: "500" },
+    footerFont: { size: 10.5 },
+  };
+}
+
+function upsertChart(key, canvasId, config) {
+  if (typeof Chart === "undefined") return;
+  const el = document.getElementById(canvasId);
+  if (!el) return;
+  if (charts[key]) {
+    charts[key].data = config.data;
+    charts[key].options = config.options;
+    charts[key].update("none");
+    return;
+  }
+  charts[key] = new Chart(el, config);
+}
+
+export function destroyAllCharts() {
+  Object.keys(charts).forEach((k) => {
+    try { charts[k].destroy(); } catch {}
+    delete charts[k];
+  });
+}
+
+export function renderLineChart(key, canvasId, labels, datasets, dualAxis = false) {
+  const pal = getChartPalette();
+  const scales = {
+    x: {
+      ticks: { color: pal.muted, maxTicksLimit: 8, font: { size: 10.5 } },
+      grid: { color: pal.grid, drawTicks: false },
+      border: { display: false },
+    },
+    y: {
+      ticks: { color: pal.muted, font: { size: 10.5 }, padding: 6 },
+      grid: { color: pal.grid, drawTicks: false },
+      border: { display: false },
+    },
+  };
+  if (dualAxis) {
+    scales.y1 = {
+      position: "right",
+      ticks: { color: pal.accent, font: { size: 10.5 }, padding: 6 },
+      grid: { drawOnChartArea: false, drawTicks: false },
+      border: { display: false },
+    };
+  }
+  upsertChart(key, canvasId, {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: "index", intersect: false },
+      elements: { line: { borderWidth: 2 }, point: { hoverRadius: 5, hitRadius: 10 } },
+      plugins: {
+        legend: { display: datasets.length > 1, position: "top", align: "end", labels: { color: pal.text, font: { size: 11 }, usePointStyle: true, boxWidth: 7, boxHeight: 7 } },
+        tooltip: makeTooltipOptions(pal),
+      },
+      scales,
+    },
+  });
+}
+
+export function renderBarChart(key, canvasId, labels, datasets, stacked = false, dualAxis = false) {
+  const pal = getChartPalette();
+  const scales = {
+    x: {
+      stacked,
+      ticks: { color: pal.muted, font: { size: 10.5 } },
+      grid: { display: false },
+      border: { display: false },
+    },
+    y: {
+      stacked,
+      ticks: { color: pal.muted, font: { size: 10.5 }, padding: 6 },
+      grid: { color: pal.grid, drawTicks: false },
+      border: { display: false },
+    },
+  };
+  if (dualAxis) {
+    scales.y1 = {
+      position: "right",
+      ticks: { color: "#10b981", font: { size: 10.5 }, padding: 6 },
+      grid: { drawOnChartArea: false, drawTicks: false },
+      border: { display: false },
+    };
+  }
+  upsertChart(key, canvasId, {
+    type: "bar",
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { display: datasets.length > 1, position: "top", align: "end", labels: { color: pal.text, font: { size: 11 }, usePointStyle: true, boxWidth: 7, boxHeight: 7 } },
+        tooltip: makeTooltipOptions(pal),
+      },
+      scales,
+    },
+  });
+}
+
+export function renderDonutChart(key, canvasId, labels, values, colors) {
+  const pal = getChartPalette();
+  upsertChart(key, canvasId, {
+    type: "doughnut",
+    data: {
+      labels,
+      datasets: [{ data: values, backgroundColor: colors, borderColor: pal.border, borderWidth: 2, hoverOffset: 4 }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      cutout: "66%",
+      plugins: {
+        legend: { position: "right", labels: { color: pal.text, font: { size: 11 }, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 12 } },
+        tooltip: makeTooltipOptions(pal),
+      },
+    },
+  });
+}

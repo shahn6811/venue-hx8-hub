@@ -1,0 +1,615 @@
+"""
+Direct Hyundai Bluelink India (CCS2) client backed by hyundai_kia_connect_api.
+
+Reads credentials from environment variables or Windows User registry
+(HKCU\\Environment) so updated passwords are picked up automatically without
+ever logging, storing, or exposing credentials, tokens, or VINs.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import logging
+import os
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+try:
+    import winreg  # type: ignore[import-not-found]
+except ImportError:
+    winreg = None
+
+from hyundai_kia_connect_api import VehicleManager, const
+from hyundai_kia_connect_api.exceptions import APIError, AuthenticationError
+
+# Silence noisy library logs that dump raw payloads (including VIN / coordinates).
+logging.getLogger("hyundai_kia_connect_api").setLevel(logging.CRITICAL)
+logger = logging.getLogger("venue_hub")
+
+from time_utils import IST
+
+_SENSITIVE_KEYS = {
+    "vin", "vinid", "token", "accesstoken", "refreshtoken",
+    "password", "pin", "authorization", "cookie", "key", "deviceid",
+}
+
+
+def _read_env_or_user_reg(name: str, default: str = "") -> str:
+    """Prefer Windows User registry (always fresh) over process env fallback."""
+    if winreg is not None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
+                val, _ = winreg.QueryValueEx(key, name)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        except OSError:
+            pass
+    return os.environ.get(name, default).strip()
+
+
+def _dig(obj: Any, *keys: str, default: Any = None) -> Any:
+    cur = obj
+    for k in keys:
+        if not isinstance(cur, dict):
+            return default
+        cur = cur.get(k)
+        if cur is None:
+            return default
+    return cur
+
+
+def _sanitize(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: _sanitize(v)
+            for k, v in obj.items()
+            if str(k).lower().replace("_", "").replace("-", "") not in _SENSITIVE_KEYS
+        }
+    if isinstance(obj, list):
+        return [_sanitize(item) for item in obj]
+    return obj
+
+
+def _parse_vehicle_timestamp(veh: Dict[str, Any], root: Dict[str, Any]) -> str:
+    """Convert Hyundai CCU UTC timestamp (YYYYMMDDHHMMSS.000) to IST string."""
+    date_str = veh.get("Date")
+    if isinstance(date_str, str) and len(date_str) >= 14:
+        clean = date_str[:14]
+        try:
+            dt_utc = datetime.strptime(clean, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+            offset_val = veh.get("Offset")
+            if offset_val not in (None, "", "0", 0):
+                try:
+                    dt_utc = dt_utc - timedelta(hours=float(offset_val))
+                except ValueError:
+                    pass
+            return dt_utc.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            pass
+
+    last_ms = root.get("lastUpdateTime")
+    if isinstance(last_ms, (int, float)) and last_ms > 1_000_000_000_000:
+        dt_ist = datetime.fromtimestamp(last_ms / 1000.0, tz=timezone.utc).astimezone(IST)
+        return dt_ist.strftime("%Y-%m-%d %H:%M:%S")
+
+    return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _to_float(val: Any) -> Optional[float]:
+    if val in (None, "", "-"):
+        return None
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return None
+
+
+def _to_int(val: Any) -> Optional[int]:
+    f = _to_float(val)
+    return int(round(f)) if f is not None else None
+
+
+def _clean_pressure(val: Any) -> Optional[float]:
+    f = _to_float(val)
+    if f is None or f >= 250 or f < 0:
+        return None
+    return round(f, 1)
+
+
+def _format_location_time(loc_dt: Any) -> Optional[str]:
+    if isinstance(loc_dt, datetime):
+        if loc_dt.tzinfo is not None:
+            return loc_dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
+        return loc_dt.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(loc_dt, str) and len(loc_dt) >= 14:
+        try:
+            return datetime.strptime(loc_dt[:14], "%Y%m%d%H%M%S").strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return loc_dt
+    return None
+
+
+def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
+    root = vehicle.data if isinstance(vehicle.data, dict) else {}
+    veh = _dig(root, "state", "Vehicle", default={}) or {}
+
+    vehicle_time = _parse_vehicle_timestamp(veh, root)
+    fetched_at = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+
+    drivetrain = veh.get("Drivetrain") or {}
+    fuel_sys = drivetrain.get("FuelSystem") or {}
+    avg_econ = fuel_sys.get("AverageFuelEconomy") or {}
+    chassis = veh.get("Chassis") or {}
+    axle = chassis.get("Axle") or {}
+    cabin = veh.get("Cabin") or {}
+    hvac = cabin.get("HVAC") or {}
+    body = veh.get("Body") or {}
+    electronics = veh.get("Electronics") or {}
+    battery = electronics.get("Battery") or {}
+    power_supply = electronics.get("PowerSupply") or {}
+    auto_cut = electronics.get("AutoCut") or {}
+    lights = body.get("Lights") or {}
+
+    door_raw = cabin.get("Door") or {}
+    # India Venue HX8 is Right-Hand Drive (RHD): Row1.Driver = Front Right, Row1.Passenger = Front Left!
+    doors = {
+        "front_left": {
+            "open": bool(_dig(door_raw, "Row1", "Passenger", "Open", default=0)),
+            "locked": _dig(door_raw, "Row1", "Passenger", "Lock") == 0,
+            "role": "Passenger",
+        },
+        "front_right": {
+            "open": bool(_dig(door_raw, "Row1", "Driver", "Open", default=0)),
+            "locked": _dig(door_raw, "Row1", "Driver", "Lock") == 0,
+            "role": "Driver",
+        },
+        "rear_left": {
+            "open": bool(_dig(door_raw, "Row2", "Left", "Open", default=0)),
+            "locked": _dig(door_raw, "Row2", "Left", "Lock") == 0,
+            "role": "Rear Left",
+        },
+        "rear_right": {
+            "open": bool(_dig(door_raw, "Row2", "Right", "Open", default=0)),
+            "locked": _dig(door_raw, "Row2", "Right", "Lock") == 0,
+            "role": "Rear Right",
+        },
+    }
+    doors_ok = not any(d["open"] for d in doors.values())
+    all_locked = all(d["locked"] for d in doors.values()) if door_raw else None
+
+    win_raw = cabin.get("Window") or {}
+    windows = {
+        "front_left": {
+            "open": bool(_dig(win_raw, "Row1", "Passenger", "Open", default=0)),
+            "level": _to_int(_dig(win_raw, "Row1", "Passenger", "OpenLevel", default=0)) or 0,
+        },
+        "front_right": {
+            "open": bool(_dig(win_raw, "Row1", "Driver", "Open", default=0)),
+            "level": _to_int(_dig(win_raw, "Row1", "Driver", "OpenLevel", default=0)) or 0,
+        },
+        "rear_left": {
+            "open": bool(_dig(win_raw, "Row2", "Left", "Open", default=0)),
+            "level": _to_int(_dig(win_raw, "Row2", "Left", "OpenLevel", default=0)) or 0,
+        },
+        "rear_right": {
+            "open": bool(_dig(win_raw, "Row2", "Right", "Open", default=0)),
+            "level": _to_int(_dig(win_raw, "Row2", "Right", "OpenLevel", default=0)) or 0,
+        },
+    }
+    any_window_open = any(w["open"] or w["level"] > 0 for w in windows.values())
+
+    tires = {
+        "front_left": {
+            "low": bool(_dig(axle, "Row1", "Left", "Tire", "PressureLow", default=0)),
+            "pressure": _clean_pressure(_dig(axle, "Row1", "Left", "Tire", "Pressure")),
+        },
+        "front_right": {
+            "low": bool(_dig(axle, "Row1", "Right", "Tire", "PressureLow", default=0)),
+            "pressure": _clean_pressure(_dig(axle, "Row1", "Right", "Tire", "Pressure")),
+        },
+        "rear_left": {
+            "low": bool(_dig(axle, "Row2", "Left", "Tire", "PressureLow", default=0)),
+            "pressure": _clean_pressure(_dig(axle, "Row2", "Left", "Tire", "Pressure")),
+        },
+        "rear_right": {
+            "low": bool(_dig(axle, "Row2", "Right", "Tire", "PressureLow", default=0)),
+            "pressure": _clean_pressure(_dig(axle, "Row2", "Right", "Tire", "Pressure")),
+        },
+    }
+
+    # Note: wheel speed appears on Row1.Left.Tire.WheelSpeed in Venue HX8 CCS2.
+    wheel_speed = _to_float(_dig(axle, "Row1", "Left", "Tire", "WheelSpeed"))
+    if wheel_speed is not None:
+        wheel_speed = round(wheel_speed, 2)
+
+    lat = _to_float(getattr(vehicle, "location_latitude", None))
+    lon = _to_float(getattr(vehicle, "location_longitude", None))
+    loc_time = _format_location_time(getattr(vehicle, "location_last_updated_at", None))
+    loc_raw = _dig(root, "vehicleLocation", default={}) or {}
+    if lat is None:
+        lat = _to_float(_dig(loc_raw, "coord", "lat"))
+    if lon is None:
+        lon = _to_float(_dig(loc_raw, "coord", "lon"))
+    alt_m = _to_float(_dig(loc_raw, "coord", "alt"))
+    heading_deg = _to_float(_dig(loc_raw, "head"))
+    gps_speed_kmh = _to_float(_dig(loc_raw, "speed", "value"))
+    if loc_time is None:
+        loc_time = _format_location_time(loc_raw.get("time"))
+
+    lamp_warnings = {
+        "headlamp_system": bool(_dig(lights, "Front", "HeadLamp", "SystemWarning", default=0)),
+        "fl_low": bool(_dig(lights, "Front", "Left", "Low", "Warning", default=0)),
+        "fr_low": bool(_dig(lights, "Front", "Right", "Low", "Warning", default=0)),
+        "rl_stop": bool(_dig(lights, "Rear", "Left", "StopLamp", "Warning", default=0)),
+        "rr_stop": bool(_dig(lights, "Rear", "Right", "StopLamp", "Warning", default=0)),
+        "tail_alert": bool(_dig(lights, "TailLamp", "Alert", default=0)),
+        "hazard_alert": bool(_dig(lights, "Hazard", "Alert", default=0)),
+        "discharge_alert": bool(_dig(lights, "DischargeAlert", "State", default=0)),
+    }
+
+    sleep_mode = _to_int(_dig(veh, "RemoteControl", "SleepMode", default=0)) or 0
+    driving_ready_raw = veh.get("DrivingReady")
+    driving_ready = bool(driving_ready_raw) if driving_ready_raw is not None else None
+    ignition1 = _to_int(power_supply.get("Ignition1"))
+    accessory = _to_int(power_supply.get("Accessory"))
+    parking_pos = _to_int(_dig(drivetrain, "Transmission", "ParkingPosition"))
+
+    return {
+        "vehicle_time": vehicle_time,
+        "fetched_at": fetched_at,
+        "source": mode,
+        "odometer_km": round(_to_float(drivetrain.get("Odometer")) or 0.0, 1)
+        if drivetrain.get("Odometer") is not None
+        else None,
+        "fuel_pct": _to_int(fuel_sys.get("FuelLevel")),
+        "low_fuel_warning": bool(fuel_sys.get("LowFuelWarning", 0)),
+        "range_km": _to_int(_dig(fuel_sys, "DTE", "Total")),
+        "avg_drive_kml": round(_to_float(avg_econ.get("Drive")), 1)
+        if _to_float(avg_econ.get("Drive")) is not None
+        else None,
+        "avg_refuel_kml": round(_to_float(avg_econ.get("AfterRefuel")), 1)
+        if _to_float(avg_econ.get("AfterRefuel")) is not None
+        else None,
+        "avg_accum_kml": round(_to_float(avg_econ.get("Accumulated")), 1)
+        if _to_float(avg_econ.get("Accumulated")) is not None
+        else None,
+        "green_avg_kml": round(_to_float(_dig(veh, "Green", "DrivingHistory", "Average")), 1)
+        if _to_float(_dig(veh, "Green", "DrivingHistory", "Average")) is not None
+        else None,
+        "battery_12v_pct": _to_int(battery.get("Level")),
+        "battery_warning_level": _to_int(_dig(battery, "Charging", "WarningLevel")),
+        "battery_pre_warning": bool(auto_cut.get("BatteryPreWarning", 0)),
+        "power_state_alert": _to_int(_dig(battery, "PowerStateAlert", "ClassC", default=0)) or 0,
+        "autocut_power_mode": _to_int(auto_cut.get("PowerMode")),
+        "fob_low_battery": bool(_dig(electronics, "FOB", "LowBattery", default=0)),
+        "sleep_mode": sleep_mode,
+        "ignition1": ignition1,
+        "accessory": accessory,
+        "driving_ready": driving_ready,
+        "parking_position": parking_pos,
+        "driving_mode": _dig(chassis, "DrivingMode", "State"),
+        "wheel_speed_kmh": wheel_speed,
+        "oil_level_warning": bool(_dig(drivetrain, "InternalCombustionEngine", "OilLevelWarning", default=0)),
+        "brake_fluid_warning": bool(_dig(chassis, "Brake", "Fluid", "Warning", default=0)),
+        "washer_fluid_low": bool(_dig(body, "Windshield", "Front", "WasherFluid", "LevelLow", default=0)),
+        "tire_pressure_low": bool(_dig(axle, "Tire", "PressureLow", default=0)),
+        "doors_ok": doors_ok,
+        "all_locked": all_locked,
+        "any_window_open": any_window_open,
+        "sunroof_open": bool(_dig(body, "Sunroof", "Glass", "Open", default=0)),
+        "trunk_open": bool(_dig(body, "Trunk", "Open", default=0)),
+        "hood_open": bool(_dig(body, "Hood", "Open", default=0)),
+        "hvac_temp_c": _to_float(_dig(hvac, "Row1", "Driver", "Temperature", "Value")),
+        "hvac_blower": _to_int(_dig(hvac, "Row1", "Driver", "Blower", "SpeedLevel")),
+        "fine_dust_pm": _to_int(_dig(hvac, "Vent", "FineDust", "State")),
+        "fine_dust_level": _to_int(_dig(hvac, "Vent", "FineDust", "Level")),
+        "air_cleaning": bool(_dig(hvac, "Vent", "AirCleaning", "Indicator", default=0)),
+        "remote_available": bool(_dig(veh, "Service", "ConnectedCar", "RemoteControl", "Available", default=0)),
+        "ota_status": _to_int(_dig(veh, "ConnectedService", "OTA", "ControllerStatus", default=0)) or 0,
+        "ccu_version": veh.get("Version"),
+        "doors": doors,
+        "windows": windows,
+        "tires": tires,
+        "lamp_warnings": lamp_warnings,
+        "location": {
+            "lat": lat,
+            "lon": lon,
+            "alt_m": round(alt_m, 1) if alt_m is not None else None,
+            "heading_deg": round(heading_deg, 1) if heading_deg is not None else None,
+            "gps_speed_kmh": round(gps_speed_kmh, 1) if gps_speed_kmh is not None else None,
+            "location_time": loc_time,
+        }
+        if lat is not None and lon is not None
+        else None,
+        "raw_vehicle": _sanitize(veh),
+    }
+
+
+class BluelinkClient:
+    """Thread-safe wrapper around Hyundai Bluelink India VehicleManager."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._vm: Optional[VehicleManager] = None
+        self._last_creds_fingerprint: Optional[tuple[str, str, str, str]] = None
+        self._last_maintenance_fetch = 0.0
+        self._cached_maintenance: List[Dict[str, Any]] = []
+        self._auth_fail_streak = 0
+        self._circuit_open_until = 0.0
+
+    def _load_credentials(self) -> tuple[str, str, str, str, str]:
+        region_name = _read_env_or_user_reg("BLUELINK_REGION", "India")
+        brand_name = _read_env_or_user_reg("BLUELINK_BRAND", "Hyundai")
+        username = _read_env_or_user_reg("BLUELINK_USERNAME")
+        password = _read_env_or_user_reg("BLUELINK_PASSWORD")
+        pin = _read_env_or_user_reg("BLUELINK_PIN")
+        if not username or not password:
+            raise RuntimeError(
+                "Missing BLUELINK_USERNAME or BLUELINK_PASSWORD in Windows User environment variables."
+            )
+        return region_name, brand_name, username, password, pin
+
+    def _record_auth_failure(self) -> None:
+        self._vm = None
+        self._auth_fail_streak += 1
+        if self._auth_fail_streak >= 3:
+            self._circuit_open_until = time.monotonic() + 600
+
+    def _check_circuit_breaker(self) -> None:
+        now_mono = time.monotonic()
+        if self._circuit_open_until > now_mono:
+            rem = int(self._circuit_open_until - now_mono)
+            raise RuntimeError(
+                f"Bluelink auth circuit breaker open ({rem}s remaining) to protect your Hyundai account from lockouts. Check BLUELINK_PASSWORD and click Refresh once fixed."
+            )
+
+    def _ensure_vm(self) -> VehicleManager:
+        region_name, brand_name, username, password, pin = self._load_credentials()
+        pw_digest = hashlib.sha256(password.encode("utf-8")).hexdigest()
+        fp = (region_name, brand_name, username, pw_digest)
+        if self._vm is None or self._last_creds_fingerprint != fp:
+            region = next((k for k, v in const.REGIONS.items() if v == region_name), None)
+            brand = next((k for k, v in const.BRANDS.items() if v == brand_name), None)
+            if region is None:
+                raise ValueError(f"Unsupported BLUELINK_REGION: {region_name!r}")
+            if brand is None:
+                raise ValueError(f"Unsupported BLUELINK_BRAND: {brand_name!r}")
+            if self._last_creds_fingerprint is not None and self._last_creds_fingerprint != fp:
+                # Credentials changed — allow immediate re-attempt even if breaker was open.
+                self._auth_fail_streak = 0
+                self._circuit_open_until = 0.0
+            self._vm = VehicleManager(
+                region=region,
+                brand=brand,
+                username=username,
+                password=password,
+                pin=pin,
+                geocode_api_enable=False,
+            )
+            self._last_creds_fingerprint = fp
+        return self._vm
+
+    def reset_session(self) -> None:
+        with self._lock:
+            self._vm = None
+            self._last_creds_fingerprint = None
+
+    def _fetch_maintenance(self, vm: VehicleManager, vid: str, ccs2: int, force: bool = False) -> List[Dict[str, Any]]:
+        now = time.monotonic()
+        if not force and self._cached_maintenance and (now - self._last_maintenance_fetch) < 12 * 3600:
+            return self._cached_maintenance
+        try:
+            api = vm.api
+            url = f"{api.SPA_API_URL}vehicles/{vid}/setting/alert/maintenance"
+            headers = api._get_authenticated_headers(vm.token, ccs2)
+            resp = api.session.get(url, headers=headers, timeout=15)
+            data = resp.json()
+            items = _dig(data, "resMsg", "mainList", default=[]) or []
+            parsed = []
+            for item in items:
+                item_id = str(item.get("itemId") or "").strip()
+                if not item_id:
+                    continue
+                cfg = item.get("items") or {}
+                parsed.append({
+                    "item_name": item_id,
+                    "enabled": bool(item.get("enable", True)),
+                    "interval_km": _to_int(cfg.get("distValue")) or 0,
+                    "interval_months": _to_int(cfg.get("termValue")) or 0,
+                })
+            if parsed:
+                self._cached_maintenance = parsed
+                self._last_maintenance_fetch = now
+        except Exception:
+            pass
+        return self._cached_maintenance
+
+    def _safe_ccs2_call(self, vm: VehicleManager, vehicle: Any, force: bool) -> None:
+        """
+        Directly invoke Hyundai India CCS2 endpoints with strict envelope validation.
+        - Eliminates raw KeyError('resMsg') from KiaUvoApiIN._get_maintenance_alert()
+          and /ccs2/carstatus async wake acks.
+        - Guarantees at most ONE wake request to /ccs2/carstatus (never retries wakes).
+        """
+        api = vm.api
+        ccs2 = getattr(vehicle, "ccu_ccs2_protocol_support", 1) or 1
+        headers = api._get_authenticated_headers(vm.token, ccs2)
+        suffix = "/ccs2/carstatus" if force else "/ccs2/carstatus/latest"
+        url = f"{api.SPA_API_URL}vehicles/{vehicle.id}{suffix}"
+        resp = api.session.get(url, headers=headers, timeout=30 if force else 20)
+        if resp.status_code in (401, 403):
+            raise AuthenticationError(f"HTTP {resp.status_code} from Hyundai Bluelink")
+        if resp.status_code == 429:
+            raise APIError("HTTP 429 rate limit from Hyundai Bluelink")
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("Non-object JSON from Hyundai Bluelink")
+
+        ret_code = str(data.get("retCode") or "")
+        res_code = str(data.get("resCode") or "")
+        res_msg = data.get("resMsg")
+        err_field = data.get("error")
+
+        if err_field:
+            err_str = str(err_field)
+            if "token" in err_str.lower() and "expired" in err_str.lower():
+                raise AuthenticationError(err_str)
+            raise APIError(f"Bluelink error: {err_str}")
+
+        if ret_code == "F":
+            if res_code == "7501":
+                raise AuthenticationError(f"Bluelink auth error (resCode={res_code})")
+            raise APIError(
+                f"Hyundai Bluelink rejected request (resCode={res_code or 'unknown'})."
+            )
+
+        if isinstance(res_msg, dict) and res_msg:
+            api._update_vehicle_properties(vehicle, res_msg)
+            loc = api._get_location(vm.token, vehicle)
+            api._update_vehicle_location(vehicle, loc)
+            return
+
+        # Log ONLY safe envelope keys/codes (never payload, VIN, token, or coordinates).
+        logger.warning(
+            "Hyundai CCS2 %s omitted resMsg (keys=%s, retCode=%s, resCode=%s)",
+            suffix, sorted(data.keys()), ret_code or "none", res_code or "none",
+        )
+        if force:
+            # Async wake accepted or empty ack — NEVER send a second wake!
+            # Read the cloud cache once instead to pick up any freshly landed state.
+            time.sleep(2.0)
+            self._safe_ccs2_call(vm, vehicle, force=False)
+            return
+        raise KeyError("resMsg")
+
+    def _run_fetch(self, vm: VehicleManager, force: bool) -> None:
+        api = getattr(vm, "api", None)
+        use_safe_ccs2 = (
+            isinstance(getattr(api, "SPA_API_URL", None), str)
+            and hasattr(api, "_get_authenticated_headers")
+            and hasattr(api, "_update_vehicle_properties")
+            and bool(getattr(vm, "vehicles", None))
+        )
+        if use_safe_ccs2:
+            did_any = False
+            for vehicle in vm.vehicles.values():
+                if (getattr(vehicle, "ccu_ccs2_protocol_support", 0) or 0) != 0:
+                    self._safe_ccs2_call(vm, vehicle, force=force)
+                    did_any = True
+                elif force:
+                    vm.force_refresh_vehicle_state(vehicle.id)
+                    did_any = True
+                else:
+                    vm.update_vehicle_with_cached_state(vehicle.id)
+                    did_any = True
+            if did_any:
+                return
+        if force:
+            vm.force_refresh_all_vehicles_states()
+        else:
+            vm.update_all_vehicles_with_cached_state()
+
+    def fetch_telemetry(self, force: bool = False, refresh_maintenance: bool = False) -> Dict[str, Any]:
+        """
+        Fetch cached (non-intrusive) or forced (wake-car) telemetry.
+        Never retries force=True on timeout/connection drop to avoid double-waking the 12V modem.
+        """
+        with self._lock:
+            self._check_circuit_breaker()
+            vm = self._ensure_vm()
+            try:
+                vm.check_and_refresh_token()
+            except AuthenticationError as exc:
+                self._record_auth_failure()
+                raise RuntimeError(
+                    "Hyundai Bluelink login failed. Verify your password or check the Bluelink mobile app for prompts (e.g., expired password)."
+                ) from exc
+
+            try:
+                self._run_fetch(vm, force=force)
+                self._auth_fail_streak = 0
+            except AuthenticationError as exc:
+                self._record_auth_failure()
+                raise RuntimeError("Hyundai Bluelink session expired — auth backoff updated.") from exc
+            except APIError as exc:
+                if "429" in str(exc) or "rate" in str(exc).lower():
+                    self._circuit_open_until = time.monotonic() + 300
+                raise RuntimeError(f"Hyundai Bluelink API error: {exc}") from exc
+            except (ConnectionError, OSError, TimeoutError, KeyError, ValueError) as exc:
+                if force:
+                    self._vm = None
+                    if isinstance(exc, (KeyError, ValueError)):
+                        raise RuntimeError(
+                            f"Hyundai Bluelink returned an incomplete response ({exc}) during Wake Car — NOT auto-retrying to protect the 12V battery."
+                        ) from exc
+                    raise RuntimeError(
+                        "Connection dropped during Wake Car — NOT auto-retrying to prevent double-waking the 12V modem. Wait and check Refresh (cached) first."
+                    ) from exc
+                logger.warning("Transient Bluelink error on cached fetch (%s), retrying once: %s", type(exc).__name__, exc)
+                self._vm = None
+                try:
+                    vm = self._ensure_vm()
+                    vm.check_and_refresh_token()
+                    self._run_fetch(vm, force=False)
+                    self._auth_fail_streak = 0
+                except AuthenticationError as auth_exc:
+                    self._record_auth_failure()
+                    raise RuntimeError("Hyundai Bluelink login failed during retry.") from auth_exc
+                except APIError as api_exc:
+                    if "429" in str(api_exc) or "rate" in str(api_exc).lower():
+                        self._circuit_open_until = time.monotonic() + 300
+                    raise RuntimeError(f"Hyundai Bluelink API error during retry: {api_exc}") from api_exc
+                except (KeyError, ValueError) as shape_exc:
+                    raise RuntimeError(
+                        f"Hyundai Bluelink returned an incomplete response ({shape_exc}) — upstream cloud cache may be temporarily unavailable. Will retry on next cycle."
+                    ) from shape_exc
+
+            if not vm.vehicles:
+                raise RuntimeError("No vehicles returned for this Bluelink account.")
+
+            vid = next(iter(vm.vehicles.keys()))
+            vehicle = vm.vehicles[vid]
+            mode = "force" if force else "cached"
+            snapshot = _extract_snapshot(vehicle, mode=mode)
+            maintenance = self._fetch_maintenance(
+                vm,
+                vid,
+                getattr(vehicle, "ccu_ccs2_protocol_support", 1) or 1,
+                force=refresh_maintenance,
+            )
+            return {
+                "snapshot": snapshot,
+                "maintenance": maintenance,
+                "vehicle_meta": {
+                    "name": getattr(vehicle, "name", "Venue") or "Venue",
+                    "model": getattr(vehicle, "model", "Venue HX8") or "Venue HX8",
+                    "engine_type": str(getattr(vehicle, "engine_type", "ICE")).split(".")[-1],
+                    "ccs2_support": bool(getattr(vehicle, "ccu_ccs2_protocol_support", 1)),
+                },
+            }
+
+    def fetch_official_trips(self, yyyymm: Optional[str] = None) -> Dict[str, Any]:
+        """Query Hyundai India /tripinfo while honoring the auth circuit breaker."""
+        target_month = yyyymm or datetime.now(IST).strftime("%Y%m")
+        with self._lock:
+            self._check_circuit_breaker()
+            try:
+                vm = self._ensure_vm()
+                vm.check_and_refresh_token()
+                if not vm.vehicles:
+                    return {"month": target_month, "days": [], "available": False}
+                vid = next(iter(vm.vehicles.keys()))
+                vehicle = vm.vehicles[vid]
+                vm.update_month_trip_info(vid, target_month)
+                mt = getattr(vehicle, "month_trip_info", None)
+                days = mt.day_list if mt and mt.day_list else []
+                return {
+                    "month": target_month,
+                    "day_count": len(days),
+                    "available": len(days) > 0,
+                }
+            except AuthenticationError as exc:
+                self._record_auth_failure()
+                raise RuntimeError("Hyundai Bluelink auth failed during tripinfo probe.") from exc

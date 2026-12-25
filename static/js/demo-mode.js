@@ -1,0 +1,279 @@
+/**
+ * Zero-DB-impact Buyer Sandbox Demo Mode & Privacy Masking helpers.
+ * Lets any prospective buyer, friend, or owner preview the full Car OS UI
+ * with synthetic sample data without exposing or modifying the real SQLite DB.
+ */
+
+export function isPrivacyMode() {
+  return localStorage.getItem("venue_privacy") === "1";
+}
+
+export function setPrivacyMode(on) {
+  localStorage.setItem("venue_privacy", on ? "1" : "0");
+}
+
+export function maskText(str) {
+  if (!isPrivacyMode() || !str) return str;
+  return String(str)
+    .replace(/\b[A-Z]{2}\s*\d{2}\s*[A-Z]{1,2}\s*\d{4}\b/gi, "•• •• ••••")
+    .replace(/\b\d{2}\s*BH\s*\d{4}\s*[A-Z]\b/gi, "•• BH ••••")
+    .replace(/\bMAL[A-Z0-9]{14}\b/g, "MAL••••••••••••••")
+    .replace(/(-?\d{1,2}\.\d{4,})\s*,\s*(-?\d{1,3}\.\d{4,})/g, "XX.XXXX, XX.XXXX")
+    .replace(/Dec-\d+-[A-Z]+/gi, "BILL-XXXXXX");
+}
+
+export function maskStation(name) {
+  if (!isPrivacyMode() || !name) return name;
+  return "Fuel Station (Masked)";
+}
+
+export function buildDemoDashboard() {
+  const now = new Date();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:00`;
+  const ago = (mins) => iso(new Date(now.getTime() - mins * 60000));
+  const daysAgo = (days) => iso(new Date(now.getTime() - days * 86400000));
+
+  const snaps = [];
+  for (let i = 15; i >= 0; i--) {
+    snaps.push({
+      id: 1000 - i,
+      vehicle_time: ago(i * 18),
+      source: "cached",
+      odometer_km: Number((12480.5 - i * 2.1).toFixed(1)),
+      fuel_pct: 68 + Math.round(i * 0.4),
+      fuel_pct_smoothed: 68 + Math.round(i * 0.4),
+      range_km: 412 + i * 3,
+      avg_drive_kml: Number((14.2 + (i % 4) * 0.4).toFixed(1)),
+      avg_refuel_kml: 13.8,
+      avg_accum_kml: 13.6,
+      battery_12v_pct: 89 - (i % 3),
+      wheel_speed_kmh: i === 0 ? 0 : 28 + (i % 5) * 9,
+      fine_dust_pm: 22 + (i % 4) * 6,
+      activity: i === 0 ? "parked" : "driving",
+      lat: 28.6139 + (i * 0.002),
+      lon: 77.2090 + (i * 0.0025),
+    });
+  }
+  const latest = {
+    ...snaps[snaps.length - 1],
+    battery_warning_level: 65,
+    battery_pre_warning: false,
+    low_fuel_warning: false,
+    tire_pressure_low: false,
+    oil_level_warning: false,
+    brake_fluid_warning: false,
+    washer_fluid_low: false,
+    fob_low_battery: false,
+    all_locked: true,
+    doors_ok: true,
+    any_window_open: false,
+    hood_open: false,
+    trunk_open: false,
+    sunroof_open: false,
+    driving_mode: "Eco",
+    hvac_temp_c: 22.0,
+    fine_dust_level: 1,
+    air_cleaning: true,
+    location_time: ago(3),
+    doors: {
+      front_left: { open: false, locked: true, role: "Passenger" },
+      front_right: { open: false, locked: true, role: "Driver" },
+      rear_left: { open: false, locked: true, role: "Rear Left" },
+      rear_right: { open: false, locked: true, role: "Rear Right" },
+    },
+    windows: {
+      front_left: { open: false, level: 0 },
+      front_right: { open: false, level: 0 },
+      rear_left: { open: false, level: 0 },
+      rear_right: { open: false, level: 0 },
+    },
+    tires: {
+      front_left: { low: false, pressure: 33 },
+      front_right: { low: false, pressure: 33 },
+      rear_left: { low: false, pressure: 32 },
+      rear_right: { low: false, pressure: 32 },
+    },
+  };
+
+  const refuels = [
+    { id: 1, event_time: daysAgo(6), odometer_km: 12340, distance_since_prev_km: 412, liters_actual: 29.8, price_per_l: 96.72, cost_inr: 2882.26, effective_cost_inr: 2882.26, discount: 0, fuel_type: "Petrol 95", full_tank: 1, missed_prev: false, status_badge: "full", computed_kml: 13.83, station: "Highway Express Fuel (Demo)", city: "Metro North", lat: 28.62, lon: 77.21, weather_temp_c: 24, weather_desc: "Clear sky", notes: "Demo receipt entry", attachments: [] },
+    { id: 2, event_time: daysAgo(21), odometer_km: 11928, distance_since_prev_km: 398, liters_actual: 28.1, price_per_l: 95.40, cost_inr: 2680.74, effective_cost_inr: 2680.74, discount: 0, fuel_type: "Petrol 91", full_tank: 1, missed_prev: false, status_badge: "full", computed_kml: 14.16, station: "City Center Pump (Demo)", city: "Central", lat: 28.60, lon: 77.22, weather_temp_c: 26, weather_desc: "Partly cloudy", notes: "Auto-cut fill", attachments: [] },
+    { id: 3, event_time: daysAgo(37), odometer_km: 11530, distance_since_prev_km: 430, liters_actual: 31.2, price_per_l: 96.10, cost_inr: 2998.32, effective_cost_inr: 2998.32, discount: 0, fuel_type: "95 E20", full_tank: 1, missed_prev: false, status_badge: "full", computed_kml: 13.78, station: "Ring Road Station (Demo)", city: "West", lat: 28.59, lon: 77.18, weather_temp_c: 27, weather_desc: "Sunny", notes: "", attachments: [] },
+  ];
+
+  const trips = [
+    { uid: "bluelink:901", id: 901, title: "Morning Airport Run", start_time: ago(180), end_time: ago(120), distance_km: 34.6, duration_min: 52, avg_speed_kmh: 39.9, max_speed_kmh: 78.4, trip_cost: 241.5, source: "bluelink", status: "completed", category_id: 2, category_name: "Work", start_lat: 28.6139, start_lon: 77.2090, end_lat: 28.5562, end_lon: 77.1000, point_count: 2 },
+    { uid: "bluelink:902", id: 902, title: "Weekend Expressway Drive", start_time: daysAgo(2), end_time: daysAgo(2), distance_km: 142.0, duration_min: 128, avg_speed_kmh: 66.6, max_speed_kmh: 98.2, trip_cost: 991.2, source: "bluelink", status: "completed", category_id: 1, category_name: "Private", start_lat: 28.6139, start_lon: 77.2090, end_lat: 28.4595, end_lon: 77.0266, point_count: 2 },
+    { uid: "fuelio:903", id: 903, title: "City Errands", start_time: daysAgo(4), end_time: daysAgo(4), distance_km: 14.2, duration_min: 38, avg_speed_kmh: 22.4, max_speed_kmh: 49.0, trip_cost: 99.1, source: "fuelio", status: "completed", category_id: 1, category_name: "Private", start_lat: null, start_lon: null, end_lat: null, end_lon: null, point_count: 0 },
+  ];
+
+  return {
+    demo_mode: true,
+    latest,
+    snapshots: snaps,
+    journeys: trips,
+    events: [
+      { id: 1, event_time: ago(10), event_type: "JOURNEY_ENDED", severity: "info", message: "Demo trip completed: 34.6 km (avg 39.9 km/h)." },
+      { id: 2, event_time: daysAgo(1), event_type: "AIR_QUALITY", severity: "success", message: "Cabin air purifier active — PM2.5 healthy (22)." },
+    ],
+    documents: [
+      { id: 1, title: "Comprehensive Insurance 2026-27", doc_type: "Insurance", doc_number: "POL-DEMO-8821", issue_date: "2026-04-01", expiry_date: "2027-03-31", days_until_expiry: 96, status: "ok", notes: "Zero-dep • RSA included", filename: null },
+      { id: 2, title: "Pollution Under Control (PUC)", doc_type: "PUC", doc_number: "PUC-DEMO-4402", issue_date: "2026-06-15", expiry_date: "2027-06-14", days_until_expiry: 171, status: "ok", notes: "Valid across India", filename: null },
+    ],
+    tyre_logs: [
+      { id: 1, event_time: daysAgo(9), event_type: "inspection", odometer_km: 12210, fl_psi: 33, fr_psi: 33, rl_psi: 32, rr_psi: 32, spare_psi: 34, fl_tread_mm: 6.4, fr_tread_mm: 6.4, rl_tread_mm: 6.6, rr_tread_mm: 6.6, notes: "Nitrogen top-up" },
+    ],
+    obd: { count: 0, latest: null, samples: [] },
+    geofences: [],
+    trash_count: 0,
+    backups: { integrity: "ok", schema_version: 3, db_size_bytes: 245760, daily_count: 7, weekly_count: 4 },
+    settings: { auto_poll_enabled: true, driving_interval_s: 25, idle_interval_s: 180, sleep_interval_s: 600, force_cooldown_s: 120, tank_capacity_l: 45, journey_gap_min: 15, refuel_jump_pct: 12, low_12v_alert_pct: 65, high_dust_alert: 100, monthly_budget_inr: 12000, reimburse_rate_per_km: 12, merge_stop_gap_min: 6, track_business_mileage: false, notify_quiet_hours: true },
+    poller: { activity: "parked", state: "idle", interval_s: 180, next_poll_in_s: 95, force_cooldown_remaining_s: 0, last_error: "" },
+    analytics: {
+      total_snapshots: 428,
+      fuel_remaining_l_est: 30.6,
+      since_refuel_km: 140.5,
+      parked_drain_pct: 1,
+      parked_hours: 14,
+      alerts: [],
+      active_journey: null,
+      maintenance: [
+        { item_name: "Engine Oil & Filter", interval_km: 10000, next_due_km: 20000, remaining_km: 7520 },
+        { item_name: "Wheel Alignment & Rotation", interval_km: 10000, next_due_km: 15000, remaining_km: 2520 },
+      ],
+    },
+    fuelio: {
+      vehicles: [{ id: 1, name: "Demo Turbo SUV", make: "AutoPulse", model: "2026 Demo", year: 2026, plate: "DEMO • 0000", tank_capacity_l: 45 }],
+      cost_categories: [{ id: 1, name: "Service" }, { id: 2, name: "Wash" }, { id: 3, name: "Parking" }, { id: 4, name: "Toll" }],
+      trip_categories: [{ id: 1, name: "Private" }, { id: 2, name: "Work" }],
+      period_choices: [{ id: "all", label: "All time" }, { id: "month", label: "This month" }, { id: "ytd", label: "Year-To-Date" }],
+      active_period: "all",
+      refuels,
+      draft_refuels: [],
+      costs: [
+        { id: 1, event_time: daysAgo(12), title: "Ceramic Foam Wash", category_id: 2, category_name: "Wash", amount: 850, is_income: false, odometer_km: 12150 },
+        { id: 2, event_time: daysAgo(4), title: "FASTag Highway Toll", category_id: 4, category_name: "Toll", amount: 340, is_income: false, odometer_km: 12410 },
+      ],
+      trips,
+      reminders: [
+        { id: 1, source: "custom", title: "Insurance Renewal", category: "Insurance", due_date: "2027-03-31", remaining_km: null, remaining_days: 96, status: "ok", notes: "Demo policy reminder" },
+      ],
+      visited_stations: [
+        { name: "Highway Express Fuel (Demo)", visits: 5, total_liters: 148, total_spend: 14210, last_price_l: 96.72, avg_kml: 13.8, lat: 28.62, lon: 77.21 },
+        { name: "City Center Pump (Demo)", visits: 3, total_liters: 84, total_spend: 8013, last_price_l: 95.4, avg_kml: 14.2, lat: 28.60, lon: 77.22 },
+      ],
+      fav_stations: [],
+      stats: {
+        weighted_avg_kml: 13.92,
+        last_kml: 13.83,
+        best_kml: 15.10,
+        worst_kml: 12.10,
+        total_fuel_spend: 8561.32,
+        total_fuel_liters: 89.1,
+        total_other_expense: 1190,
+        total_income: 0,
+        fuel_cost_per_km: 6.98,
+        non_fuel_cost_per_km: 0.97,
+        all_fill_spend_per_km: 6.98,
+        tco_per_km: 7.95,
+        est_cost_per_km: 6.98,
+        last_fuel_price: 96.72,
+        last_fuel_type: "Petrol 95",
+        last_price_days_ago: 6,
+        fill_count: 3,
+        draft_count: 0,
+        all_trips_count: 3,
+        all_trips_dist_km: 190.8,
+        live_timed_km: 190.8,
+        recovered_gap_km: 0,
+        all_trips_min: 218,
+        all_trips_cost: 1331.8,
+        all_trips_avg_speed: 52.5,
+      },
+      period_trip_summary: { count: 3, distance_km: 190.8, duration_min: 218, total_cost: 1331.8, avg_speed_kmh: 52.5 },
+      trends: {
+        consumption_points: refuels.map((r) => ({ date: r.event_time.slice(0, 10), kml: r.computed_kml, odo: r.odometer_km, fuel_type: r.fuel_type })),
+        price_by_type: [
+          {
+            fuel_type: "Petrol 95",
+            last: 96.72,
+            avg: 96.07,
+            min: 95.40,
+            max: 96.72,
+            change_pct: 1.2,
+            points: refuels.map((r) => ({ date: r.event_time.slice(0, 10), price: r.price_per_l })),
+          },
+        ],
+        monthly: [
+          { month: "2026-10", fuel_spend: 4200, fuel_liters: 43.8, other_cost: 650, trip_count: 14, trip_dist_km: 410, trip_min: 540 },
+          { month: "2026-11", fuel_spend: 3900, fuel_liters: 40.5, other_cost: 350, trip_count: 16, trip_dist_km: 465, trip_min: 610 },
+          { month: "2026-12", fuel_spend: 2882.26, fuel_liters: 29.8, other_cost: 1190, trip_count: 11, trip_dist_km: 312, trip_min: 410 },
+        ],
+        weekly_trips: [
+          { week: "2026-W52", trips: 3, distance_km: 190.8, duration_min: 218, cost: 1331.8 },
+        ],
+        cost_by_category: [
+          { name: "Fuel", total: 8561.32, color: "#8b5cf6" },
+          { name: "Wash", total: 850, color: "#06b6d4" },
+          { name: "Toll", total: 340, color: "#f59e0b" },
+        ],
+      },
+      year_in_review: {
+        year: "2026",
+        fill_count: 14,
+        total_liters: 412.5,
+        fuel_spend_inr: 39810,
+        other_spend_inr: 4200,
+        odo_distance_km: 5740,
+        trip_count: 41,
+        trip_distance_km: 5740,
+        avg_kml: 13.92,
+        best_kml: 15.10,
+        cheapest_price_l: 94.8,
+        priciest_price_l: 98.2,
+        longest_trip: { title: "Weekend Expressway Drive", distance_km: 318.4, date: daysAgo(2) },
+      },
+    },
+    smart: {
+      avg_km_per_day: 31.4,
+      tracked_coverage_pct: 61.2,
+      driving_score_avg: 92,
+      range_comparison: { mid_dte_km: 412, real_world_dte_km: 426, delta_km: 14, days_to_refuel: 13.6, predicted_refuel_date: "2027-01-08" },
+      budget: { budget_inr: 12000, spent_inr: 4072, projected_inr: 5120, used_pct: 33.9, month: "2026-12" },
+      work_deduction: { work_trips: 1, work_km: 34.6, deduction_inr: 415.2, rate_per_km: 12 },
+      efficiency_drift: { baseline_kml: 13.92, recent_3_avg_kml: 13.92, delta_pct: 0.4, status: "steady", avg_speed_kmh: 52.5, speed_context: "highway" },
+      grade_comparison: [
+        { fuel_type: "Petrol 91", fills: 6, total_liters: 168.2, avg_price_l: 95.4, avg_kml: 14.16, cost_per_km: 6.74, cycles_measured: 6, sample_status: "tie" },
+        { fuel_type: "Petrol 95", fills: 5, total_liters: 145.6, avg_price_l: 96.72, avg_kml: 13.83, cost_per_km: 6.99, cycles_measured: 5, sample_status: "tie" },
+      ],
+      station_ranking: [
+        { name: "Highway Express Fuel (Demo)", last_price_l: 96.72, avg_kml: 13.83 },
+        { name: "City Center Pump (Demo)", last_price_l: 95.4, avg_kml: 14.16 },
+      ],
+      service_forecasts: [
+        { item_name: "Engine Oil & Filter", remaining_km: 7520, est_due_date: "2027-08-18", est_days_left: 236 },
+        { item_name: "Wheel Alignment & Rotation", remaining_km: 2520, est_due_date: "2027-03-14", est_days_left: 79 },
+      ],
+      parking: { is_parked: true, lat: 28.6139, lon: 77.2090, location_time: ago(3), locked: true, geofence: "Home Garage (Demo)", google_maps_url: "https://maps.google.com/?q=28.6139,77.2090" },
+      fetch_audit: {
+        battery_drain_risk: "Safe · 0 wakes (24h)",
+        cached_polls: 428,
+        modem_wake_calls_24h: 0,
+        modem_wake_calls_total: 0,
+        vehicle_data_age_min: 3,
+        gps_lag_vs_vehicle_min: 4,
+        truth_matrix: [
+          { metric: "Live Odometer, Fuel %, 12V, Doors, HVAC", source: "LIVE", detail: "Synthetic demo telemetry for buyer preview." },
+          { metric: "Fuelio Pro Math & Grade Comparison", source: "REAL IMPORT", detail: "Sample multi-fill economy dataset." },
+        ],
+      },
+      heatmap: {
+        peak_hour: 18,
+        peak_day: "Sat",
+        by_hour: Array.from({ length: 24 }, (_, hour) => ({ hour, trips: hour >= 8 && hour <= 20 ? (hour % 4) + 1 : 0 })),
+        by_day: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day, i) => ({ day, distance_km: [120, 95, 110, 140, 165, 210, 180][i] })),
+      },
+      merge_suggestions: [],
+    },
+  };
+}

@@ -1,0 +1,17 @@
+# Sensitive local data, databases, uploads, backups & logs (NEVER commit!)
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+*.env
+*.key
+
+# Python & IDE
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vscode/
+.DS_Store

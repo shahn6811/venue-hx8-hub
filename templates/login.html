@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>Sign In — Venue HX8 Hub</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/fonts.css') }}" />
+  <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg" />
+  <script src="{{ url_for('static', filename='vendor/tailwindcss.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+</head>
+<body class="min-h-screen flex items-center justify-center p-5">
+  <div class="card w-full max-w-sm p-6 space-y-5">
+    <div class="flex items-center gap-3">
+      <img src="/static/icons/icon.svg" alt="Venue HX8 Hub" class="w-9 h-9 rounded-xl" />
+      <div>
+        <h1 class="text-base font-semibold text-primary leading-tight">Venue HX8 Hub</h1>
+        <p class="text-xs text-muted">Private Cloud Access · v{{ app_version }}</p>
+      </div>
+    </div>
+
+    {% if error %}
+    <div class="card-subtle px-3 py-2 text-xs text-danger" style="border-color:var(--danger-border);background:var(--danger-bg)">
+      {{ error }}
+    </div>
+    {% endif %}
+
+    <form method="POST" action="/login" class="space-y-3 text-xs">
+      <div class="space-y-1.5">
+        <label for="passcode" class="text-muted font-medium">Owner Passcode</label>
+        <input id="passcode" name="passcode" type="password" required autofocus autocomplete="current-password" placeholder="Enter passcode…" class="app-input text-sm" />
+      </div>
+      <button type="submit" class="btn btn-primary w-full">Unlock Dashboard</button>
+    </form>
+  </div>
+</body>
+</html>

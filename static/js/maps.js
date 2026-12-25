@@ -1,0 +1,205 @@
+import { esc, fmtSpeed, relativeAge } from "./core.js";
+import { isPrivacyMode } from "./demo-mode.js";
+import { icon } from "./icons.js";
+
+const maps = {};
+const layers = {};
+let playbackTimer = null;
+let playbackMarker = null;
+
+export function ensureMap(key, elId) {
+  if (typeof L === "undefined") return null;
+  const el = document.getElementById(elId);
+  if (!el) return null;
+  if (!maps[key]) {
+    maps[key] = L.map(elId, { attributionControl: false }).setView([22.5, 78.9], 5);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18 }).addTo(maps[key]);
+    layers[key] = L.layerGroup().addTo(maps[key]);
+  }
+  return maps[key];
+}
+
+export function invalidateMap(key) {
+  if (maps[key]) setTimeout(() => maps[key].invalidateSize(), 120);
+}
+
+export function stopPlayback() {
+  if (playbackTimer) {
+    clearInterval(playbackTimer);
+    playbackTimer = null;
+  }
+}
+
+export function renderOverviewMap(points) {
+  const map = ensureMap("overview", "overviewMap");
+  if (!map) return;
+  const layer = layers.overview;
+  layer.clearLayers();
+  const metaEl = document.getElementById("miniMapMeta");
+  if (!points || !points.length) {
+    if (metaEl) metaEl.textContent = "Awaiting GPS";
+    return;
+  }
+  const lls = points.map((p) => [p.lat, p.lon]);
+  if (lls.length >= 2) L.polyline(lls, { color: "#6366f1", weight: 3.5, opacity: 0.9 }).addTo(layer);
+  const last = points[points.length - 1];
+  L.circleMarker([last.lat, last.lon], { radius: 6.5, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
+    .bindPopup(isPrivacyMode() ? "Last GPS (masked)" : `Last GPS: ${esc(last.location_time)}`).addTo(layer);
+  if (lls.length >= 2) map.fitBounds(lls, { padding: [22, 22], maxZoom: 15 });
+  else map.setView([last.lat, last.lon], 13);
+  if (metaEl) metaEl.textContent = isPrivacyMode() ? "GPS masked" : relativeAge(last.location_time);
+}
+
+export function renderFuelMap(refuels) {
+  const map = ensureMap("fuel", "fuelLogMap");
+  if (!map) return;
+  const layer = layers.fuel;
+  layer.clearLayers();
+  const gpsFills = (refuels || []).filter((r) => r.lat !== null && r.lon !== null);
+  if (!gpsFills.length) return;
+  const lls = [];
+  gpsFills.forEach((r) => {
+    lls.push([r.lat, r.lon]);
+    L.circleMarker([r.lat, r.lon], { radius: 7.5, color: "#fff", weight: 2, fillColor: "#6366f1", fillOpacity: 0.95 })
+      .bindPopup(isPrivacyMode() ? "<strong>Fuel Station (masked)</strong>" : `<strong>${esc(r.station || r.event_time)}</strong><br/>₹${r.cost_inr} · ${r.liters_actual} L · ₹${r.price_per_l}/L`)
+      .addTo(layer);
+  });
+  map.fitBounds(lls, { padding: [30, 30], maxZoom: 14 });
+}
+
+export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoords = []) {
+  const map = ensureMap("stations", "stationsMap");
+  if (!map) return;
+  const layer = layers.stations;
+  layer.clearLayers();
+  const lls = [];
+  if (routeCoords.length >= 2) {
+    L.polyline(routeCoords, { color: "#10b981", weight: 4, opacity: 0.85 }).addTo(layer);
+    routeCoords.forEach((c) => lls.push(c));
+  }
+  (visited || []).forEach((s) => {
+    if (s.lat != null && s.lon != null) {
+      lls.push([s.lat, s.lon]);
+      L.circleMarker([s.lat, s.lon], { radius: 7.5, color: "#fff", weight: 1.5, fillColor: "#6366f1", fillOpacity: 0.95 })
+        .bindPopup(isPrivacyMode() ? "<strong>Visited Station (masked)</strong>" : `<strong>${esc(s.name)}</strong><br/>Visits: ${s.visits} · Last ₹${s.last_price_l}/L`).addTo(layer);
+    }
+  });
+  (favs || []).forEach((s) => {
+    if (s.lat != null && s.lon != null) {
+      lls.push([s.lat, s.lon]);
+      L.circleMarker([s.lat, s.lon], { radius: 7.5, color: "#fff", weight: 1.5, fillColor: "#f59e0b", fillOpacity: 0.95 })
+        .bindPopup(isPrivacyMode() ? "<strong>Favorite Station (masked)</strong>" : `<strong>${esc(s.name)}</strong>`).addTo(layer);
+    }
+  });
+  extraOsm.forEach((s) => {
+    lls.push([s.lat, s.lon]);
+    L.circleMarker([s.lat, s.lon], { radius: 6.5, color: "#fff", weight: 1.5, fillColor: "#64748b", fillOpacity: 0.92 })
+      .bindPopup(`<strong>${esc(s.name)}</strong><br/>${esc(s.brand || "")} · ${s.distance_from_route_km ?? s.distance_km} km`).addTo(layer);
+  });
+  if (latest?.lat !== null && latest?.lon !== null) {
+    const c = [latest.lat, latest.lon];
+    lls.push(c);
+    L.circleMarker(c, { radius: 6, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
+      .bindPopup(isPrivacyMode() ? "Vehicle Location (masked)" : "Current Vehicle GPS").addTo(layer);
+  }
+  if (lls.length >= 2) map.fitBounds(lls, { padding: [25, 25], maxZoom: 14 });
+  else if (lls.length === 1) map.setView(lls[0], 13);
+}
+
+export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
+  stopPlayback();
+  const map = ensureMap("journey", "journeyMap");
+  if (!map) return [];
+  const layer = layers.journey;
+  layer.clearLayers();
+  playbackMarker = null;
+  if (!pts || !pts.length) {
+    if (onRouteReady) onRouteReady([], false);
+    const el = document.getElementById("journeyMap");
+    if (el) {
+      let notice = el.querySelector(".no-gps-overlay");
+      if (!notice) {
+        notice = document.createElement("div");
+        notice.className = "no-gps-overlay";
+        notice.style.cssText =
+          "position:absolute;inset:0;z-index:500;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1.25rem;background:rgba(9,11,16,0.78);backdrop-filter:blur(4px);color:#f3f5f8;border-radius:10px;pointer-events:none;";
+        el.appendChild(notice);
+      }
+      notice.innerHTML =
+        `<div style="margin-bottom:8px;opacity:0.85">${icon("pin", 22)}</div>` +
+        '<div style="font-size:13px;font-weight:600">No GPS Breadcrumbs Recorded</div>' +
+        '<div style="font-size:11.5px;opacity:0.78;max-width:260px;margin-top:4px;line-height:1.45">Hyundai India CCU pushed odometer telemetry without GPS for this trip. Use <strong>Phone Live GPS</strong> for turn-by-turn routes.</div>';
+    }
+    setTimeout(() => map.invalidateSize(), 120);
+    return [];
+  }
+  document.querySelector("#journeyMap .no-gps-overlay")?.remove();
+
+  let routePoints = pts.map((p) => [p.lat, p.lon]);
+  let estimated = false;
+  if (routePoints.length >= 2) {
+    L.circleMarker(routePoints[0], { radius: 6, color: "#fff", fillColor: "#10b981", fillOpacity: 1 }).bindPopup("Start").addTo(layer);
+    L.circleMarker(routePoints[routePoints.length - 1], { radius: 6, color: "#fff", fillColor: "#ef4444", fillOpacity: 1 }).bindPopup("End").addTo(layer);
+    if (routePoints.length <= 10) {
+      try {
+        const rr = await fetch(`/api/journeys/${id}/route?source=${encodeURIComponent(source)}`);
+        if (rr.ok) {
+          const rj = await rr.json();
+          if (rj.points && rj.points.length >= 2) {
+            routePoints = rj.points;
+            estimated = Boolean(rj.estimated);
+          }
+        }
+      } catch {}
+    }
+    L.polyline(routePoints, { color: estimated ? "#64748b" : "#6366f1", weight: 4, opacity: 0.92 })
+      .bindPopup(estimated ? "Estimated road route (OSRM)" : "GPS Breadcrumb Track").addTo(layer);
+    map.fitBounds(routePoints, { padding: [22, 22], maxZoom: 15 });
+  } else {
+    L.circleMarker(routePoints[0], { radius: 7, color: "#fff", fillColor: "#6366f1", fillOpacity: 1 }).addTo(layer);
+    map.setView(routePoints[0], 13);
+  }
+
+  if (routePoints.length >= 2) {
+    playbackMarker = L.circleMarker(routePoints[0], { radius: 7, color: "#fff", weight: 2, fillColor: "#f59e0b", fillOpacity: 1 }).addTo(layer);
+  }
+  setTimeout(() => map.invalidateSize(), 120);
+  if (onRouteReady) onRouteReady(routePoints, estimated);
+  return routePoints;
+}
+
+export function setPlaybackIndex(routePoints, idx) {
+  if (!playbackMarker || !routePoints || !routePoints.length) return;
+  const i = Math.max(0, Math.min(routePoints.length - 1, idx));
+  playbackMarker.setLatLng(routePoints[i]);
+}
+
+export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps) {
+  if (playbackTimer) {
+    stopPlayback();
+    btnEl.textContent = "Play";
+    return;
+  }
+  if (!routePoints || routePoints.length < 2) return;
+  btnEl.textContent = "Pause";
+  let idx = Number(sliderEl.value) || 0;
+  if (idx >= routePoints.length - 1) idx = 0;
+  playbackTimer = setInterval(() => {
+    idx += 1;
+    if (idx >= routePoints.length) {
+      stopPlayback();
+      btnEl.textContent = "Play";
+      return;
+    }
+    sliderEl.value = idx;
+    setPlaybackIndex(routePoints, idx);
+    const pct = idx / Math.max(1, routePoints.length - 1);
+    const sIdx = snaps.length ? Math.min(snaps.length - 1, Math.round(pct * (snaps.length - 1))) : -1;
+    if (sIdx >= 0) {
+      const s = snaps[sIdx];
+      labelEl.textContent = `${s.vehicle_time.slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
+    } else {
+      labelEl.textContent = `Point ${idx + 1} / ${routePoints.length}`;
+    }
+  }, 80);
+}

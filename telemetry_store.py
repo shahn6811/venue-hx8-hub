@@ -1,0 +1,1592 @@
+"""
+SQLite storage, automatic journey detection, refuel tracking, smart alerts,
+maintenance reminders, and export helpers for Hyundai Venue HX8 (CCS2).
+"""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import math
+from pathlib import Path
+import sqlite3
+import threading
+from typing import Any, Dict, List, Optional
+import xml.sax.saxutils as saxutils
+
+from config import DEFAULT_SETTINGS, LEGACY_DESKTOP_JSON_FILE, LEGACY_JSONL_FILE
+from db_manager import connect_sqlite, get_db_lock
+
+from time_utils import FMT, IST, now_ist_str as _now_ist_str, parse_dt as _parse_dt
+
+_SNAP_BASE_COLS = (
+    "id, vehicle_time, fetched_at, source, odometer_km, fuel_pct, low_fuel_warning, "
+    "range_km, avg_drive_kml, avg_refuel_kml, avg_accum_kml, green_avg_kml, "
+    "battery_12v_pct, battery_warning_level, battery_pre_warning, power_state_alert, "
+    "autocut_power_mode, fob_low_battery, sleep_mode, ignition1, accessory, "
+    "driving_ready, parking_position, driving_mode, wheel_speed_kmh, "
+    "oil_level_warning, brake_fluid_warning, washer_fluid_low, tire_pressure_low, "
+    "doors_ok, all_locked, any_window_open, sunroof_open, trunk_open, hood_open, "
+    "hvac_temp_c, hvac_blower, fine_dust_pm, fine_dust_level, air_cleaning, "
+    "remote_available, ota_status, ccu_version, doors_json, windows_json, tires_json, "
+    "lamps_json, lat, lon, alt_m, heading_deg, gps_speed_kmh, location_time"
+)
+
+
+def _csv_safe(val: Any) -> Any:
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + val
+    return val
+
+
+def _sanitize_csv_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{k: _csv_safe(v) for k, v in r.items()} for r in rows]
+
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def classify_activity(row: Dict[str, Any]) -> str:
+    """Return 'driving' | 'idle' | 'parked' | 'sleeping'."""
+    speed = row.get("wheel_speed_kmh")
+    if speed is not None and speed > 0.5:
+        return "driving"
+    if row.get("parking_position") == 0 and (row.get("ignition1") == 1 or row.get("driving_ready")):
+        return "driving"
+    if row.get("ignition1") == 1 or row.get("driving_ready"):
+        return "idle"
+    if row.get("sleep_mode") == 1:
+        return "sleeping"
+    return "parked"
+
+
+class TelemetryStore:
+    def __init__(self, db_path: Path, json_mirror_path: Optional[Path] = None) -> None:
+        self.db_path = db_path
+        self.json_mirror_path = json_mirror_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = get_db_lock(self.db_path)
+        self._init_db()
+        self._import_legacy_real_logs()
+        with self._lock:
+            self._rebuild_journeys_locked()
+            self._detect_refuels_locked()
+        self._sync_json_mirror()
+
+    def _connect(self) -> sqlite3.Connection:
+        return connect_sqlite(self.db_path, timeout=20.0)
+
+    def _init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS telemetry_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vehicle_time TEXT NOT NULL UNIQUE,
+                    fetched_at TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'cached',
+                    odometer_km REAL,
+                    fuel_pct INTEGER,
+                    low_fuel_warning INTEGER DEFAULT 0,
+                    range_km INTEGER,
+                    avg_drive_kml REAL,
+                    avg_refuel_kml REAL,
+                    avg_accum_kml REAL,
+                    green_avg_kml REAL,
+                    battery_12v_pct INTEGER,
+                    battery_warning_level INTEGER,
+                    battery_pre_warning INTEGER DEFAULT 0,
+                    power_state_alert INTEGER DEFAULT 0,
+                    autocut_power_mode INTEGER,
+                    fob_low_battery INTEGER DEFAULT 0,
+                    sleep_mode INTEGER DEFAULT 0,
+                    ignition1 INTEGER,
+                    accessory INTEGER,
+                    driving_ready INTEGER,
+                    parking_position INTEGER,
+                    driving_mode TEXT,
+                    wheel_speed_kmh REAL,
+                    oil_level_warning INTEGER DEFAULT 0,
+                    brake_fluid_warning INTEGER DEFAULT 0,
+                    washer_fluid_low INTEGER DEFAULT 0,
+                    tire_pressure_low INTEGER DEFAULT 0,
+                    doors_ok INTEGER DEFAULT 1,
+                    all_locked INTEGER,
+                    any_window_open INTEGER DEFAULT 0,
+                    sunroof_open INTEGER DEFAULT 0,
+                    trunk_open INTEGER DEFAULT 0,
+                    hood_open INTEGER DEFAULT 0,
+                    hvac_temp_c REAL,
+                    hvac_blower INTEGER,
+                    fine_dust_pm INTEGER,
+                    fine_dust_level INTEGER,
+                    air_cleaning INTEGER DEFAULT 0,
+                    remote_available INTEGER,
+                    ota_status INTEGER DEFAULT 0,
+                    ccu_version TEXT,
+                    doors_json TEXT,
+                    windows_json TEXT,
+                    tires_json TEXT,
+                    lamps_json TEXT,
+                    lat REAL,
+                    lon REAL,
+                    alt_m REAL,
+                    heading_deg REAL,
+                    gps_speed_kmh REAL,
+                    location_time TEXT,
+                    raw_vehicle_json TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS location_points (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    location_time TEXT NOT NULL UNIQUE,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    alt_m REAL,
+                    heading_deg REAL,
+                    gps_speed_kmh REAL,
+                    odometer_km REAL,
+                    journey_id INTEGER
+                );
+
+                CREATE TABLE IF NOT EXISTS journeys (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    start_time TEXT NOT NULL UNIQUE,
+                    end_time TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'completed',
+                    label TEXT,
+                    notes TEXT,
+                    start_odo_km REAL,
+                    end_odo_km REAL,
+                    distance_km REAL DEFAULT 0.0,
+                    duration_min REAL DEFAULT 0.0,
+                    start_fuel_pct INTEGER,
+                    end_fuel_pct INTEGER,
+                    fuel_used_pct INTEGER DEFAULT 0,
+                    fuel_used_l_est REAL DEFAULT 0.0,
+                    trip_avg_kml REAL,
+                    avg_speed_kmh REAL,
+                    max_speed_kmh REAL,
+                    start_battery_pct INTEGER,
+                    end_battery_pct INTEGER,
+                    max_fine_dust INTEGER,
+                    driving_modes_json TEXT,
+                    start_lat REAL,
+                    start_lon REAL,
+                    end_lat REAL,
+                    end_lon REAL,
+                    snapshot_count INTEGER DEFAULT 0,
+                    point_count INTEGER DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS refuel_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_time TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'auto',
+                    source_snapshot_time TEXT UNIQUE,
+                    odometer_km REAL,
+                    fuel_before_pct INTEGER,
+                    fuel_after_pct INTEGER,
+                    added_pct INTEGER,
+                    liters_actual REAL,
+                    cost_inr REAL,
+                    price_per_l REAL,
+                    station TEXT,
+                    notes TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS maintenance_items (
+                    item_name TEXT PRIMARY KEY,
+                    enabled INTEGER DEFAULT 1,
+                    interval_km INTEGER DEFAULT 0,
+                    interval_months INTEGER DEFAULT 0,
+                    last_service_km REAL DEFAULT 0.0,
+                    updated_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS events_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_time TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    message TEXT NOT NULL,
+                    dedupe_key TEXT UNIQUE
+                );
+
+                CREATE TABLE IF NOT EXISTS app_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+            for k, v in DEFAULT_SETTINGS.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO app_meta (key, value) VALUES (?, ?)",
+                    (f"setting:{k}", json.dumps(v)),
+                )
+            refuel_cols = {r["name"] for r in conn.execute("PRAGMA table_info(refuel_events)").fetchall()}
+            for col, ddl in (
+                ("deleted_at", "TEXT"),
+                ("status", "TEXT DEFAULT 'confirmed'"),
+                ("range_before_km", "INTEGER"),
+                ("range_after_km", "INTEGER"),
+            ):
+                if col not in refuel_cols:
+                    conn.execute(f"ALTER TABLE refuel_events ADD COLUMN {col} {ddl}")
+
+    def _set_meta(self, conn: sqlite3.Connection, key: str, value: Any) -> None:
+        raw = value if isinstance(value, str) else json.dumps(value)
+        conn.execute(
+            "INSERT INTO app_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, raw),
+        )
+
+    def _get_meta(self, conn: sqlite3.Connection, key: str, default: Any = None) -> Any:
+        row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+        if not row:
+            return default
+        val = row["value"]
+        try:
+            return json.loads(val)
+        except (ValueError, TypeError):
+            return val
+
+    def _log_event(
+        self,
+        conn: sqlite3.Connection,
+        event_time: str,
+        event_type: str,
+        message: str,
+        severity: str = "info",
+        dedupe_key: Optional[str] = None,
+    ) -> None:
+        key = dedupe_key or f"{event_type}:{event_time}:{message[:60]}"
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO events_log (event_time, event_type, severity, message, dedupe_key)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (event_time, event_type, severity, message, key),
+        )
+
+    def get_settings(self) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            result = dict(DEFAULT_SETTINGS)
+            for k in DEFAULT_SETTINGS:
+                val = self._get_meta(conn, f"setting:{k}")
+                if val is not None:
+                    result[k] = val
+            return result
+
+    def update_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        bounds = {
+            "driving_interval_s": (15, 600),
+            "idle_interval_s": (30, 1800),
+            "sleep_interval_s": (120, 7200),
+            "force_cooldown_s": (30, 900),
+            "tank_capacity_l": (20.0, 120.0),
+            "journey_gap_min": (5, 120),
+            "refuel_jump_pct": (4, 50),
+            "low_12v_alert_pct": (40, 90),
+            "high_dust_alert": (30, 500),
+            "monthly_budget_inr": (0.0, 500000.0),
+            "reimburse_rate_per_km": (0.0, 200.0),
+            "merge_stop_gap_min": (0, 15),
+        }
+        with self._lock, self._connect() as conn:
+            for k, raw in updates.items():
+                if k not in DEFAULT_SETTINGS:
+                    continue
+                if k in ("auto_poll_enabled", "track_business_mileage", "notify_quiet_hours"):
+                    val = bool(raw)
+                elif k in ("tank_capacity_l", "monthly_budget_inr", "reimburse_rate_per_km"):
+                    lo, hi = bounds[k]
+                    val = round(max(lo, min(hi, float(raw))), 1)
+                else:
+                    lo, hi = bounds[k]
+                    val = int(max(lo, min(hi, int(round(float(raw))))))
+                self._set_meta(conn, f"setting:{k}", val)
+            self._rebuild_journeys_locked(conn)
+            self._detect_refuels_locked(conn)
+        return self.get_settings()
+
+    def set_runtime_meta(self, key: str, value: Any) -> None:
+        with self._lock, self._connect() as conn:
+            self._set_meta(conn, key, value)
+
+    def get_runtime_meta(self, key: str, default: Any = None) -> Any:
+        with self._lock, self._connect() as conn:
+            return self._get_meta(conn, key, default)
+
+    def _import_legacy_real_logs(self) -> None:
+        """One-time import of verified real Nov 30 readings (never imports fake seed rows)."""
+        with self._lock, self._connect() as conn:
+            if self._get_meta(conn, "legacy_imported", False):
+                return
+
+            imported = 0
+            # 1. Desktop/venue-ccs2-telemetry cached JSON (real Nov 30 readings)
+            if LEGACY_DESKTOP_JSON_FILE.exists():
+                try:
+                    raw = json.loads(LEGACY_DESKTOP_JSON_FILE.read_text(encoding="utf-8"))
+                    for item in raw.get("logs", []):
+                        t = str(item.get("time") or "").strip()
+                        if not t.startswith("2026-11-30"):
+                            continue
+                        cur = conn.execute(
+                            """
+                            INSERT OR IGNORE INTO telemetry_snapshots (
+                                vehicle_time, fetched_at, source, odometer_km, fuel_pct, range_km,
+                                avg_refuel_kml, battery_12v_pct, sleep_mode, doors_ok, raw_vehicle_json
+                            ) VALUES (?, ?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                t, t,
+                                item.get("odometer_km"),
+                                item.get("fuel_pct"),
+                                item.get("range_km"),
+                                item.get("avg_refuel_kml"),
+                                item.get("battery_12v_pct"),
+                                item.get("sleep_mode", 1),
+                                1 if item.get("doors_ok", True) else 0,
+                                json.dumps(item),
+                            ),
+                        )
+                        imported += cur.rowcount
+                except (OSError, ValueError, json.JSONDecodeError):
+                    pass
+
+            # 2. Desktop/venue_log.jsonl (direct bluelink.exe captures)
+            if LEGACY_JSONL_FILE.exists():
+                try:
+                    for line in LEGACY_JSONL_FILE.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        item = json.loads(line)
+                        t = str(item.get("time") or "").strip()
+                        if not t:
+                            continue
+                        d = item.get("doors") or {}
+                        doors_ok = not any(
+                            d.get(k) not in (0, None)
+                            for k in ("driver_open", "passenger_open", "rear_left_open", "rear_right_open")
+                        )
+                        all_locked = None
+                        if d:
+                            all_locked = int(all(
+                                d.get(k) == 0
+                                for k in ("driver_lock", "passenger_lock", "rear_left_lock", "rear_right_lock")
+                            ))
+                        cur = conn.execute(
+                            """
+                            INSERT OR IGNORE INTO telemetry_snapshots (
+                                vehicle_time, fetched_at, source, odometer_km, fuel_pct, range_km,
+                                avg_refuel_kml, avg_accum_kml, battery_12v_pct, sleep_mode,
+                                doors_ok, all_locked, raw_vehicle_json
+                            ) VALUES (?, ?, 'imported', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                t, t,
+                                item.get("odometer_km"),
+                                item.get("fuel_pct"),
+                                item.get("range_km"),
+                                item.get("avg_after_refuel"),
+                                item.get("avg_accumulated"),
+                                item.get("battery_12v_pct"),
+                                item.get("sleep_mode", 1),
+                                int(doors_ok),
+                                all_locked,
+                                json.dumps(item),
+                            ),
+                        )
+                        imported += cur.rowcount
+                except (OSError, ValueError, json.JSONDecodeError):
+                    pass
+
+            self._set_meta(conn, "legacy_imported", True)
+            if imported > 0:
+                self._log_event(
+                    conn,
+                    _now_ist_str(),
+                    "legacy_import",
+                    f"Imported {imported} verified historical reading(s) from Nov 30 logs.",
+                    severity="info",
+                    dedupe_key="legacy_import_done",
+                )
+
+    def record_snapshot(
+        self,
+        snap: Dict[str, Any],
+        maintenance: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Store a normalized Bluelink snapshot, track GPS waypoints, rebuild journeys/alerts."""
+        loc = snap.get("location") or {}
+        with self._lock, self._connect() as conn:
+            prev = conn.execute(
+                "SELECT * FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT 1"
+            ).fetchone()
+            prev_dict = dict(prev) if prev else None
+
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO telemetry_snapshots (
+                    vehicle_time, fetched_at, source, odometer_km, fuel_pct, low_fuel_warning,
+                    range_km, avg_drive_kml, avg_refuel_kml, avg_accum_kml, green_avg_kml,
+                    battery_12v_pct, battery_warning_level, battery_pre_warning, power_state_alert,
+                    autocut_power_mode, fob_low_battery, sleep_mode, ignition1, accessory,
+                    driving_ready, parking_position, driving_mode, wheel_speed_kmh,
+                    oil_level_warning, brake_fluid_warning, washer_fluid_low, tire_pressure_low,
+                    doors_ok, all_locked, any_window_open, sunroof_open, trunk_open, hood_open,
+                    hvac_temp_c, hvac_blower, fine_dust_pm, fine_dust_level, air_cleaning,
+                    remote_available, ota_status, ccu_version,
+                    doors_json, windows_json, tires_json, lamps_json,
+                    lat, lon, alt_m, heading_deg, gps_speed_kmh, location_time,
+                    raw_vehicle_json
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    snap["vehicle_time"],
+                    snap["fetched_at"],
+                    snap["source"],
+                    snap.get("odometer_km"),
+                    snap.get("fuel_pct"),
+                    int(bool(snap.get("low_fuel_warning"))),
+                    snap.get("range_km"),
+                    snap.get("avg_drive_kml"),
+                    snap.get("avg_refuel_kml"),
+                    snap.get("avg_accum_kml"),
+                    snap.get("green_avg_kml"),
+                    snap.get("battery_12v_pct"),
+                    snap.get("battery_warning_level"),
+                    int(bool(snap.get("battery_pre_warning"))),
+                    snap.get("power_state_alert", 0),
+                    snap.get("autocut_power_mode"),
+                    int(bool(snap.get("fob_low_battery"))),
+                    snap.get("sleep_mode", 0),
+                    snap.get("ignition1"),
+                    snap.get("accessory"),
+                    int(snap["driving_ready"]) if snap.get("driving_ready") is not None else None,
+                    snap.get("parking_position"),
+                    snap.get("driving_mode"),
+                    snap.get("wheel_speed_kmh"),
+                    int(bool(snap.get("oil_level_warning"))),
+                    int(bool(snap.get("brake_fluid_warning"))),
+                    int(bool(snap.get("washer_fluid_low"))),
+                    int(bool(snap.get("tire_pressure_low"))),
+                    int(bool(snap.get("doors_ok", True))),
+                    int(snap["all_locked"]) if snap.get("all_locked") is not None else None,
+                    int(bool(snap.get("any_window_open"))),
+                    int(bool(snap.get("sunroof_open"))),
+                    int(bool(snap.get("trunk_open"))),
+                    int(bool(snap.get("hood_open"))),
+                    snap.get("hvac_temp_c"),
+                    snap.get("hvac_blower"),
+                    snap.get("fine_dust_pm"),
+                    snap.get("fine_dust_level"),
+                    int(bool(snap.get("air_cleaning"))),
+                    int(snap["remote_available"]) if snap.get("remote_available") is not None else None,
+                    snap.get("ota_status", 0),
+                    snap.get("ccu_version"),
+                    json.dumps(snap.get("doors") or {}),
+                    json.dumps(snap.get("windows") or {}),
+                    json.dumps(snap.get("tires") or {}),
+                    json.dumps(snap.get("lamp_warnings") or {}),
+                    loc.get("lat"),
+                    loc.get("lon"),
+                    loc.get("alt_m"),
+                    loc.get("heading_deg"),
+                    loc.get("gps_speed_kmh"),
+                    loc.get("location_time"),
+                    json.dumps(snap.get("raw_vehicle") or {}),
+                ),
+            )
+            inserted = cur.rowcount > 0
+
+            # Always record unique GPS waypoint if available.
+            loc_inserted = False
+            if loc.get("lat") is not None and loc.get("lon") is not None and loc.get("location_time"):
+                lcur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO location_points (
+                        location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        loc["location_time"],
+                        loc["lat"],
+                        loc["lon"],
+                        loc.get("alt_m"),
+                        loc.get("heading_deg"),
+                        loc.get("gps_speed_kmh"),
+                        snap.get("odometer_km"),
+                    ),
+                )
+                loc_inserted = lcur.rowcount > 0
+
+            if maintenance:
+                now_str = _now_ist_str()
+                for m in maintenance:
+                    conn.execute(
+                        """
+                        INSERT INTO maintenance_items (item_name, enabled, interval_km, interval_months, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(item_name) DO UPDATE SET
+                            enabled = excluded.enabled,
+                            interval_km = excluded.interval_km,
+                            interval_months = excluded.interval_months,
+                            updated_at = excluded.updated_at
+                        """,
+                        (m["item_name"], int(m["enabled"]), m["interval_km"], m["interval_months"], now_str),
+                    )
+
+            if inserted or loc_inserted:
+                self._evaluate_snapshot_events(conn, prev_dict, snap)
+                self._rebuild_journeys_locked(conn)
+                self._detect_refuels_locked(conn)
+
+            self._set_meta(conn, "last_poll_at", _now_ist_str())
+            self._set_meta(conn, "last_error", "")
+            if snap["source"] == "force":
+                self._set_meta(conn, "last_force_at", _now_ist_str())
+                self._log_event(
+                    conn, snap["vehicle_time"], "force_refresh",
+                    f"Force refresh completed (odo {snap.get('odometer_km')} km, 12V {snap.get('battery_12v_pct')}%).",
+                    severity="info",
+                    dedupe_key=f"force:{snap['fetched_at']}",
+                )
+
+        if inserted or loc_inserted:
+            self._sync_json_mirror()
+
+        return {
+            "inserted": inserted,
+            "location_inserted": loc_inserted,
+            "vehicle_time": snap["vehicle_time"],
+            "activity": classify_activity(snap),
+        }
+
+    def _evaluate_snapshot_events(
+        self,
+        conn: sqlite3.Connection,
+        prev: Optional[Dict[str, Any]],
+        curr: Dict[str, Any],
+    ) -> None:
+        settings = {k: self._get_meta(conn, f"setting:{k}", v) for k, v in DEFAULT_SETTINGS.items()}
+        vt = curr["vehicle_time"]
+        batt = curr.get("battery_12v_pct")
+        if batt is not None and batt <= int(settings["low_12v_alert_pct"]):
+            if not prev or prev.get("battery_12v_pct") is None or prev["battery_12v_pct"] > int(settings["low_12v_alert_pct"]):
+                self._log_event(
+                    conn, vt, "low_12v_battery",
+                    f"12V battery dropped to {batt}% (threshold {settings['low_12v_alert_pct']}%).",
+                    severity="warning",
+                    dedupe_key=f"low12v:{vt}",
+                )
+
+        dust = curr.get("fine_dust_pm")
+        if dust is not None and dust >= int(settings["high_dust_alert"]):
+            if not prev or (prev.get("fine_dust_pm") or 0) < int(settings["high_dust_alert"]):
+                self._log_event(
+                    conn, vt, "high_fine_dust",
+                    f"Elevated cabin fine dust detected: {dust} (level {curr.get('fine_dust_level')}).",
+                    severity="warning",
+                    dedupe_key=f"dust:{vt}",
+                )
+
+        if curr.get("tire_pressure_low"):
+            self._log_event(conn, vt, "tire_warning", "Low tire pressure warning active.", severity="danger", dedupe_key=f"tire:{vt}")
+        if curr.get("low_fuel_warning"):
+            self._log_event(conn, vt, "low_fuel", f"Low fuel warning ({curr.get('fuel_pct')}%, DTE {curr.get('range_km')} km).", severity="warning", dedupe_key=f"lowfuel:{vt}")
+        if curr.get("oil_level_warning"):
+            self._log_event(conn, vt, "oil_warning", "Engine oil level warning active.", severity="danger", dedupe_key=f"oil:{vt}")
+        if curr.get("brake_fluid_warning"):
+            self._log_event(conn, vt, "brake_warning", "Brake fluid warning active.", severity="danger", dedupe_key=f"brake:{vt}")
+        if curr.get("fob_low_battery"):
+            self._log_event(conn, vt, "fob_battery", "Smart key FOB battery is low.", severity="warning", dedupe_key=f"fob:{vt}")
+        if curr.get("sleep_mode") == 1 and (not curr.get("doors_ok", True) or curr.get("all_locked") is False or curr.get("trunk_open") or curr.get("hood_open") or curr.get("sunroof_open")):
+            self._log_event(
+                conn, vt, "security_alert",
+                "Vehicle sleeping/parked with unlocked or open door/window/panel.",
+                severity="danger",
+                dedupe_key=f"sec:{vt}",
+            )
+        if prev and prev.get("sleep_mode") != curr.get("sleep_mode"):
+            label = "entered deep sleep" if curr.get("sleep_mode") == 1 else "woke up"
+            self._log_event(
+                conn, vt, "sleep_transition",
+                f"Vehicle {label} (12V {batt}%).",
+                severity="info",
+                dedupe_key=f"sleep:{vt}:{curr.get('sleep_mode')}",
+            )
+
+    def _rebuild_journeys_locked(self, conn: Optional[sqlite3.Connection] = None) -> int:
+        if conn is None:
+            with self._connect() as c:
+                return self._rebuild_journeys_locked(c)
+
+        rows = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM telemetry_snapshots ORDER BY vehicle_time ASC").fetchall()
+        ]
+        if not rows:
+            return 0
+
+        gap_min = float(self._get_meta(conn, "setting:journey_gap_min", DEFAULT_SETTINGS["journey_gap_min"]))
+        merge_stop_min = float(self._get_meta(conn, "setting:merge_stop_gap_min", DEFAULT_SETTINGS["merge_stop_gap_min"]))
+        tank_l = float(self._get_meta(conn, "setting:tank_capacity_l", DEFAULT_SETTINGS["tank_capacity_l"]))
+
+        # Preserve existing id, label, and notes by exact start_time with overlap fallback.
+        existing_rows = [
+            dict(r) for r in conn.execute("SELECT id, start_time, end_time, label, notes FROM journeys").fetchall()
+        ]
+        existing_by_start = {r["start_time"]: r for r in existing_rows}
+
+        def _is_auto_recovered_text(lbl: Optional[str], nt: Optional[str]) -> bool:
+            return bool((lbl or "").startswith("Unrecorded Drive(s) — PC Off") or (nt or "").startswith("Auto-recovered from odometer gap"))
+
+        def _find_preserved_meta(st_s: str, et_s: str, st_status: str) -> tuple[Optional[str], Optional[str]]:
+            exact = existing_by_start.get(st_s)
+            if exact and (exact.get("label") or exact.get("notes")):
+                lbl, nt = exact.get("label"), exact.get("notes")
+                if st_status != "recovered" and _is_auto_recovered_text(lbl, nt):
+                    return None, None
+                return lbl, nt
+            wt0, wt1 = _parse_dt(st_s), _parse_dt(et_s)
+            if wt0 and wt1:
+                for er in existing_rows:
+                    lbl, nt = er.get("label"), er.get("notes")
+                    if not (lbl or nt) or _is_auto_recovered_text(lbl, nt):
+                        continue
+                    rt0, rt1 = _parse_dt(er["start_time"]), _parse_dt(er["end_time"])
+                    if rt0 and rt1 and rt0 < wt1 and rt1 > wt0:
+                        return lbl, nt
+            return None, None
+
+        def is_active_row(r: Dict[str, Any], prev_r: Optional[Dict[str, Any]]) -> bool:
+            act = classify_activity(r)
+            if act in ("driving", "idle"):
+                return True
+            if prev_r is not None and r.get("odometer_km") is not None and prev_r.get("odometer_km") is not None:
+                if (r["odometer_km"] - prev_r["odometer_km"]) >= 0.2:
+                    t0, t1 = _parse_dt(prev_r["vehicle_time"]), _parse_dt(r["vehicle_time"])
+                    if t0 and t1 and (t1 - t0).total_seconds() <= 3 * 3600:
+                        return True
+            return False
+
+        # Build journey segments
+        segments: List[List[Dict[str, Any]]] = []
+        current: List[Dict[str, Any]] = []
+        gap_bridge_segments: List[List[Dict[str, Any]]] = []
+
+        for i, row in enumerate(rows):
+            prev_row = rows[i - 1] if i > 0 else None
+            active = is_active_row(row, prev_row)
+            odo_delta = (
+                (row["odometer_km"] - prev_row["odometer_km"])
+                if (prev_row is not None and row.get("odometer_km") is not None and prev_row.get("odometer_km") is not None)
+                else 0.0
+            )
+            odo_jumped = odo_delta >= 0.2
+            gap_sec = 0.0
+            if prev_row is not None:
+                t0, t1 = _parse_dt(prev_row["vehicle_time"]), _parse_dt(row["vehicle_time"])
+                if t0 and t1:
+                    gap_sec = (t1 - t0).total_seconds()
+
+            # Gap-Bridge Recovery: if PC was off/asleep (> 3h gap) and odometer jumped >= 0.5 km,
+            # create an honest "Recovered Drive (PC Off)" entry so zero km are lost!
+            if prev_row is not None and gap_sec > 3 * 3600 and odo_delta >= 0.5:
+                if current:
+                    segments.append(current)
+                    current = []
+                gap_bridge_segments.append([prev_row, row])
+                # Do not skip `row` — if the car is actively driving at `row`, let it start the new live segment!
+                prev_row = row
+                odo_delta = 0.0
+                odo_jumped = False
+                gap_sec = 0.0
+
+            if active:
+                if not current:
+                    if odo_jumped and prev_row is not None and classify_activity(prev_row) in ("parked", "sleeping"):
+                        if gap_sec <= 3 * 3600:
+                            current.append(prev_row)
+                    current.append(row)
+                else:
+                    t_last = _parse_dt(current[-1]["vehicle_time"])
+                    t_curr = _parse_dt(row["vehicle_time"])
+                    if t_last and t_curr and (t_curr - t_last).total_seconds() > gap_min * 60:
+                        segments.append(current)
+                        current = [row]
+                    else:
+                        current.append(row)
+            else:
+                if current:
+                    t_last = _parse_dt(current[-1]["vehicle_time"])
+                    t_curr = _parse_dt(row["vehicle_time"])
+                    if t_last and t_curr and (t_curr - t_last).total_seconds() <= gap_min * 60 and odo_jumped:
+                        current.append(row)
+                    segments.append(current)
+                    current = []
+
+        if current:
+            segments.append(current)
+
+        # Smart micro-stop merge (combine quick stops <= merge_stop_min)
+        if merge_stop_min > 0 and len(segments) >= 2:
+            merged: List[List[Dict[str, Any]]] = [segments[0]]
+            for seg in segments[1:]:
+                t_prev_end = _parse_dt(merged[-1][-1]["vehicle_time"])
+                t_next_start = _parse_dt(seg[0]["vehicle_time"])
+                if t_prev_end and t_next_start and (t_next_start - t_prev_end).total_seconds() <= merge_stop_min * 60:
+                    merged[-1].extend(seg)
+                else:
+                    merged.append(seg)
+            segments = merged
+
+        # Keep only real journeys (distance >= 0.1 km OR >= 2 active snapshots OR currently live).
+        now_dt = datetime.now(IST)
+        valid_segments: List[tuple[List[Dict[str, Any]], str]] = []
+        for idx, seg in enumerate(segments):
+            odos = [r["odometer_km"] for r in seg if r.get("odometer_km") is not None]
+            dist = (max(odos) - min(odos)) if len(odos) >= 2 else 0.0
+            last_dt = _parse_dt(seg[-1]["vehicle_time"])
+            is_tail = idx == len(segments) - 1
+            still_active = (
+                is_tail
+                and last_dt is not None
+                and (now_dt - last_dt).total_seconds() <= gap_min * 60
+                and classify_activity(seg[-1]) in ("driving", "idle")
+            )
+            if dist >= 0.1 or len(seg) >= 2 or still_active:
+                valid_segments.append((seg, "active" if still_active else "completed"))
+
+        # Append recovered PC-off gap bridges cleanly (distinct status 'recovered')
+        for gseg in gap_bridge_segments:
+            valid_segments.append((gseg, "recovered"))
+
+        conn.execute("UPDATE location_points SET journey_id = NULL")
+        points = [dict(r) for r in conn.execute("SELECT * FROM location_points ORDER BY location_time ASC").fetchall()]
+        point_dts = [_parse_dt(p["location_time"]) for p in points]
+
+        # Pre-assign every GPS point to at most ONE journey (closest time window)
+        seg_windows = [(_parse_dt(seg[0]["vehicle_time"]), _parse_dt(seg[-1]["vehicle_time"])) for seg, _status in valid_segments]
+        assigned_pts: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(len(valid_segments))}
+        for p, pt in zip(points, point_dts):
+            if not pt:
+                continue
+            best_idx = None
+            best_dist_s = float("inf")
+            for idx, (wt0, wt1) in enumerate(seg_windows):
+                if not (wt0 and wt1):
+                    continue
+                if (wt0 - timedelta(minutes=2)) <= pt <= (wt1 + timedelta(minutes=2)):
+                    if wt0 <= pt <= wt1:
+                        dist_s = 0.0
+                    else:
+                        dist_s = min(abs((pt - wt0).total_seconds()), abs((pt - wt1).total_seconds()))
+                    if dist_s < best_dist_s:
+                        best_dist_s = dist_s
+                        best_idx = idx
+            if best_idx is not None:
+                assigned_pts[best_idx].append(p)
+
+        seen_start_times: set[str] = set()
+        for idx, (seg, status) in enumerate(valid_segments):
+            start_r, end_r = seg[0], seg[-1]
+            start_time, end_time = start_r["vehicle_time"], end_r["vehicle_time"]
+            seen_start_times.add(start_time)
+            t0, t1 = _parse_dt(start_time), _parse_dt(end_time)
+            dur_min = round(max(0.0, (t1 - t0).total_seconds() / 60.0), 1) if (t0 and t1) else 0.0
+
+            odos = [r["odometer_km"] for r in seg if r.get("odometer_km") is not None]
+            start_odo = odos[0] if odos else None
+            end_odo = odos[-1] if odos else None
+            dist_km = round(max(0.0, end_odo - start_odo), 1) if (start_odo is not None and end_odo is not None) else 0.0
+
+            fuels = [r["fuel_pct"] for r in seg if r.get("fuel_pct") is not None]
+            start_fuel = fuels[0] if fuels else None
+            end_fuel = fuels[-1] if fuels else None
+            fuel_used_pct = max(0, (start_fuel - end_fuel)) if (start_fuel is not None and end_fuel is not None) else 0
+            fuel_used_l = round((fuel_used_pct / 100.0) * tank_l, 2)
+
+            drive_avgs = [r["avg_drive_kml"] for r in seg if r.get("avg_drive_kml") is not None and r["avg_drive_kml"] > 0]
+            trip_avg = round(drive_avgs[-1], 1) if drive_avgs else None
+            if trip_avg is None and dist_km >= 1.0 and fuel_used_l >= 0.3:
+                trip_avg = round(dist_km / fuel_used_l, 1)
+
+            speeds = [
+                s for r in seg
+                for s in (r.get("wheel_speed_kmh"), r.get("gps_speed_kmh"))
+                if s is not None and s >= 0
+            ]
+            max_speed = round(max(speeds), 1) if speeds else None
+            if dist_km > 0 and dur_min >= 1.0:
+                avg_speed = round(dist_km / (dur_min / 60.0), 1)
+            elif speeds:
+                avg_speed = round(sum(speeds) / len(speeds), 1)
+            else:
+                avg_speed = None
+
+            batts = [r["battery_12v_pct"] for r in seg if r.get("battery_12v_pct") is not None]
+            dusts = [r["fine_dust_pm"] for r in seg if r.get("fine_dust_pm") is not None]
+            modes = sorted({r["driving_mode"] for r in seg if r.get("driving_mode")})
+
+            matched_pts = assigned_pts[idx]
+            start_lat = matched_pts[0]["lat"] if matched_pts else next((r["lat"] for r in seg if r.get("lat") is not None), None)
+            start_lon = matched_pts[0]["lon"] if matched_pts else next((r["lon"] for r in seg if r.get("lon") is not None), None)
+            end_lat = matched_pts[-1]["lat"] if matched_pts else next((r["lat"] for r in reversed(seg) if r.get("lat") is not None), None)
+            end_lon = matched_pts[-1]["lon"] if matched_pts else next((r["lon"] for r in reversed(seg) if r.get("lon") is not None), None)
+
+            if dist_km == 0 and len(matched_pts) >= 2:
+                gps_dist = 0.0
+                for a, b in zip(matched_pts, matched_pts[1:]):
+                    gps_dist += _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
+                dist_km = round(gps_dist, 1)
+
+            label, notes = _find_preserved_meta(start_time, end_time, status)
+            if status == "recovered" and not label:
+                label = f"Unrecorded Drive(s) — PC Off (+{dist_km} km)"
+            if status == "recovered" and not notes:
+                notes = f"Auto-recovered from odometer gap {start_odo} → {end_odo} km between {start_time} and {end_time}."
+            conn.execute(
+                """
+                INSERT INTO journeys (
+                    start_time, end_time, status, label, notes,
+                    start_odo_km, end_odo_km, distance_km, duration_min,
+                    start_fuel_pct, end_fuel_pct, fuel_used_pct, fuel_used_l_est,
+                    trip_avg_kml, avg_speed_kmh, max_speed_kmh,
+                    start_battery_pct, end_battery_pct, max_fine_dust, driving_modes_json,
+                    start_lat, start_lon, end_lat, end_lon,
+                    snapshot_count, point_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(start_time) DO UPDATE SET
+                    end_time=excluded.end_time,
+                    status=excluded.status,
+                    label=COALESCE(journeys.label, excluded.label),
+                    notes=COALESCE(journeys.notes, excluded.notes),
+                    start_odo_km=excluded.start_odo_km,
+                    end_odo_km=excluded.end_odo_km,
+                    distance_km=excluded.distance_km,
+                    duration_min=excluded.duration_min,
+                    start_fuel_pct=excluded.start_fuel_pct,
+                    end_fuel_pct=excluded.end_fuel_pct,
+                    fuel_used_pct=excluded.fuel_used_pct,
+                    fuel_used_l_est=excluded.fuel_used_l_est,
+                    trip_avg_kml=excluded.trip_avg_kml,
+                    avg_speed_kmh=excluded.avg_speed_kmh,
+                    max_speed_kmh=excluded.max_speed_kmh,
+                    start_battery_pct=excluded.start_battery_pct,
+                    end_battery_pct=excluded.end_battery_pct,
+                    max_fine_dust=excluded.max_fine_dust,
+                    driving_modes_json=excluded.driving_modes_json,
+                    start_lat=excluded.start_lat,
+                    start_lon=excluded.start_lon,
+                    end_lat=excluded.end_lat,
+                    end_lon=excluded.end_lon,
+                    snapshot_count=excluded.snapshot_count,
+                    point_count=excluded.point_count
+                """,
+                (
+                    start_time, end_time, status, label, notes,
+                    start_odo, end_odo, dist_km, dur_min,
+                    start_fuel, end_fuel, fuel_used_pct, fuel_used_l,
+                    trip_avg, avg_speed, max_speed,
+                    batts[0] if batts else None, batts[-1] if batts else None,
+                    max(dusts) if dusts else None,
+                    json.dumps(modes),
+                    start_lat, start_lon, end_lat, end_lon,
+                    len(seg), len(matched_pts),
+                ),
+            )
+            jid = conn.execute("SELECT id FROM journeys WHERE start_time = ?", (start_time,)).fetchone()["id"]
+            if matched_pts:
+                conn.executemany(
+                    "UPDATE location_points SET journey_id = ? WHERE id = ?",
+                    [(jid, p["id"]) for p in matched_pts],
+                )
+            self._log_event(
+                conn, start_time, "journey_started",
+                f"Journey started at {start_odo or '?'} km ({start_time}).",
+                severity="info",
+                dedupe_key=f"jstart:{start_time}",
+            )
+            if status == "completed" and dist_km >= 0.5:
+                self._log_event(
+                    conn, end_time, "journey_ended",
+                    f"Journey completed: {dist_km} km in {dur_min} min"
+                    + (f" ({trip_avg} km/L)." if trip_avg else "."),
+                    severity="info",
+                    dedupe_key=f"jend:{start_time}",
+                )
+
+        if seen_start_times:
+            placeholders = ",".join("?" for _ in seen_start_times)
+            conn.execute(f"DELETE FROM journeys WHERE start_time NOT IN ({placeholders})", tuple(seen_start_times))
+        else:
+            conn.execute("DELETE FROM journeys")
+
+        return len(valid_segments)
+
+    def _detect_refuels_locked(self, conn: Optional[sqlite3.Connection] = None) -> None:
+        if conn is None:
+            with self._connect() as c:
+                self._detect_refuels_locked(c)
+                return
+
+        threshold = int(self._get_meta(conn, "setting:refuel_jump_pct", DEFAULT_SETTINGS["refuel_jump_pct"]))
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT vehicle_time, odometer_km, fuel_pct, range_km, lat, lon FROM telemetry_snapshots "
+                "WHERE fuel_pct IS NOT NULL ORDER BY vehicle_time ASC"
+            ).fetchall()
+        ]
+        # Gather known stations with GPS to auto-suggest nearest station within 300 m
+        known_stations: List[Dict[str, Any]] = []
+        rcols = {r["name"] for r in conn.execute("PRAGMA table_info(refuel_events)").fetchall()}
+        if "lat" in rcols and "lon" in rcols:
+            for s in conn.execute(
+                "SELECT station, lat, lon FROM refuel_events WHERE station IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL AND deleted_at IS NULL"
+            ).fetchall():
+                known_stations.append({"name": s["station"], "lat": s["lat"], "lon": s["lon"]})
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fav_stations'").fetchone():
+            fcols = {r["name"] for r in conn.execute("PRAGMA table_info(fav_stations)").fetchall()}
+            fav_sql = "SELECT name, lat, lon FROM fav_stations WHERE lat IS NOT NULL AND lon IS NOT NULL"
+            if "deleted_at" in fcols:
+                fav_sql += " AND deleted_at IS NULL"
+            for s in conn.execute(fav_sql).fetchall():
+                known_stations.append({"name": s["name"], "lat": s["lat"], "lon": s["lon"]})
+
+        def _nearest_station(lat: Optional[float], lon: Optional[float]) -> Optional[str]:
+            if lat is None or lon is None or not known_stations:
+                return None
+            best_name = None
+            best_km = 0.3  # 300 m match radius
+            for st in known_stations:
+                d = _haversine_km(lat, lon, st["lat"], st["lon"])
+                if d <= best_km:
+                    best_km = d
+                    best_name = st["name"]
+            return best_name
+
+        has_draft_cols = "status" in rcols and "range_before_km" in rcols and "lat" in rcols
+        for prev, curr in zip(rows, rows[1:]):
+            t0, t1 = _parse_dt(prev["vehicle_time"]), _parse_dt(curr["vehicle_time"])
+            if t0 and t1 and (t1 - t0).total_seconds() > 48 * 3600:
+                continue
+            jump = curr["fuel_pct"] - prev["fuel_pct"]
+            if jump >= threshold:
+                nearest = _nearest_station(curr.get("lat"), curr.get("lon"))
+                if has_draft_cols:
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO refuel_events (
+                            event_time, source, status, source_snapshot_time, odometer_km,
+                            fuel_before_pct, fuel_after_pct, added_pct,
+                            range_before_km, range_after_km, lat, lon, station
+                        ) VALUES (?, 'auto', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            curr["vehicle_time"],
+                            curr["vehicle_time"],
+                            curr.get("odometer_km"),
+                            prev["fuel_pct"],
+                            curr["fuel_pct"],
+                            jump,
+                            prev.get("range_km"),
+                            curr.get("range_km"),
+                            curr.get("lat"),
+                            curr.get("lon"),
+                            nearest,
+                        ),
+                    )
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO refuel_events (
+                            event_time, source, status, source_snapshot_time, odometer_km,
+                            fuel_before_pct, fuel_after_pct, added_pct,
+                            range_before_km, range_after_km
+                        ) VALUES (?, 'auto', 'draft', ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            curr["vehicle_time"],
+                            curr["vehicle_time"],
+                            curr.get("odometer_km"),
+                            prev["fuel_pct"],
+                            curr["fuel_pct"],
+                            jump,
+                            prev.get("range_km"),
+                            curr.get("range_km"),
+                        ),
+                    )
+                if cur.rowcount > 0:
+                    st_hint = f" near {nearest}" if nearest else ""
+                    self._log_event(
+                        conn, curr["vehicle_time"], "refuel_detected",
+                        f"Refuel draft detected: {prev['fuel_pct']}% → {curr['fuel_pct']}% (+{jump}%) at {curr.get('odometer_km')} km{st_hint}.",
+                        severity="success",
+                        dedupe_key=f"refuel:{curr['vehicle_time']}",
+                    )
+
+    def rebuild_journeys(self) -> int:
+        with self._lock, self._connect() as conn:
+            count = self._rebuild_journeys_locked(conn)
+            self._detect_refuels_locked(conn)
+        self._sync_json_mirror()
+        return count
+
+    def update_journey_meta(self, journey_id: int, label: Optional[str], notes: Optional[str]) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE journeys SET label = ?, notes = ? WHERE id = ?",
+                ((label or "").strip() or None, (notes or "").strip() or None, journey_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_journey_detail(journey_id)
+
+    def add_or_update_refuel(self, payload: Dict[str, Any], refuel_id: Optional[int] = None) -> Dict[str, Any]:
+        liters = float(payload["liters_actual"]) if payload.get("liters_actual") not in (None, "") else None
+        cost = float(payload["cost_inr"]) if payload.get("cost_inr") not in (None, "") else None
+        price = float(payload["price_per_l"]) if payload.get("price_per_l") not in (None, "") else None
+        if cost is None and liters is not None and price is not None:
+            cost = round(liters * price, 2)
+        if price is None and cost is not None and liters is not None and liters > 0:
+            price = round(cost / liters, 2)
+        if liters is None and cost is not None and price is not None and price > 0:
+            liters = round(cost / price, 2)
+
+        station = (payload.get("station") or "").strip() or None
+        notes = (payload.get("notes") or "").strip() or None
+
+        with self._lock, self._connect() as conn:
+            if refuel_id is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE refuel_events
+                    SET liters_actual = ?, cost_inr = ?, price_per_l = ?, station = ?, notes = ?,
+                        event_time = COALESCE(?, event_time), odometer_km = COALESCE(?, odometer_km)
+                    WHERE id = ?
+                    """,
+                    (
+                        round(liters, 2) if liters is not None else None,
+                        round(cost, 2) if cost is not None else None,
+                        round(price, 2) if price is not None else None,
+                        station,
+                        notes,
+                        payload.get("event_time"),
+                        float(payload["odometer_km"]) if payload.get("odometer_km") not in (None, "") else None,
+                        refuel_id,
+                    ),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError("Refuel record not found.")
+                rid = refuel_id
+            else:
+                event_time = str(payload.get("event_time") or _now_ist_str()).strip()
+                odo = float(payload["odometer_km"]) if payload.get("odometer_km") not in (None, "") else None
+                fb = int(payload["fuel_before_pct"]) if payload.get("fuel_before_pct") not in (None, "") else None
+                fa = int(payload["fuel_after_pct"]) if payload.get("fuel_after_pct") not in (None, "") else None
+                added = (fa - fb) if (fa is not None and fb is not None) else None
+                cur = conn.execute(
+                    """
+                    INSERT INTO refuel_events (
+                        event_time, source, odometer_km, fuel_before_pct, fuel_after_pct, added_pct,
+                        liters_actual, cost_inr, price_per_l, station, notes
+                    ) VALUES (?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_time, odo, fb, fa, added,
+                        round(liters, 2) if liters is not None else None,
+                        round(cost, 2) if cost is not None else None,
+                        round(price, 2) if price is not None else None,
+                        station, notes,
+                    ),
+                )
+                rid = cur.lastrowid
+                self._log_event(
+                    conn, event_time, "refuel_logged",
+                    f"Manual refuel logged ({liters or '?'} L" + (f", ₹{cost:.0f}" if cost else "") + ").",
+                    severity="success",
+                    dedupe_key=f"mrefuel:{rid}",
+                )
+            row = dict(conn.execute("SELECT * FROM refuel_events WHERE id = ?", (rid,)).fetchone())
+        self._sync_json_mirror()
+        return row
+
+    def delete_refuel(self, refuel_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE refuel_events SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+                (_now_ist_str(), refuel_id),
+            )
+            return cur.rowcount > 0
+
+    def get_snapshots_page(self, limit: int = 50, offset: int = 0, query: str = "") -> Dict[str, Any]:
+        q = query.strip().lower()
+        with self._lock, self._connect() as conn:
+            if q:
+                like = f"%{q}%"
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM telemetry_snapshots WHERE LOWER(vehicle_time) LIKE ? OR LOWER(source) LIKE ? OR LOWER(COALESCE(driving_mode,'')) LIKE ? OR CAST(COALESCE(odometer_km,0) AS TEXT) LIKE ?",
+                    (like, like, like, like),
+                ).fetchone()[0]
+                rows = conn.execute(
+                    "SELECT * FROM telemetry_snapshots WHERE LOWER(vehicle_time) LIKE ? OR LOWER(source) LIKE ? OR LOWER(COALESCE(driving_mode,'')) LIKE ? OR CAST(COALESCE(odometer_km,0) AS TEXT) LIKE ? ORDER BY vehicle_time DESC LIMIT ? OFFSET ?",
+                    (like, like, like, like, limit, offset),
+                ).fetchall()
+            else:
+                total = conn.execute("SELECT COUNT(*) FROM telemetry_snapshots").fetchone()[0]
+                rows = conn.execute(
+                    "SELECT * FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
+                ).fetchall()
+            items = [self._row_to_snapshot_dict(r, include_raw=False) for r in rows]
+        return {"total": total, "offset": offset, "limit": limit, "items": items}
+
+    def update_maintenance_baseline(self, item_name: str, last_service_km: float) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE maintenance_items SET last_service_km = ?, updated_at = ? WHERE item_name = ?",
+                (max(0.0, float(last_service_km)), _now_ist_str(), item_name),
+            )
+            return cur.rowcount > 0
+
+    def _row_to_snapshot_dict(self, r: sqlite3.Row, include_raw: bool = False) -> Dict[str, Any]:
+        d = dict(r)
+        for bool_k in (
+            "low_fuel_warning", "battery_pre_warning", "fob_low_battery",
+            "oil_level_warning", "brake_fluid_warning", "washer_fluid_low",
+            "tire_pressure_low", "doors_ok", "any_window_open", "sunroof_open",
+            "trunk_open", "hood_open", "air_cleaning",
+        ):
+            if d.get(bool_k) is not None:
+                d[bool_k] = bool(d[bool_k])
+        for opt_bool in ("all_locked", "driving_ready", "remote_available"):
+            if d.get(opt_bool) is not None:
+                d[opt_bool] = bool(d[opt_bool])
+        for json_k, out_k in (
+            ("doors_json", "doors"),
+            ("windows_json", "windows"),
+            ("tires_json", "tires"),
+            ("lamps_json", "lamp_warnings"),
+        ):
+            raw = d.pop(json_k, None)
+            d[out_k] = json.loads(raw) if raw else {}
+        raw_veh = d.pop("raw_vehicle_json", None)
+        if include_raw:
+            d["raw_vehicle"] = json.loads(raw_veh) if raw_veh else {}
+        d["activity"] = classify_activity(d)
+        return d
+
+    def get_journey_detail(self, journey_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            j = conn.execute("SELECT * FROM journeys WHERE id = ?", (journey_id,)).fetchone()
+            if not j:
+                return None
+            jd = dict(j)
+            jd["driving_modes"] = json.loads(jd.pop("driving_modes_json") or "[]")
+            pts = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km "
+                    "FROM location_points WHERE journey_id = ? ORDER BY location_time ASC",
+                    (journey_id,),
+                ).fetchall()
+            ]
+            snaps = [
+                self._row_to_snapshot_dict(r, include_raw=False)
+                for r in conn.execute(
+                    "SELECT * FROM telemetry_snapshots "
+                    "WHERE vehicle_time >= ? AND vehicle_time <= ? "
+                    "ORDER BY vehicle_time ASC",
+                    (jd["start_time"], jd["end_time"]),
+                ).fetchall()
+            ]
+            jd["points"] = pts
+            jd["snapshots"] = snaps
+            return jd
+
+    def _compute_analytics(
+        self,
+        conn: sqlite3.Connection,
+        snapshots: List[Dict[str, Any]],
+        journeys: List[Dict[str, Any]],
+        refuels: List[Dict[str, Any]],
+        settings: Dict[str, Any],
+        tank_capacity_override: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        tank_l = float(tank_capacity_override or settings["tank_capacity_l"])
+        latest = snapshots[-1] if snapshots else None
+
+        # Tank cycle since last refuel
+        last_refuel = refuels[0] if refuels else None
+        since_refuel_km = 0.0
+        fuel_used_pct = 0
+        if latest and latest.get("odometer_km") is not None:
+            anchor = last_refuel if (last_refuel and last_refuel.get("odometer_km") is not None) else snapshots[0]
+            anchor_odo = anchor.get("odometer_km") or latest["odometer_km"]
+            anchor_fuel = anchor.get("fuel_after_pct") if last_refuel else anchor.get("fuel_pct")
+            since_refuel_km = round(max(0.0, latest["odometer_km"] - anchor_odo), 1)
+            eff_latest_pct = latest.get("fuel_pct_smoothed") if latest.get("fuel_pct_smoothed") is not None else latest.get("fuel_pct")
+            if anchor_fuel is not None and eff_latest_pct is not None:
+                fuel_used_pct = max(0, anchor_fuel - eff_latest_pct)
+        liters_used_est = round((fuel_used_pct / 100.0) * tank_l, 2)
+        eff_fuel_pct = None
+        if latest:
+            eff_fuel_pct = latest.get("fuel_pct_smoothed")
+            if eff_fuel_pct is None:
+                eff_fuel_pct = latest.get("fuel_pct")
+        fuel_remaining_l = (
+            round((eff_fuel_pct / 100.0) * tank_l, 1)
+            if eff_fuel_pct is not None
+            else None
+        )
+
+        # True tank-to-tank efficiency & cost/km from manual refuels
+        refuels_asc = list(reversed(refuels))
+        true_eff_samples: List[float] = []
+        cost_samples: List[float] = []
+        total_spend = sum(r["cost_inr"] for r in refuels if r.get("cost_inr"))
+        for a, b in zip(refuels_asc, refuels_asc[1:]):
+            if a.get("odometer_km") is not None and b.get("odometer_km") is not None and b.get("liters_actual"):
+                d_km = b["odometer_km"] - a["odometer_km"]
+                if d_km > 5 and b["liters_actual"] > 1:
+                    true_eff_samples.append(d_km / b["liters_actual"])
+                    if b.get("cost_inr"):
+                        cost_samples.append(b["cost_inr"] / d_km)
+
+        # Parked 12V drain tracking
+        sleep_streak_start = None
+        for idx in range(len(snapshots) - 1, -1, -1):
+            if snapshots[idx].get("sleep_mode") == 1:
+                sleep_streak_start = idx
+            else:
+                break
+        parked_drain_pct = None
+        parked_hours = None
+        drain_per_day = None
+        if sleep_streak_start is not None and sleep_streak_start < len(snapshots) - 1:
+            s0, s1 = snapshots[sleep_streak_start], snapshots[-1]
+            if s0.get("battery_12v_pct") is not None and s1.get("battery_12v_pct") is not None:
+                parked_drain_pct = max(0, s0["battery_12v_pct"] - s1["battery_12v_pct"])
+            t0, t1 = _parse_dt(s0["vehicle_time"]), _parse_dt(s1["vehicle_time"])
+            if t0 and t1:
+                parked_hours = round(max(0.0, (t1 - t0).total_seconds() / 3600.0), 1)
+                if parked_hours >= 0.5 and parked_drain_pct is not None:
+                    drain_per_day = round(parked_drain_pct / parked_hours * 24.0, 1)
+
+        total_trip_km = round(sum(j["distance_km"] for j in journeys), 1)
+        total_trip_min = round(sum(j["duration_min"] for j in journeys), 1)
+        trip_effs = [j["trip_avg_kml"] for j in journeys if j.get("trip_avg_kml")]
+        avg_trip_kml = round(sum(trip_effs) / len(trip_effs), 1) if trip_effs else None
+
+        # Smart alerts summary
+        alerts: List[Dict[str, str]] = []
+        if latest:
+            batt = latest.get("battery_12v_pct")
+            if batt is not None and batt <= int(settings["low_12v_alert_pct"]):
+                alerts.append({"level": "warning", "title": "12V Battery Low", "detail": f"Currently {batt}% (alert threshold {settings['low_12v_alert_pct']}%)."})
+            if latest.get("low_fuel_warning") or (latest.get("fuel_pct") is not None and latest["fuel_pct"] <= 15):
+                alerts.append({"level": "warning", "title": "Low Fuel", "detail": f"{latest.get('fuel_pct')}% remaining (~{latest.get('range_km')} km DTE)."})
+            if latest.get("tire_pressure_low"):
+                alerts.append({"level": "danger", "title": "Tire Pressure Warning", "detail": "One or more tires report low pressure."})
+            if latest.get("oil_level_warning"):
+                alerts.append({"level": "danger", "title": "Oil Level Warning", "detail": "Check engine oil level immediately."})
+            if latest.get("brake_fluid_warning"):
+                alerts.append({"level": "danger", "title": "Brake Fluid Warning", "detail": "Check brake fluid reservoir."})
+            if latest.get("washer_fluid_low"):
+                alerts.append({"level": "info", "title": "Washer Fluid Low", "detail": "Top up windshield washer fluid."})
+            if latest.get("fob_low_battery"):
+                alerts.append({"level": "warning", "title": "Key FOB Battery Low", "detail": "Replace smart key coin cell soon."})
+            if not latest.get("doors_ok", True):
+                alerts.append({"level": "danger", "title": "Door Open", "detail": "One or more doors are open."})
+            if latest.get("trunk_open") or latest.get("hood_open") or latest.get("sunroof_open"):
+                open_parts = [p for p, k in (("Trunk", "trunk_open"), ("Hood", "hood_open"), ("Sunroof", "sunroof_open")) if latest.get(k)]
+                alerts.append({"level": "warning", "title": "Panel Open", "detail": f"{', '.join(open_parts)} currently open."})
+            if latest.get("sleep_mode") == 1 and latest.get("all_locked") is False:
+                alerts.append({"level": "danger", "title": "Parked Unlocked", "detail": "Vehicle is sleeping with unlocked door(s)."})
+            dust = latest.get("fine_dust_pm")
+            if dust is not None and dust >= int(settings["high_dust_alert"]):
+                alerts.append({"level": "warning", "title": "High Cabin Fine Dust", "detail": f"PM reading {dust} (level {latest.get('fine_dust_level')}). Consider closing windows / enabling air purifier."})
+
+        # Maintenance status
+        odo = latest.get("odometer_km") if latest else 0.0
+        maintenance = []
+        for r in conn.execute("SELECT * FROM maintenance_items ORDER BY interval_km ASC, item_name ASC").fetchall():
+            md = dict(r)
+            interval_km = md["interval_km"]
+            if interval_km > 0 and odo is not None:
+                due_at = (md["last_service_km"] or 0.0) + interval_km
+                rem = round(due_at - odo, 1)
+                pct = round(max(0.0, min(100.0, ((odo - (md["last_service_km"] or 0.0)) / interval_km) * 100.0)), 1)
+                status = "overdue" if rem <= 0 else ("due_soon" if rem <= 1000 else "ok")
+            else:
+                due_at, rem, pct, status = None, None, 0.0, "ok"
+            maintenance.append({
+                "item_name": md["item_name"],
+                "enabled": bool(md["enabled"]),
+                "interval_km": interval_km,
+                "interval_months": md["interval_months"],
+                "last_service_km": md["last_service_km"] or 0.0,
+                "next_due_km": due_at,
+                "remaining_km": rem,
+                "progress_pct": pct,
+                "status": status,
+            })
+            if status in ("overdue", "due_soon") and md["enabled"]:
+                alerts.append({
+                    "level": "danger" if status == "overdue" else "warning",
+                    "title": f"Service: {md['item_name']}",
+                    "detail": f"{'Overdue by ' + str(abs(rem)) if rem < 0 else 'Due in ' + str(rem)} km (interval {interval_km} km).",
+                })
+
+        return {
+            "total_snapshots": len(snapshots),
+            "total_journeys": len(journeys),
+            "active_journey": next((j for j in journeys if j["status"] == "active"), None),
+            "total_trip_km": total_trip_km,
+            "total_trip_min": total_trip_min,
+            "avg_trip_kml": avg_trip_kml,
+            "since_refuel_km": since_refuel_km,
+            "since_refuel_fuel_used_pct": fuel_used_pct,
+            "since_refuel_liters_est": liters_used_est,
+            "fuel_remaining_l_est": fuel_remaining_l,
+            "refuel_count": len(refuels),
+            "last_refuel": last_refuel,
+            "true_avg_kml": round(sum(true_eff_samples) / len(true_eff_samples), 2) if true_eff_samples else None,
+            "avg_cost_per_km": round(sum(cost_samples) / len(cost_samples), 2) if cost_samples else None,
+            "total_fuel_spend_inr": round(total_spend, 2),
+            "parked_drain_pct": parked_drain_pct,
+            "parked_hours": parked_hours,
+            "parked_drain_per_day_pct": drain_per_day,
+            "alerts": alerts,
+            "maintenance": maintenance,
+        }
+
+    def get_dashboard_payload(self, limit_snapshots: int = 300, include_raw: bool = False, tank_capacity_override: Optional[float] = None) -> Dict[str, Any]:
+        cols = "*" if include_raw else _SNAP_BASE_COLS
+        with self._lock, self._connect() as conn:
+            settings = {k: self._get_meta(conn, f"setting:{k}", v) for k, v in DEFAULT_SETTINGS.items()}
+            all_rows = conn.execute(f"SELECT {cols} FROM telemetry_snapshots ORDER BY vehicle_time ASC").fetchall()
+            all_snaps = [self._row_to_snapshot_dict(r, include_raw=include_raw) for r in all_rows]
+
+            # 3-sample rolling median smoothing for fuel_pct (removes uphill/turn tank slosh; raw fuel_pct preserved!)
+            for idx, s in enumerate(all_snaps):
+                win = [
+                    all_snaps[j]["fuel_pct"]
+                    for j in range(max(0, idx - 1), min(len(all_snaps), idx + 2))
+                    if all_snaps[j].get("fuel_pct") is not None
+                ]
+                s["fuel_pct_smoothed"] = sorted(win)[len(win) // 2] if win else s.get("fuel_pct")
+
+            journeys = []
+            for r in conn.execute("SELECT * FROM journeys ORDER BY start_time DESC").fetchall():
+                jd = dict(r)
+                jd["driving_modes"] = json.loads(jd.pop("driving_modes_json") or "[]")
+                journeys.append(jd)
+
+            refuels = [
+                dict(r) for r in conn.execute(
+                    "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed' ORDER BY event_time DESC"
+                ).fetchall()
+            ]
+            events = [
+                dict(r) for r in conn.execute(
+                    "SELECT id, event_time, event_type, severity, message FROM events_log ORDER BY event_time DESC, id DESC LIMIT 120"
+                ).fetchall()
+            ]
+            recent_points = [
+                dict(r) for r in conn.execute(
+                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, journey_id "
+                    "FROM location_points ORDER BY location_time DESC LIMIT 200"
+                ).fetchall()
+            ]
+            recent_points.reverse()
+
+            analytics = self._compute_analytics(conn, all_snaps, journeys, refuels, settings, tank_capacity_override=tank_capacity_override)
+            vehicle_meta = self._get_meta(conn, "vehicle_meta", {
+                "name": "Venue",
+                "model": "Venue HX8",
+                "engine_type": "ICE",
+                "ccs2_support": True,
+            })
+            poller_meta = {
+                "last_poll_at": self._get_meta(conn, "last_poll_at"),
+                "last_error": self._get_meta(conn, "last_error", ""),
+                "last_force_at": self._get_meta(conn, "last_force_at"),
+                "tripinfo_available": self._get_meta(conn, "tripinfo_available", False),
+            }
+
+            snaps_slice = all_snaps[-limit_snapshots:] if limit_snapshots > 0 else all_snaps
+
+        return {
+            "vehicle": vehicle_meta,
+            "server_time": _now_ist_str(),
+            "settings": settings,
+            "poller": poller_meta,
+            "latest": all_snaps[-1] if all_snaps else None,
+            "analytics": analytics,
+            "journeys": journeys,
+            "refuels": refuels,
+            "events": events,
+            "recent_points": recent_points,
+            "snapshots": snaps_slice,
+        }
+
+    def get_snapshot_raw(self, snapshot_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            r = conn.execute("SELECT * FROM telemetry_snapshots WHERE id = ?", (snapshot_id,)).fetchone()
+            return self._row_to_snapshot_dict(r, include_raw=True) if r else None
+
+    def export_csv(self, kind: str = "snapshots") -> str:
+        buf = io.StringIO()
+        with self._lock, self._connect() as conn:
+            if kind == "journeys":
+                rows = [dict(r) for r in conn.execute("SELECT * FROM journeys ORDER BY start_time DESC").fetchall()]
+                fields = [
+                    "id", "start_time", "end_time", "status", "label", "distance_km", "duration_min",
+                    "start_odo_km", "end_odo_km", "start_fuel_pct", "end_fuel_pct", "fuel_used_l_est",
+                    "trip_avg_kml", "avg_speed_kmh", "max_speed_kmh", "start_battery_pct",
+                    "end_battery_pct", "max_fine_dust", "notes",
+                ]
+            elif kind == "refuels":
+                rows = [
+                    dict(r) for r in conn.execute(
+                        "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed' ORDER BY event_time DESC"
+                    ).fetchall()
+                ]
+                fields = [
+                    "id", "event_time", "source", "odometer_km", "fuel_before_pct", "fuel_after_pct",
+                    "added_pct", "liters_actual", "cost_inr", "price_per_l", "station", "notes",
+                ]
+            else:
+                rows = [
+                    dict(r) for r in conn.execute(
+                        "SELECT id, vehicle_time, fetched_at, source, odometer_km, fuel_pct, range_km, "
+                        "avg_drive_kml, avg_refuel_kml, avg_accum_kml, battery_12v_pct, sleep_mode, "
+                        "ignition1, driving_mode, wheel_speed_kmh, fine_dust_pm, fine_dust_level, "
+                        "hvac_temp_c, hvac_blower, doors_ok, all_locked, lat, lon, location_time "
+                        "FROM telemetry_snapshots ORDER BY vehicle_time DESC"
+                    ).fetchall()
+                ]
+                fields = list(rows[0].keys()) if rows else [
+                    "id", "vehicle_time", "odometer_km", "fuel_pct", "range_km", "battery_12v_pct"
+                ]
+        writer = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(_sanitize_csv_rows(rows))
+        return buf.getvalue()
+
+    def export_journey_gpx(self, journey_id: int) -> Optional[str]:
+        detail = self.get_journey_detail(journey_id)
+        if not detail:
+            return None
+        name = saxutils.escape(detail.get("label") or f"Venue Journey {journey_id} ({detail['start_time']})")
+        trkpts = []
+        for p in detail["points"]:
+            ele = f"<ele>{p['alt_m']}</ele>" if p.get("alt_m") is not None else ""
+            ts = p["location_time"].replace(" ", "T") + "+05:30"
+            trkpts.append(f'      <trkpt lat="{p["lat"]}" lon="{p["lon"]}">{ele}<time>{ts}</time></trkpt>')
+        body = "\n".join(trkpts)
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<gpx version="1.1" creator="Hyundai Venue HX8 Telemetry">\n'
+            f'  <trk><name>{name}</name><trkseg>\n{body}\n  </trkseg></trk>\n'
+            '</gpx>\n'
+        )
+
+    def _sync_json_mirror(self) -> None:
+        if not self.json_mirror_path:
+            return
+        try:
+            with self._lock, self._connect() as conn:
+                snaps = [
+                    self._row_to_snapshot_dict(r, include_raw=False)
+                    for r in conn.execute(f"SELECT {_SNAP_BASE_COLS} FROM telemetry_snapshots ORDER BY vehicle_time ASC").fetchall()
+                ]
+                journeys = [dict(r) for r in conn.execute("SELECT * FROM journeys ORDER BY start_time DESC").fetchall()]
+                refuels = [
+                    dict(r) for r in conn.execute(
+                        "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed' ORDER BY event_time DESC"
+                    ).fetchall()
+                ]
+                payload = {
+                    "vehicle": "Hyundai Venue HX8 (CCS2)",
+                    "exported_at": _now_ist_str(),
+                    "snapshots": snaps,
+                    "journeys": journeys,
+                    "refuels": refuels,
+                }
+            self.json_mirror_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.json_mirror_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp_path.replace(self.json_mirror_path)
+        except OSError:
+            pass
+
+    def record_external_gps_point(self, lat: float, lon: float, alt_m: Optional[float] = None, speed_kmh: Optional[float] = None, heading_deg: Optional[float] = None, timestamp: Optional[str] = None) -> Dict[str, Any]:
+        """Record a live GPS breadcrumb pushed from a phone/companion app (0% car 12V drain!)."""
+        loc_time = (timestamp or _now_ist_str()).strip()[:19].replace("T", " ")
+        with self._lock, self._connect() as conn:
+            last_odo = conn.execute("SELECT odometer_km FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT 1").fetchone()
+            odo = last_odo["odometer_km"] if last_odo else None
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO location_points (location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (loc_time, round(float(lat), 6), round(float(lon), 6), alt_m, heading_deg, speed_kmh, odo),
+            )
+            self._rebuild_journeys_locked(conn)
+        return {"ok": True, "location_time": loc_time}
+
+    def maybe_rotate_daily_backup(self, keep_days: int = 30) -> Optional[str]:
+        """Create a safe online SQLite backup once per calendar day and prune old backups."""
+        from db_manager import is_turso_enabled
+        if is_turso_enabled():
+            return None
+        backups_dir = self.db_path.parent / "backups" / "daily"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+        today_name = f"telemetry_{datetime.now(IST).strftime('%Y-%m-%d')}.db"
+        target = backups_dir / today_name
+        if target.exists():
+            return None
+        try:
+            src = sqlite3.connect(self.db_path)
+            dst = sqlite3.connect(target)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+            # Prune beyond keep_days
+            files = sorted(backups_dir.glob("telemetry_*.db"), reverse=True)
+            for old in files[keep_days:]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            return str(target)
+        except Exception:
+            return None
