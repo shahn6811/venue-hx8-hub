@@ -224,7 +224,7 @@ def compute_smart_insights(
     valid_effs = [r["computed_kml"] for r in refuels if r.get("computed_kml")]
     timed_spds = [t["avg_speed_kmh"] for t in trips if t.get("status") != "recovered" and t.get("avg_speed_kmh")]
     recent_avg_spd = round(sum(timed_spds[:6]) / len(timed_spds[:6]), 1) if timed_spds else None
-    spd_ctx = "city" if (recent_avg_spd is not None and recent_avg_spd < 25) else ("highway" if (recent_avg_spd is not None and recent_avg_spd >= 50) else "mixed")
+    spd_ctx = "city" if (recent_avg_spd is not None and recent_avg_spd < 25) else ("highway" if (recent_avg_spd is not None and recent_avg_spd >= 48) else "mixed")
     eff_drift = None
     if len(valid_effs) >= 3 and real_avg_kml:
         recent3 = round(sum(valid_effs[:3]) / 3.0, 2)
@@ -322,7 +322,7 @@ def compute_smart_insights(
 
     # Check if there are mergeable micro-stop Bluelink trips (< 6 min gap)
     bl_trips = sorted(
-        [t for t in trips if t.get("source") == "bluelink" and t.get("status") != "recovered"],
+        [t for t in trips if t.get("source") == "bluelink" and t.get("status") != "recovered" and t.get("start_time") and t.get("end_time")],
         key=lambda x: x["start_time"],
     )
     merge_suggestions = []
@@ -460,8 +460,8 @@ def compute_smart_insights(
         "heatmap": {
             "by_hour": by_hour,
             "by_day": by_dow,
-            "peak_hour": max(by_hour, key=lambda x: x["trips"])["hour"] if trips else None,
-            "peak_day": max(by_dow, key=lambda x: x["trips"])["day"] if trips else None,
+            "peak_hour": max(by_hour, key=lambda x: x["trips"])["hour"] if any(x["trips"] > 0 for x in by_hour) else None,
+            "peak_day": max(by_dow, key=lambda x: x["trips"])["day"] if any(x["trips"] > 0 for x in by_dow) else None,
         },
         "parking": parking_info,
         "budget": {
@@ -501,7 +501,7 @@ def compute_smart_insights(
                 {"metric": "Remaining Liters, Real-World DTE, Trip Cost ₹", "source": "EST", "detail": f"Derived from smoothed Tank % × {tank_l:g} L and weighted tank avg {f'{real_avg_kml:.2f} km/L' if real_avg_kml else 'pending 2 full fills'}."},
                 {"metric": "Weather & Nearby / On-Route Pumps", "source": "EXT", "detail": "Free Open-Meteo & OpenStreetMap Overpass APIs (no API key)."},
                 {"metric": "Exact Tire PSI, RPM, Coolant Temp, 12V Voltage", "source": "N/A", "detail": "Not exposed by Venue HX8 CCU (Tire Pressure reports 255 placeholder; needs OBD-II)."},
-                {"metric": "Hyundai /tripinfo History", "source": "N/A", "detail": "Empty from Hyundai India servers; local tracker captures drives while PC is on."},
+                {"metric": "Hyundai /tripinfo History", "source": "N/A", "detail": "Empty from Hyundai India servers; tracker captures drives via scheduled cloud polling (or Phone Live GPS)."},
             ],
         },
     }
