@@ -105,6 +105,7 @@ function switchTab(tab) {
   });
   $("moreDrawer")?.classList.add("hidden");
   $("freshnessPopover")?.classList.add("hidden");
+  $("sideNav")?.classList.remove("expanded");
   if (tab === "overview") invalidateMap("overview");
   if (tab === "timeline") refreshTimeline();
   if (tab === "smart") renderSmart();
@@ -1252,16 +1253,35 @@ async function triggerPoll(force = false, refreshMaint = false) {
 }
 
 function wireEvents() {
-  // Sidebar collapse persisted
-  if (localStorage.getItem("venue_sidebar_collapsed") === "1") {
+  // Sidebar collapse / narrow-screen expand toggle
+  const syncSidebarBtn = () => {
+    const nav = $("sideNav"), btn = $("sidebarCollapseBtn");
+    if (!nav || !btn) return;
+    const isNarrow = window.innerWidth <= 1120;
+    const isCollapsed = isNarrow ? !nav.classList.contains("expanded") : nav.classList.contains("collapsed");
+    btn.title = isCollapsed ? "Expand sidebar" : "Collapse sidebar";
+    btn.setAttribute("aria-label", btn.title);
+    btn.setAttribute("aria-expanded", String(!isCollapsed));
+  };
+  if (localStorage.getItem("venue_sidebar_collapsed") === "1" && window.innerWidth > 1120) {
     $("sideNav")?.classList.add("collapsed");
   }
+  syncSidebarBtn();
   $("sidebarCollapseBtn")?.addEventListener("click", () => {
     const nav = $("sideNav");
     if (!nav) return;
-    nav.classList.toggle("collapsed");
-    localStorage.setItem("venue_sidebar_collapsed", nav.classList.contains("collapsed") ? "1" : "0");
+    if (window.innerWidth <= 1120) {
+      nav.classList.toggle("expanded");
+    } else {
+      nav.classList.toggle("collapsed");
+      localStorage.setItem("venue_sidebar_collapsed", nav.classList.contains("collapsed") ? "1" : "0");
+    }
+    syncSidebarBtn();
     setTimeout(() => { ["overview", "fuel", "stations", "journey"].forEach((k) => invalidateMap(k)); }, 240);
+  });
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 1120) $("sideNav")?.classList.remove("expanded");
+    syncSidebarBtn();
   });
 
   // Freshness popover
