@@ -1176,6 +1176,9 @@ function applyDashboard(payload) {
   if (!demoMode && !(payload.fuelio?.vehicles || []).length && !localStorage.getItem("venue_onboarded")) {
     $("onboardingModal")?.classList.remove("hidden");
   }
+  const passOn = Boolean(payload.app_meta?.passcode_enabled) && !demoMode;
+  $("drawerSignOutBtn")?.classList.toggle("hidden", !passOn);
+  $("signOutBtn")?.classList.toggle("hidden", !passOn);
 }
 
 async function fetchDashboard() {
@@ -1187,6 +1190,10 @@ async function fetchDashboard() {
   if (state.vehicleId) qs.set("vehicle_id", state.vehicleId);
   try {
     const r = await fetch(`/api/dashboard?${qs.toString()}`, { signal: dashboardAbort.signal });
+    if (r.status === 401 && !demoMode) {
+      window.location.href = "/login";
+      return;
+    }
     if (!r.ok || seq !== dashboardSeq || demoMode) return;
     const data = await r.json();
     if (seq !== dashboardSeq || demoMode) return;
@@ -1226,6 +1233,7 @@ function openSettingsModal() {
     bs.textContent = meta.backup_copy_configured ? "Off-machine backup: Active" : "Off-machine backup: Off (env unset)";
     bs.className = `badge ${meta.backup_copy_configured ? "badge-ok" : ""}`;
   }
+  $("signOutBtn")?.classList.toggle("hidden", !meta.passcode_enabled);
   $("settingsModal").classList.remove("hidden");
 }
 
@@ -1302,6 +1310,15 @@ function wireEvents() {
   $("drawerWakeBtn")?.addEventListener("click", () => requestWakeConfirm(false));
   $("drawerSetupBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); $("onboardingModal")?.classList.remove("hidden"); });
   $("drawerTrashBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); openTrash(); });
+  const doSignOut = async () => {
+    try {
+      await fetch("/logout", { method: "POST", headers: { Accept: "application/json" } });
+    } finally {
+      window.location.href = "/login";
+    }
+  };
+  $("signOutBtn")?.addEventListener("click", doSignOut);
+  $("drawerSignOutBtn")?.addEventListener("click", doSignOut);
 
   // Wake confirmation modal
   $("wakeConfirmCancelBtn")?.addEventListener("click", () => $("wakeConfirmModal")?.classList.add("hidden"));

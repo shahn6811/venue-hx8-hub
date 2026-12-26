@@ -329,7 +329,11 @@ def _has_valid_api_token() -> bool:
 @app.before_request
 def _security_guard():
     path = request.path
-    if path.startswith("/static/") or path in ("/login", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login", "/api/webhooks/fastag"):
+    if path.startswith("/static/") or path in ("/login", "/favicon.ico", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login", "/api/webhooks/fastag"):
+        if path == "/login" and request.method == "POST":
+            sfs = (request.headers.get("Sec-Fetch-Site") or "").lower()
+            if sfs == "cross-site":
+                return jsonify({"error": "Cross-site login blocked."}), 403
         return None
 
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
@@ -453,6 +457,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         "name": APP_NAME,
         "version": APP_VERSION,
         "schema_version": db_mgr.schema_version,
+        "passcode_enabled": bool(os.environ.get("VENUE_PASSCODE", "").strip()),
         "notifier_configured": bool(notifier_configured()),
         "backup_copy_configured": bool(os.environ.get("BACKUP_COPY_DIR", "").strip()),
     }
@@ -526,15 +531,17 @@ def login_page():
         return redirect("/")
     error = ""
     status = 200
+    retry_after = 0
     if request.method == "POST":
         ip = _get_client_ip()
         retry = _check_passcode_lockout(ip)
         if retry > 0:
             error = f"Too many attempts. Try again in {max(1, retry // 60)} min."
             status = 429
+            retry_after = retry
         else:
             supplied = (request.form.get("passcode") or "").strip()
-            if supplied and hmac.compare_digest(supplied, passcode):
+            if supplied and len(supplied) <= 256 and hmac.compare_digest(supplied, passcode):
                 _clear_passcode_failures(ip)
                 session.permanent = True
                 session["venue_auth"] = True
@@ -543,7 +550,11 @@ def login_page():
             retry = _record_passcode_failure(ip)
             error = f"Too many attempts. Try again in {max(1, retry // 60)} min." if retry > 0 else "Incorrect passcode."
             status = 429 if retry > 0 else 401
-    return render_template("login.html", app_version=APP_VERSION, error=error), status
+            retry_after = retry if retry > 0 else 0
+    resp = app.make_response((render_template("login.html", app_version=APP_VERSION, error=error), status))
+    if retry_after > 0:
+        resp.headers["Retry-After"] = str(int(retry_after))
+    return resp
 
 
 @app.post("/api/auth/login")
@@ -559,14 +570,20 @@ def api_auth_login():
     ip = _get_client_ip()
     retry = _check_passcode_lockout(ip)
     if retry > 0:
-        return jsonify({
+        resp = jsonify({
             "ok": False,
             "error": f"Too many incorrect attempts. Try again in {max(1, retry // 60)} min.",
             "retry_after_s": retry,
-        }), 429
-    body = request.get_json(silent=True) or {}
-    supplied = str(body.get("passcode") if "passcode" in body else (request.form.get("passcode") or "")).strip()
-    if supplied and hmac.compare_digest(supplied, passcode):
+        })
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(int(retry))
+        return resp
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
+    raw_supplied = body.get("passcode") if "passcode" in body else request.form.get("passcode")
+    supplied = (raw_supplied if isinstance(raw_supplied, str) else "").strip()
+    if supplied and len(supplied) <= 256 and hmac.compare_digest(supplied, passcode):
         _clear_passcode_failures(ip)
         token = _issue_mobile_token(passcode)
         session.permanent = True
@@ -580,17 +597,22 @@ def api_auth_login():
     time.sleep(0.35)
     retry = _record_passcode_failure(ip)
     if retry > 0:
-        return jsonify({
+        resp = jsonify({
             "ok": False,
             "error": f"Too many incorrect attempts. Try again in {max(1, retry // 60)} min.",
             "retry_after_s": retry,
-        }), 429
+        })
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(int(retry))
+        return resp
     return jsonify({"ok": False, "error": "Incorrect passcode."}), 401
 
 
 @app.route("/logout", methods=["GET", "POST"])
 def logout_page():
     session.clear()
+    if request.method == "POST" and "application/json" in (request.headers.get("Accept") or ""):
+        return jsonify({"ok": True})
     return redirect("/login" if os.environ.get("VENUE_PASSCODE", "").strip() else "/")
 
 
