@@ -259,11 +259,13 @@ def _handle_unexpected(exc: Exception):
 
 
 def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None):
-    # Pre-load vehicles so active vehicle's tank capacity feeds both TelemetryStore and Smart Insights.
-    fuelio_data = fuelio.get_fuelio_payload(period=period, vehicle_id=vehicle_id)
-    vehicles = fuelio_data.get("vehicles") or []
-    active_veh = next((v for v in vehicles if v.get("id") == vehicle_id), None) or (vehicles[0] if vehicles else None)
-    tank_override = float(active_veh["tank_capacity_l"]) if (active_veh and active_veh.get("tank_capacity_l")) else None
+    # Read active vehicle tank capacity with a single lightweight query before computing payloads.
+    with store._connect() as _vc:
+        if vehicle_id is not None:
+            _vrow = _vc.execute("SELECT tank_capacity_l FROM vehicles WHERE id = ?", (vehicle_id,)).fetchone()
+        else:
+            _vrow = _vc.execute("SELECT tank_capacity_l FROM vehicles ORDER BY id ASC LIMIT 1").fetchone()
+    tank_override = float(_vrow["tank_capacity_l"]) if (_vrow and _vrow["tank_capacity_l"]) else None
 
     payload = store.get_dashboard_payload(
         limit_snapshots=limit,
@@ -273,8 +275,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     live_status = poller.get_status()
     payload["poller"].update(live_status)
     latest_odo = payload["latest"].get("odometer_km") if payload.get("latest") else None
-    if latest_odo is not None:
-        fuelio_data = fuelio.get_fuelio_payload(period=period, vehicle_id=vehicle_id, latest_odo_km=latest_odo)
+    fuelio_data = fuelio.get_fuelio_payload(period=period, vehicle_id=vehicle_id, latest_odo_km=latest_odo)
     payload["active_vehicle_id"] = vehicle_id
     payload["fuelio"] = fuelio_data
     geofences = fuelio.list_geofences()

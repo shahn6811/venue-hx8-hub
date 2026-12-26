@@ -10,8 +10,26 @@ from __future__ import annotations
 import base64
 import re
 import sqlite3
+import threading
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import requests
+
+_SESSION_LOCK = threading.Lock()
+_SHARED_SESSIONS: Dict[Tuple[str, str], requests.Session] = {}
+
+
+def _get_shared_session(endpoint: str, auth_token: str) -> requests.Session:
+    key = (endpoint, auth_token.strip())
+    with _SESSION_LOCK:
+        sess = _SHARED_SESSIONS.get(key)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update({
+                "Authorization": f"Bearer {key[1]}",
+                "Content-Type": "application/json",
+            })
+            _SHARED_SESSIONS[key] = sess
+        return sess
 
 
 def _normalize_turso_url(raw_url: str) -> str:
@@ -211,11 +229,7 @@ class TursoConnection:
         self.endpoint = _normalize_turso_url(db_url)
         self.timeout = timeout
         self.row_factory: Any = TursoRow
-        self._session = requests.Session()
-        self._session.headers.update({
-            "Authorization": f"Bearer {auth_token.strip()}",
-            "Content-Type": "application/json",
-        })
+        self._session = _get_shared_session(self.endpoint, auth_token)
 
     def _pipeline(self, requests_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         payload = {"baton": None, "requests": [*requests_list, {"type": "close"}]}
@@ -267,7 +281,8 @@ class TursoConnection:
         pass
 
     def close(self) -> None:
-        self._session.close()
+        # Keep shared HTTPS connection pool alive across queries for low latency.
+        pass
 
     def __enter__(self) -> "TursoConnection":
         return self
