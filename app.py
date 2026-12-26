@@ -388,10 +388,12 @@ def api_health():
             "uptime_s": round(time.time() - STARTED_AT, 1),
             "auth_required": True,
         })
+    from db_manager import is_turso_enabled
     return jsonify({
         "ok": db_mgr.integrity_status == "ok",
         "app": APP_NAME,
         "version": APP_VERSION,
+        "storage": "turso" if is_turso_enabled() else "sqlite",
         "uptime_s": round(time.time() - STARTED_AT, 1),
         "notifier_configured": bool(notifier_configured()),
         "backup_copy_configured": bool(os.environ.get("BACKUP_COPY_DIR", "").strip()),
