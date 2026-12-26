@@ -426,7 +426,7 @@ def _handle_unexpected(exc: Exception):
 
 def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None):
     # Read active vehicle tank capacity with a single lightweight query before computing payloads.
-    with store._connect() as _vc:
+    with store._lock, store._connect() as _vc:
         if vehicle_id is not None:
             _vrow = _vc.execute("SELECT tank_capacity_l FROM vehicles WHERE id = ?", (vehicle_id,)).fetchone()
         else:
@@ -680,10 +680,10 @@ def api_summary():
 @app.get("/api/dashboard")
 def api_dashboard():
     limit_raw = request.args.get("limit", "300")
-    limit = 0 if limit_raw == "all" else max(50, min(5000, int(limit_raw) if limit_raw.isdigit() else 300))
+    limit = 0 if limit_raw == "all" else max(50, min(5000, int(limit_raw) if (limit_raw.isascii() and limit_raw.isdigit()) else 300))
     period = request.args.get("period", "all")
-    vid_raw = request.args.get("vehicle_id")
-    vid = int(vid_raw) if (vid_raw and vid_raw.isdigit()) else None
+    vid_raw = request.args.get("vehicle_id") or ""
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
     return jsonify(_build_dashboard(limit=limit, period=period, vehicle_id=vid))
 
 

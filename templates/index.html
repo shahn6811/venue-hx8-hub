@@ -329,7 +329,7 @@
           </div>
 
           <!-- Tier 2: Editorial Year in Review Strip -->
-          <div class="editorial-card px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 cursor-pointer" data-goto="reports">
+          <div id="yirBannerCard" class="editorial-card px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 cursor-pointer">
             <div class="relative z-10 min-w-0">
               <div class="text-[10.5px] uppercase tracking-widest text-slate-400 font-semibold">Annual Snapshot</div>
               <div id="yirBannerTitle" class="text-base sm:text-lg font-semibold text-white mt-0.5">Your 2026 in Venue HX8</div>
@@ -420,7 +420,7 @@
                   </select>
                 </div>
               </div>
-              <div class="h-[260px] relative"><canvas id="mainTelemetryChart"></canvas></div>
+              <div class="h-[260px] relative"><canvas id="mainTelemetryChart"></canvas><div id="mainChartEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No readings in this time window.</div></div>
             </div>
             <div class="card p-5 space-y-2.5 flex flex-col">
               <div class="flex items-center justify-between">

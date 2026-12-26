@@ -491,7 +491,7 @@ class TelemetryStore:
                     int(bool(snap.get("brake_fluid_warning"))),
                     int(bool(snap.get("washer_fluid_low"))),
                     int(bool(snap.get("tire_pressure_low"))),
-                    int(bool(snap.get("doors_ok", True))),
+                    int(bool(snap["doors_ok"])) if snap.get("doors_ok") is not None else None,
                     int(snap["all_locked"]) if snap.get("all_locked") is not None else None,
                     int(bool(snap.get("any_window_open"))),
                     int(bool(snap.get("sunroof_open"))),
@@ -648,7 +648,7 @@ class TelemetryStore:
             self._log_event(conn, vt, "brake_warning", "Brake fluid warning active.", severity="danger", dedupe_key=f"brake:{vt}")
         if curr.get("fob_low_battery"):
             self._log_event(conn, vt, "fob_battery", "Smart key FOB battery is low.", severity="warning", dedupe_key=f"fob:{vt}")
-        if curr.get("sleep_mode") == 1 and (not curr.get("doors_ok", True) or curr.get("all_locked") is False or curr.get("trunk_open") or curr.get("hood_open") or curr.get("sunroof_open")):
+        if curr.get("sleep_mode") == 1 and (curr.get("doors_ok") is False or curr.get("all_locked") is False or curr.get("trunk_open") or curr.get("hood_open") or curr.get("sunroof_open")):
             self._log_event(
                 conn, vt, "security_alert",
                 "Vehicle sleeping/parked with unlocked or open door/window/panel.",
@@ -1335,7 +1335,11 @@ class TelemetryStore:
             if batt is not None and batt <= int(settings["low_12v_alert_pct"]):
                 alerts.append({"level": "warning", "title": "12V Battery Low", "detail": f"Currently {batt}% (alert threshold {settings['low_12v_alert_pct']}%)."})
             if latest.get("low_fuel_warning") or (latest.get("fuel_pct") is not None and latest["fuel_pct"] <= 15):
-                alerts.append({"level": "warning", "title": "Low Fuel", "detail": f"{latest.get('fuel_pct')}% remaining (~{latest.get('range_km')} km DTE)."})
+                fp = latest.get("fuel_pct")
+                rk = latest.get("range_km")
+                pct_txt = f"{fp}% remaining" if fp is not None else "Low fuel warning triggered"
+                dte_txt = f" (~{rk} km DTE)" if rk is not None else ""
+                alerts.append({"level": "warning", "title": "Low Fuel", "detail": f"{pct_txt}{dte_txt}."})
             if latest.get("tire_pressure_low"):
                 alerts.append({"level": "danger", "title": "Tire Pressure Warning", "detail": "One or more tires report low pressure."})
             if latest.get("oil_level_warning"):
@@ -1346,7 +1350,7 @@ class TelemetryStore:
                 alerts.append({"level": "info", "title": "Washer Fluid Low", "detail": "Top up windshield washer fluid."})
             if latest.get("fob_low_battery"):
                 alerts.append({"level": "warning", "title": "Key FOB Battery Low", "detail": "Replace smart key coin cell soon."})
-            if not latest.get("doors_ok", True):
+            if latest.get("doors_ok") is False:
                 alerts.append({"level": "danger", "title": "Door Open", "detail": "One or more doors are open."})
             if latest.get("trunk_open") or latest.get("hood_open") or latest.get("sunroof_open"):
                 open_parts = [p for p, k in (("Trunk", "trunk_open"), ("Hood", "hood_open"), ("Sunroof", "sunroof_open")) if latest.get(k)]

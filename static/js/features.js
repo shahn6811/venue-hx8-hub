@@ -1,4 +1,4 @@
-import { $, esc, fmtDist, fmtEcon, fmtINR, state } from "./core.js";
+import { $, esc, fmtDist, fmtEcon, fmtINR, fmtSpeed, state } from "./core.js";
 
 const PARK_KEY = "venue_parking_note_offline";
 const EM_KEY = "venue_emergency_card_offline";
@@ -133,7 +133,7 @@ export function renderHomeSmartStrip(data) {
       <div class="card px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2" style="border-color:var(--warn-border);background:var(--warn-bg)">
         <div>
           <strong class="text-warn">Valet / Service Guard ACTIVE</strong>
-          <span class="text-secondary ml-2 tabular-nums">Cap ${vm.max_speed_kmh} km/h · Radius ${vm.radius_m}m · Driven ${vm.distance_driven_km ?? 0} km${vAlerts ? ` · <strong>${vAlerts} alert(s)</strong>` : ""}</span>
+          <span class="text-secondary ml-2 tabular-nums">Cap ${esc(fmtSpeed(vm.max_speed_kmh))} · Radius ${vm.radius_m}m · Driven ${esc(fmtDist(vm.distance_driven_km ?? 0, 1))}${vAlerts ? ` · <strong>${vAlerts} alert(s)</strong>` : ""}</span>
         </div>
         <button type="button" class="btn btn-sm" data-open-features="valet">Manage</button>
       </div>`);

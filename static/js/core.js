@@ -87,13 +87,19 @@ export function monthLabel(ym) {
   return `${names[Number(m) - 1] || m} ${y}`;
 }
 
-export function relativeAge(ts) {
-  if (!ts) return "no data";
+export function parseIstMs(ts) {
+  if (!ts) return NaN;
   const raw = String(ts).trim().replace(" ", "T");
   const hasTz = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw);
-  const d = new Date(hasTz ? raw : `${raw}+05:30`);
-  if (Number.isNaN(d.getTime())) return String(ts);
-  const sec = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+  const ms = new Date(hasTz ? raw : `${raw}+05:30`).getTime();
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+export function relativeAge(ts) {
+  if (!ts) return "no data";
+  const ms = parseIstMs(ts);
+  if (!Number.isFinite(ms)) return String(ts);
+  const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
   if (sec < 60) return `${sec}s ago`;
   if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
   if (sec < 86400) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m ago`;

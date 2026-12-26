@@ -34,6 +34,13 @@ function upsertChart(key, canvasId, config) {
   charts[key] = new Chart(el, config);
 }
 
+export function destroyChart(key) {
+  if (charts[key]) {
+    try { charts[key].destroy(); } catch {}
+    delete charts[key];
+  }
+}
+
 export function destroyAllCharts() {
   Object.keys(charts).forEach((k) => {
     try { charts[k].destroy(); } catch {}
