@@ -1450,9 +1450,15 @@ function wireEvents() {
   $("fetchWeatherBtn").onclick = async () => {
     const lat = $("refuelLat").value || state.data.latest?.lat, lon = $("refuelLon").value || state.data.latest?.lon;
     if (!lat || !lon) return showToast("Need lat/lon for weather lookup.", "warning");
-    const r = await fetch("/api/weather", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat: Number(lat), lon: Number(lon), event_time: $("refuelTime").value }) });
-    const j = await r.json();
-    if (r.ok) { $("refuelWeatherTemp").value = j.temp_c ?? ""; $("refuelWeatherDesc").value = j.condition || ""; showToast(`Weather: ${j.temp_c}°C, ${j.condition}`, "success"); }
+    const btn = $("fetchWeatherBtn");
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/weather", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat: Number(lat), lon: Number(lon), event_time: $("refuelTime").value }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) { $("refuelWeatherTemp").value = j.temp_c ?? ""; $("refuelWeatherDesc").value = j.condition || ""; showToast(`Weather: ${j.temp_c}°C, ${j.condition}`, "success"); }
+      else showToast(j.error || "Weather lookup failed.", "danger");
+    } catch { showToast("Weather service unreachable.", "danger"); }
+    finally { btn.disabled = false; }
   };
   $("refuelPhotoInput").onchange = async (e) => {
     const f = e.target.files[0], rid = $("refuelEditId").value, isDraft = $("refuelIsDraft").value === "1";
@@ -1513,29 +1519,70 @@ function wireEvents() {
     e.preventDefault();
     const id = $("costEditId").value;
     const res = await smartWrite(id ? `/api/costs/${id}` : "/api/costs", id ? "PATCH" : "POST", { title: $("costTitle").value, category_id: Number($("costCategory").value), is_income: $("costIsIncome").value === "1", amount: Number($("costAmount").value), odometer_km: $("costOdo").value || null, event_time: $("costTime").value || undefined, repeat_odo: $("costRepeatOdo").value || 0, repeat_months: $("costRepeatMonths").value || 0, remind_odo: $("costRemindOdo").value || null, remind_date: $("costRemindDate").value || null, notes: $("costNotes").value }, showToast);
+    if (!res.ok && !res.queued) {
+      showToast(res.json?.error || "Could not save cost entry.", "danger");
+      return;
+    }
     $("costEditId").value = ""; $("costForm").reset(); $("costCancelBtn").classList.add("hidden");
-    if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Cost saved.", "success"); }
+    if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast(id ? "Cost updated." : "Cost saved.", "success"); }
   };
 
-  $("favStationForm").onsubmit = async (e) => { e.preventDefault(); const r = await fetch("/api/stations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("favName").value, brand: $("favBrand").value, last_price_l: $("favPrice").value || null, lat: $("favLat").value || null, lon: $("favLon").value || null }) }); if (r.ok) { $("favStationForm").reset(); applyDashboard((await r.json()).dashboard); showToast("Favorite saved.", "success"); } };
+  $("favStationForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await fetch("/api/stations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("favName").value, brand: $("favBrand").value, last_price_l: $("favPrice").value || null, lat: $("favLat").value || null, lon: $("favLon").value || null }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.dashboard) { $("favStationForm").reset(); applyDashboard(j.dashboard); showToast("Favorite saved.", "success"); }
+    else showToast(j.error || "Could not save favorite station.", "danger");
+  };
   $("clearOsmResultsBtn").onclick = () => { $("osmResultsBox").classList.add("hidden"); renderStations(); };
   $("findNearbyStationsBtn").onclick = async () => {
     const lat = state.data.latest?.lat ?? state.data.fuelio.visited_stations?.[0]?.lat, lon = state.data.latest?.lon ?? state.data.fuelio.visited_stations?.[0]?.lon;
-    if (!lat || !lon) return;
+    if (!lat || !lon) return showToast("No car GPS available yet — sync car or add a station with coords.", "warning");
+    const btn = $("findNearbyStationsBtn");
+    btn.disabled = true;
     showToast("Searching nearby petrol stations…", "info");
-    const r = await fetch("/api/stations/nearby", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius_m: 10000 }) });
-    const j = await r.json();
-    if (r.ok) { $("osmResultsBox").classList.remove("hidden"); $("osmResultsTitle").textContent = `Nearby (${j.stations.length})`; $("osmResultsList").innerHTML = j.stations.map((s) => `<div class="card-subtle px-3 py-2 flex justify-between"><span class="text-primary font-medium">${esc(s.name)}</span><span class="text-muted tabular-nums">${s.distance_km} km</span></div>`).join(""); renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, j.stations); }
+    try {
+      const r = await fetch("/api/stations/nearby", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius_m: 10000 }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const list = j.stations || [];
+        $("osmResultsBox").classList.remove("hidden");
+        $("osmResultsTitle").textContent = `Nearby (${list.length})`;
+        $("osmResultsList").innerHTML = list.length
+          ? list.map((s) => `<div class="card-subtle px-3 py-2 flex justify-between"><span class="text-primary font-medium">${esc(s.name)}</span><span class="text-muted tabular-nums">${s.distance_km} km</span></div>`).join("")
+          : '<div class="text-muted p-2">No petrol stations found within 10 km.</div>';
+        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, list);
+      } else {
+        showToast(j.error || "Nearby station search failed.", "danger");
+      }
+    } catch { showToast("Station search service unreachable.", "danger"); }
+    finally { btn.disabled = false; }
   };
   $("findOnRouteBtn").onclick = async () => {
     const uid = $("onRouteTripSelect").value;
-    if (!uid) return;
-    const [src, id] = uid.split(":");
-    const d = await (await fetch(`/api/journeys/${id}?source=${encodeURIComponent(src)}`)).json();
-    const coords = (d.points || []).map((p) => [p.lat, p.lon]);
-    const r = await fetch("/api/stations/on-route", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coords, buffer_km: 2.5 }) });
-    const j = await r.json();
-    if (r.ok) { $("osmResultsBox").classList.remove("hidden"); $("osmResultsTitle").textContent = `On Route (${j.stations.length})`; $("osmResultsList").innerHTML = j.stations.map((s) => `<div class="card-subtle px-3 py-2"><strong class="text-primary">${esc(s.name)}</strong> <span class="text-muted tabular-nums">· ${s.distance_from_route_km} km off route</span></div>`).join(""); renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, j.stations, coords); }
+    if (!uid) return showToast("Select a trip with GPS coordinates first.", "warning");
+    const btn = $("findOnRouteBtn");
+    btn.disabled = true;
+    try {
+      const [src, id] = uid.split(":");
+      const dr = await fetch(`/api/journeys/${id}?source=${encodeURIComponent(src)}`);
+      if (!dr.ok) return showToast("Could not load selected trip.", "danger");
+      const d = await dr.json();
+      const coords = (d.points || []).map((p) => [p.lat, p.lon]);
+      if (!coords.length) return showToast("Selected trip has no GPS points recorded.", "warning");
+      const r = await fetch("/api/stations/on-route", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coords, buffer_km: 2.5 }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const list = j.stations || [];
+        $("osmResultsBox").classList.remove("hidden");
+        $("osmResultsTitle").textContent = `On Route (${list.length})`;
+        $("osmResultsList").innerHTML = list.length
+          ? list.map((s) => `<div class="card-subtle px-3 py-2"><strong class="text-primary">${esc(s.name)}</strong> <span class="text-muted tabular-nums">· ${s.distance_from_route_km} km off route</span></div>`).join("")
+          : '<div class="text-muted p-2">No stations found along this route.</div>';
+        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, list, coords);
+      } else showToast(j.error || "On-route search failed.", "danger");
+    } catch { showToast("On-route search service unreachable.", "danger"); }
+    finally { btn.disabled = false; }
   };
 
   $("openAddTripBtn").onclick = () => $("tripModal").classList.remove("hidden");
@@ -1544,14 +1591,21 @@ function wireEvents() {
   $("tripForm").onsubmit = async (e) => {
     e.preventDefault();
     const res = await smartWrite("/api/trips", "POST", { title: $("tripTitle").value, start_name: $("tripStartName").value, end_name: $("tripEndName").value, start_time: $("tripStartTime").value || undefined, end_time: $("tripEndTime").value || undefined, distance_km: Number($("tripDistKm").value), duration_min: Number($("tripDurMin").value || 0), trip_cost: $("tripCost").value || 0, category_id: Number($("tripCategory").value || 1), notes: $("tripNotes").value }, showToast);
+    if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save trip.", "danger"); return; }
     $("tripModal").classList.add("hidden"); $("tripForm").reset();
     if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Trip saved.", "success"); }
   };
   $("saveJourneyMetaBtn").onclick = async () => {
     if (!state.selectedTrip) return;
-    await fetch(`/api/journeys/${state.selectedTrip.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: state.selectedTrip.source, label: $("journeyLabelInput").value, title: $("journeyLabelInput").value, notes: $("journeyNotesInput").value }) });
-    showToast("Trip notes saved.", "success");
-    fetchDashboard();
+    const btn = $("saveJourneyMetaBtn");
+    btn.disabled = true;
+    try {
+      const r = await fetch(`/api/journeys/${state.selectedTrip.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: state.selectedTrip.source, label: $("journeyLabelInput").value, title: $("journeyLabelInput").value, notes: $("journeyNotesInput").value }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) { showToast("Trip notes saved.", "success"); if (j.dashboard) applyDashboard(j.dashboard); else fetchDashboard(); }
+      else showToast(j.error || "Could not save trip notes.", "danger");
+    } catch { showToast("Network error saving trip notes.", "danger"); }
+    finally { btn.disabled = false; }
   };
   $("deleteTripBtn").onclick = async () => {
     if (!state.selectedTrip || state.selectedTrip.source === "bluelink") return;
@@ -1561,17 +1615,24 @@ function wireEvents() {
 
   $("docForm").onsubmit = async (e) => {
     e.preventDefault();
-    const fd = new FormData();
-    fd.append("title", $("docTitle").value); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
-    fd.append("issue_date", $("docIssue").value); fd.append("expiry_date", $("docExpiry").value); fd.append("notes", $("docNotes").value);
-    if ($("docFile").files[0]) fd.append("file", $("docFile").files[0]);
-    const r = await fetch("/api/documents", { method: "POST", body: fd });
-    if (r.ok) { $("docForm").reset(); applyDashboard((await r.json()).dashboard); showToast("Document saved to Glovebox.", "success"); }
-    else { const j = await r.json(); showToast(j.error || "Upload failed.", "danger"); }
+    const btn = $("docForm").querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const fd = new FormData();
+      fd.append("title", $("docTitle").value); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
+      fd.append("issue_date", $("docIssue").value); fd.append("expiry_date", $("docExpiry").value); fd.append("notes", $("docNotes").value);
+      if ($("docFile").files[0]) fd.append("file", $("docFile").files[0]);
+      const r = await fetch("/api/documents", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) { $("docForm").reset(); applyDashboard(j.dashboard); showToast("Document saved to Glovebox.", "success"); }
+      else showToast(j.error || "Upload failed.", "danger");
+    } catch { showToast("Document upload failed — check connection.", "danger"); }
+    finally { if (btn) btn.disabled = false; }
   };
   $("tyreForm").onsubmit = async (e) => {
     e.preventDefault();
     const res = await smartWrite("/api/tyres", "POST", { event_type: $("tyreEventType").value, odometer_km: $("tyreOdo").value || state.data.latest?.odometer_km, fl_psi: $("tyreFL").value, fr_psi: $("tyreFR").value, rl_psi: $("tyreRL").value, rr_psi: $("tyreRR").value, spare_psi: $("tyreSpare").value, fl_tread_mm: $("treadFL").value, fr_tread_mm: $("treadFR").value, rl_tread_mm: $("treadRL").value, rr_tread_mm: $("treadRR").value, notes: $("tyreNotes").value }, showToast);
+    if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save tyre log.", "danger"); return; }
     $("tyreForm").reset();
     if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Tyre log saved.", "success"); }
   };
@@ -1586,7 +1647,13 @@ function wireEvents() {
     if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast(`Loaded ${j.added ?? 0} default reminder(s).`, "success"); }
     else showToast(j.error || "Could not seed reminders.", "danger");
   });
-  $("reminderForm").onsubmit = async (e) => { e.preventDefault(); const res = await smartWrite("/api/reminders", "POST", { title: $("remTitle").value, category: $("remCategory").value, due_odo_km: $("remDueOdo").value || null, due_date: $("remDueDate").value || null, repeat_km: $("remRepKm").value || 0, repeat_months: $("remRepMo").value || 0, notes: $("remNotes").value }, showToast); $("reminderForm").reset(); if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Reminder created.", "success"); } };
+  $("reminderForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const res = await smartWrite("/api/reminders", "POST", { title: $("remTitle").value, category: $("remCategory").value, due_odo_km: $("remDueOdo").value || null, due_date: $("remDueDate").value || null, repeat_km: $("remRepKm").value || 0, repeat_months: $("remRepMo").value || 0, notes: $("remNotes").value }, showToast);
+    if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not create reminder.", "danger"); return; }
+    $("reminderForm").reset();
+    if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Reminder created.", "success"); }
+  };
   $("openAddVehicleBtn").onclick = () => {
     $("vehEditId").value = "";
     $("vehicleModalTitle").textContent = "Add Vehicle";
@@ -1607,8 +1674,31 @@ function wireEvents() {
     else { const j = await r.json().catch(() => ({})); showToast(j.error || "Vehicle save failed.", "danger"); }
   };
 
-  $("importFuelioBtn").onclick = async () => { const f = $("fuelioCsvFile").files[0]; if (!f) return; const fd = new FormData(); fd.append("file", f); const r = await fetch("/api/fuelio/import", { method: "POST", body: fd }); const j = await r.json(); if (r.ok) { applyDashboard(j.dashboard); showToast(`Imported ${j.counts.refuels_imported} fill-ups, ${j.counts.trips_imported} trips.`, "success"); } else showToast(j.error, "danger"); };
-  $("restoreZipBtn").onclick = async () => { const f = $("restoreZipFile").files[0]; if (!f || !confirm("Restore from this ZIP backup? Current DB will be backed up safely first.")) return; const fd = new FormData(); fd.append("file", f); const r = await fetch("/api/backup/restore", { method: "POST", body: fd }); const j = await r.json(); if (r.ok) { applyDashboard(j.dashboard); showToast(`Restored! Safety backup: ${j.safety_backup}`, "success"); } else showToast(j.error, "danger"); };
+  $("importFuelioBtn").onclick = async () => {
+    const f = $("fuelioCsvFile").files[0];
+    if (!f) return showToast("Choose a CSV backup file first.", "warning");
+    const btn = $("importFuelioBtn"); btn.disabled = true;
+    try {
+      const fd = new FormData(); fd.append("file", f);
+      const r = await fetch("/api/fuelio/import", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) { applyDashboard(j.dashboard); showToast(`Imported ${j.counts.refuels_imported} fill-ups, ${j.counts.trips_imported} trips.`, "success"); }
+      else showToast(j.error || "Import failed.", "danger");
+    } finally { btn.disabled = false; }
+  };
+  $("restoreZipBtn").onclick = async () => {
+    const f = $("restoreZipFile").files[0];
+    if (!f) return showToast("Choose a .zip backup archive first.", "warning");
+    if (!confirm("Restore from this ZIP backup? Current DB will be backed up safely first.")) return;
+    const btn = $("restoreZipBtn"); btn.disabled = true;
+    try {
+      const fd = new FormData(); fd.append("file", f);
+      const r = await fetch("/api/backup/restore", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) { applyDashboard(j.dashboard); showToast(`Restored! Safety backup: ${j.safety_backup}`, "success"); }
+      else showToast(j.error || "Restore failed.", "danger");
+    } finally { btn.disabled = false; }
+  };
 
   $("openTrashBtn").onclick = openTrash;
   $("closeTrashBtn").onclick = () => $("trashModal").classList.add("hidden");
