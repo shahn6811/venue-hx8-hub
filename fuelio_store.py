@@ -42,6 +42,16 @@ def _opt_nonneg(payload: Dict[str, Any], key: str) -> Optional[float]:
     return f
 
 
+def _opt_coord(payload: Dict[str, Any], key: str, lo: float, hi: float) -> Optional[float]:
+    val = payload.get(key)
+    if val in (None, ""):
+        return None
+    f = float(val)
+    if not math.isfinite(f) or not (lo <= f <= hi):
+        raise ValueError(f"{key} must be a finite number between {lo} and {hi}.")
+    return f
+
+
 def _csv_safe(val: Any) -> Any:
     if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + val
@@ -906,6 +916,10 @@ class FuelioStore:
             yir_timed_trips = [t for t in yir_trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
             yir_costs = [c for c in costs if c["event_time"].startswith(yir_year) and not c["is_income"]]
             yir_effs = [r["computed_kml"] for r in yir_fills if r.get("computed_kml")]
+            yir_cycles = [r for r in yir_fills if r.get("computed_kml") is not None and r.get("cycle_distance_km") and r.get("cycle_liters")]
+            yir_cycle_l = sum(r["cycle_liters"] for r in yir_cycles)
+            yir_avg_kml = round(sum(r["cycle_distance_km"] for r in yir_cycles) / yir_cycle_l, 2) if yir_cycle_l > 0 else weighted_avg_kml
+            yir_prices = [r["price_per_l"] for r in yir_fills if r.get("price_per_l")]
             longest_trip = max(yir_trips, key=lambda x: x["distance_km"], default=None)
             top_station = visited_stations[0]["name"] if visited_stations else None
             year_in_review = {
@@ -919,12 +933,12 @@ class FuelioStore:
                 "trip_distance_km": round(sum(t["distance_km"] for t in yir_trips), 1),
                 "trip_duration_min": round(sum(t["duration_min"] for t in yir_timed_trips), 1),
                 "odo_distance_km": span_km,
-                "avg_kml": weighted_avg_kml,
+                "avg_kml": yir_avg_kml,
                 "best_kml": round(max(yir_effs), 2) if yir_effs else None,
                 "worst_kml": round(min(yir_effs), 2) if yir_effs else None,
-                "avg_price_l": round(sum(r["price_per_l"] for r in yir_fills if r.get("price_per_l")) / max(1, sum(1 for r in yir_fills if r.get("price_per_l"))), 2) if yir_fills else None,
-                "cheapest_price_l": round(min((r["price_per_l"] for r in yir_fills if r.get("price_per_l")), default=0.0), 2),
-                "priciest_price_l": round(max((r["price_per_l"] for r in yir_fills if r.get("price_per_l")), default=0.0), 2),
+                "avg_price_l": round(sum(yir_prices) / len(yir_prices), 2) if yir_prices else None,
+                "cheapest_price_l": round(min(yir_prices), 2) if yir_prices else None,
+                "priciest_price_l": round(max(yir_prices), 2) if yir_prices else None,
                 "longest_trip": {"title": longest_trip["title"], "distance_km": longest_trip["distance_km"], "date": longest_trip["start_time"]} if longest_trip else None,
                 "favorite_station": top_station,
             }
@@ -1179,9 +1193,11 @@ class FuelioStore:
         missed_prev = 1 if payload.get("missed_prev") in (True, 1, "1", "true") else 0
         f_type = str(payload.get("fuel_type") or "Petrol").strip()
         w_temp = float(payload["weather_temp_c"]) if payload.get("weather_temp_c") not in (None, "") else None
+        if w_temp is not None and not math.isfinite(w_temp):
+            raise ValueError("weather_temp_c must be a finite number.")
         w_desc = (payload.get("weather_desc") or "").strip() or None
-        lat = float(payload["lat"]) if payload.get("lat") not in (None, "") else None
-        lon = float(payload["lon"]) if payload.get("lon") not in (None, "") else None
+        lat = _opt_coord(payload, "lat", -90.0, 90.0)
+        lon = _opt_coord(payload, "lon", -180.0, 180.0)
         station = (payload.get("station") or "").strip() or None
         city = (payload.get("city") or "").strip() or None
         notes = (payload.get("notes") or "").strip() or None
@@ -1250,8 +1266,8 @@ class FuelioStore:
         cat_id = int(payload.get("category_id") or 1)
         is_income = 1 if payload.get("is_income") in (True, 1, "1", "true") else 0
         notes = (payload.get("notes") or "").strip() or None
-        rep_odo = int(payload["repeat_odo"]) if payload.get("repeat_odo") not in (None, "") else 0
-        rep_mo = int(payload["repeat_months"]) if payload.get("repeat_months") not in (None, "") else 0
+        rep_odo = max(0, int(payload["repeat_odo"])) if payload.get("repeat_odo") not in (None, "") else 0
+        rep_mo = max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0
         rem_odo = _opt_nonneg(payload, "remind_odo")
         rem_date = (payload.get("remind_date") or "").strip() or None
         vid = int(payload.get("vehicle_id") or 1)
@@ -1387,8 +1403,8 @@ class FuelioStore:
                         title, payload.get("category") or "Service",
                         due_odo,
                         (payload.get("due_date") or "").strip() or None,
-                        int(payload["repeat_km"]) if payload.get("repeat_km") not in (None, "") else 0,
-                        int(payload["repeat_months"]) if payload.get("repeat_months") not in (None, "") else 0,
+                        max(0, int(payload["repeat_km"])) if payload.get("repeat_km") not in (None, "") else 0,
+                        max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0,
                         1 if payload.get("completed") in (True, 1, "1", "true") else 0,
                         (payload.get("notes") or "").strip() or None,
                         reminder_id,
@@ -1407,8 +1423,8 @@ class FuelioStore:
                         int(payload.get("vehicle_id") or 1), title, payload.get("category") or "Service",
                         due_odo,
                         (payload.get("due_date") or "").strip() or None,
-                        int(payload["repeat_km"]) if payload.get("repeat_km") not in (None, "") else 0,
-                        int(payload["repeat_months"]) if payload.get("repeat_months") not in (None, "") else 0,
+                        max(0, int(payload["repeat_km"])) if payload.get("repeat_km") not in (None, "") else 0,
+                        max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0,
                         (payload.get("notes") or "").strip() or None,
                         _now_str(),
                     ),
@@ -1424,15 +1440,17 @@ class FuelioStore:
         name = str(payload.get("name") or "").strip()
         if not name:
             raise ValueError("Station name required.")
+        lat = _opt_coord(payload, "lat", -90.0, 90.0)
+        lon = _opt_coord(payload, "lon", -180.0, 180.0)
+        last_price = _opt_nonneg(payload, "last_price_l")
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO fav_stations (name, brand, lat, lon, address, notes, last_price_l, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     name, payload.get("brand"),
-                    float(payload["lat"]) if payload.get("lat") not in (None, "") else None,
-                    float(payload["lon"]) if payload.get("lon") not in (None, "") else None,
+                    lat, lon,
                     payload.get("address"), payload.get("notes"),
-                    float(payload["last_price_l"]) if payload.get("last_price_l") not in (None, "") else None,
+                    last_price,
                     _now_str(),
                 ),
             )
@@ -1499,8 +1517,10 @@ class FuelioStore:
         name = str(payload.get("name") or "").strip()
         if not name or payload.get("lat") is None or payload.get("lon") is None:
             raise ValueError("name, lat, and lon are required.")
-        lat = float(payload["lat"])
-        lon = float(payload["lon"])
+        lat = _opt_coord(payload, "lat", -90.0, 90.0)
+        lon = _opt_coord(payload, "lon", -180.0, 180.0)
+        if lat is None or lon is None:
+            raise ValueError("lat and lon are required.")
         radius_m = max(50, min(5000, int(payload.get("radius_m") or 250)))
         cat = str(payload.get("category") or "place").strip()
         with self._lock, self._connect() as conn:

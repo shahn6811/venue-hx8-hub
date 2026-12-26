@@ -38,9 +38,9 @@ export async function getQueueCount() {
 }
 
 export async function flushQueue(onSynced) {
-  if (!navigator.onLine) return 0;
+  if (!navigator.onLine) return { synced: 0, dropped: 0, authExpired: false };
   const db = await openDB();
-  if (!db) return 0;
+  if (!db) return { synced: 0, dropped: 0, authExpired: false };
   const items = await new Promise((resolve) => {
     const tx = db.transaction(STORE, "readonly");
     const req = tx.objectStore(STORE).getAll();
@@ -48,6 +48,15 @@ export async function flushQueue(onSynced) {
     req.onerror = () => resolve([]);
   });
   let synced = 0;
+  let dropped = 0;
+  let authExpired = false;
+  const removeItem = (id) =>
+    new Promise((resolve) => {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
   for (const item of items) {
     try {
       const r = await fetch(item.url, {
@@ -56,19 +65,22 @@ export async function flushQueue(onSynced) {
         body: JSON.stringify(item.body),
       });
       if (r.ok) {
-        await new Promise((resolve) => {
-          const tx = db.transaction(STORE, "readwrite");
-          tx.objectStore(STORE).delete(item.id);
-          tx.oncomplete = () => resolve();
-        });
+        await removeItem(item.id);
         synced += 1;
+      } else if (r.status === 401) {
+        authExpired = true;
+        break;
+      } else if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) {
+        // Drop permanently invalid 4xx items so one bad record cannot poison the queue forever.
+        await removeItem(item.id);
+        dropped += 1;
       }
     } catch {
       break;
     }
   }
   if (synced > 0 && onSynced) onSynced(synced);
-  return synced;
+  return { synced, dropped, authExpired };
 }
 
 export async function smartWrite(url, method, bodyObj, onBanner) {
@@ -83,7 +95,7 @@ export async function smartWrite(url, method, bodyObj, onBanner) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyObj),
     });
-    const json = await resp.json();
+    const json = await resp.json().catch(() => ({}));
     return { ok: resp.ok, status: resp.status, json };
   } catch {
     await enqueueWrite(url, method, bodyObj);

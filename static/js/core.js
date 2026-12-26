@@ -74,8 +74,10 @@ export function fmtDur(min) {
 }
 
 export function fmtINR(v) {
-  if (v === null || v === undefined) return "—";
-  return `₹${Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  if (v === null || v === undefined || v === "") return "—";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  return `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
 export function monthLabel(ym) {
@@ -87,8 +89,10 @@ export function monthLabel(ym) {
 
 export function relativeAge(ts) {
   if (!ts) return "no data";
-  const d = new Date(String(ts).replace(" ", "T") + "+05:30");
-  if (Number.isNaN(d.getTime())) return ts;
+  const raw = String(ts).trim().replace(" ", "T");
+  const hasTz = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw);
+  const d = new Date(hasTz ? raw : `${raw}+05:30`);
+  if (Number.isNaN(d.getTime())) return String(ts);
   const sec = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
   if (sec < 60) return `${sec}s ago`;
   if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;

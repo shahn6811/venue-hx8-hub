@@ -53,8 +53,18 @@
         });
         if (r.ok) {
           pushed += 1;
-          document.getElementById("count").textContent = `Points pushed: ${pushed}`;
+          const ts = new Date().toLocaleTimeString();
+          document.getElementById("count").textContent = `Points pushed: ${pushed} · Last ${ts}`;
           document.getElementById("status").textContent = "Logging live GPS (active)";
+        } else if (r.status === 401) {
+          document.getElementById("status").textContent = "Session expired — sign in on the main dashboard first.";
+          if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+          watchId = null;
+          document.getElementById("startBtn").disabled = false;
+          document.getElementById("stopBtn").disabled = true;
+        } else {
+          const j = await r.json().catch(() => ({}));
+          document.getElementById("status").textContent = `Push failed (${r.status}): ${j.error || "Check server"}`;
         }
       } catch (e) {
         document.getElementById("status").textContent = `Push error: ${e.message}`;

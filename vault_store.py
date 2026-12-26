@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import json
+import math
 from pathlib import Path
 import sqlite3
 import threading
@@ -114,7 +115,12 @@ class CarSuperAppStore:
     def save_tyre_log(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         def _f(k: str) -> Optional[float]:
             v = payload.get(k)
-            return float(v) if v not in (None, "") else None
+            if v in (None, ""):
+                return None
+            f = float(v)
+            if not math.isfinite(f) or f < 0:
+                raise ValueError(f"{k} must be a non-negative finite number.")
+            return f
         ev_time = str(payload.get("event_time") or _now_str()).strip()
         if len(ev_time) == 16:
             ev_time += ":00"

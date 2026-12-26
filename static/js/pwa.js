@@ -37,12 +37,20 @@ export function initPWA(onSyncComplete) {
     } else if (q > 0) {
       offBadge.classList.remove("hidden");
       offBadge.textContent = `Syncing ${q}…`;
-      await flushQueue((n) => {
+      const res = await flushQueue((n) => {
         showBanner(`Synced ${n} offline change(s)!`, "success");
         if (onSyncComplete) onSyncComplete();
       });
+      if (res?.dropped > 0) {
+        showBanner(`Skipped ${res.dropped} invalid offline change(s).`, "warning");
+      }
+      if (res?.authExpired) {
+        offBadge.textContent = `${q} pending (sign in)`;
+        return;
+      }
       const left = await getQueueCount();
       if (left === 0) offBadge.classList.add("hidden");
+      else offBadge.textContent = `${left} pending`;
     } else {
       offBadge.classList.add("hidden");
     }
