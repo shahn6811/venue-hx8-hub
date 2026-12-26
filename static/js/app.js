@@ -7,7 +7,7 @@ import { invalidateMap, renderFuelMap, renderJourneyPlaybackMap, renderOverviewM
 import { loadAndRenderTimeline } from "./timeline.js";
 import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
-import { renderFeaturesPanel, wireFeaturesEvents } from "./features.js";
+import { renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
 import { renderGuidePage, wireGuideEvents } from "./guide.js";
 
 let currentRoutePoints = [];
@@ -986,7 +986,7 @@ function renderReports() {
   ].map(([l, v]) => `<div class="rounded-xl p-3" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.10)"><div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">${esc(l)}</div><div class="text-base font-semibold text-white tabular-nums mt-0.5">${esc(v)}</div></div>`).join("");
   const bk = state.data.backups || {};
   $("backupStatusSummary").textContent = `Schema v${bk.schema_version} · Integrity: ${bk.integrity} · DB: ${(bk.db_size_bytes / 1024).toFixed(1)} KB · Daily: ${bk.daily_count} · Weekly ZIP: ${bk.weekly_count}`;
-  updateCalculator();
+  runMultiCalc();
   $("eventsTimeline").innerHTML = (state.data.events || []).map((ev) => `
     <div class="card-subtle px-3 py-2">
       <div class="flex justify-between text-[10.5px] text-muted"><span class="uppercase font-semibold tracking-wide">${esc(ev.event_type)}</span><span class="tabular-nums">${esc(ev.event_time)}</span></div>
@@ -1042,17 +1042,6 @@ async function loadSnapshotsPage() {
     $("rawModal").classList.remove("hidden");
   });
   applyPrivacyMaskToDom();
-}
-
-function updateCalculator() {
-  const dist = Math.max(0, Number($("calcDist").value) || 0), eff = Math.max(0.1, Number($("calcEff").value) || 1), price = Math.max(0, Number($("calcPrice").value) || 0), ppl = Math.max(1, Number($("calcPeople").value) || 1);
-  const L = dist / eff, tot = L * price;
-  $("calcOutput").innerHTML = [
-    statusTile("Fuel", fmtVol(L, 2), true),
-    statusTile("Total", fmtINR(tot), true),
-    statusTile(state.unit === "imperial" ? "₹/mi" : "₹/km", fmtCostPerDist(dist > 0 ? tot / dist : 0), true),
-    statusTile(`÷${ppl}`, fmtINR(tot / ppl), true),
-  ].join("");
 }
 
 function openRefuelModal(row = null, isDraft = false) {
@@ -1385,7 +1374,6 @@ function wireEvents() {
   $("snapshotSearchInput").oninput = debounce(() => { state.snapOffset = 0; loadSnapshotsPage(); }, 200);
   $("snapPrevBtn").onclick = () => { state.snapOffset = Math.max(0, state.snapOffset - 40); loadSnapshotsPage(); };
   $("snapNextBtn").onclick = () => { state.snapOffset += 40; loadSnapshotsPage(); };
-  ["calcDist", "calcEff", "calcPrice", "calcPeople"].forEach((id) => $(id).oninput = updateCalculator);
 
   $("tlKindSelect").onchange = (e) => { state.timelineKind = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
   $("tlGroupSelect").onchange = (e) => { state.timelineGroup = e.target.value; state.timelineOffset = 0; refreshTimeline(); };

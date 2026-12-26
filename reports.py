@@ -191,7 +191,7 @@ def render_report_html(
 
     if kind == "sellers":
         doc_rows = "".join(
-            f"<tr><td>{e(str(d.get('doc_type','')).upper())}</td><td>{e(str(d.get('title','')))}</td><td>{e(str(d.get('expiry_date') or '—'))}</td><td><span class='pill {'ok' if d.get('status')=='valid' else 'warn'}'>{e(str(d.get('status') or 'saved').upper())}</span></td></tr>"
+            f"<tr><td>{e(str(d.get('doc_type','')).upper())}</td><td>{e(str(d.get('title','')))}</td><td>{e(str(d.get('expiry_date') or '—'))}</td><td><span class='pill {'ok' if d.get('status') in ('valid', 'ok') else 'warn'}'>{e(str(d.get('status') or 'saved').upper())}</span></td></tr>"
             for d in docs
         ) or "<tr><td colspan='4'>No documents attached yet.</td></tr>"
         body = f"""

@@ -274,6 +274,38 @@ export function buildDemoDashboard() {
         by_day: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day, i) => ({ day, distance_km: [120, 95, 110, 140, 165, 210, 180][i] })),
       },
       merge_suggestions: [],
+      battery_forecast: { current_pct: 89, warning_threshold_pct: 65, drop_pct_per_day: 0.9, days_to_warning: 26, segments_analyzed: 4, health_status: "Healthy" },
+      city_highway_split: {
+        total_classified_km: 190.8,
+        modes: [
+          { key: "city", label: "City (<25 km/h)", trips: 1, distance_km: 14.2, pct: 7, avg_kml: 11.4 },
+          { key: "mixed", label: "Mixed (25–48 km/h)", trips: 1, distance_km: 34.6, pct: 18, avg_kml: 13.8 },
+          { key: "highway", label: "Highway (≥48 km/h)", trips: 1, distance_km: 142.0, pct: 75, avg_kml: 15.1 },
+        ],
+      },
     },
+    feature_flags: {
+      smart_insights: true, battery_forecast: true, city_highway_split: true, parking_note: true,
+      receipt_parser: true, fastag_webhook: true, trip_planner: true, trip_split: true,
+      costs_tab: true, stations_tab: true, emergency_card: true, valet_guard: true,
+      service_brief: true, home_widget: true, app_lock: true, offsite_backups: true,
+      report_center: true, route_planner: true,
+    },
+    feature_registry: [
+      { key: "smart_insights", label: "Smart Insights Tab", group: "Analytics", description: "Real vs MID range, refuel predictor, drift score & heatmaps.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "battery_forecast", label: "12V Discharge Forecast", group: "Analytics", description: "Self-discharge %/day from ≥6h parked segments.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "city_highway_split", label: "City vs Highway Split", group: "Analytics", description: "Classify trips into City, Mixed & Highway driving.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "report_center", label: "Report Center (8 PDF/CSV)", group: "Tools", description: "Seller's, TCO, Trip Log, Annual, Efficiency & Maintenance reports.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "route_planner", label: "A → B Route Planner", group: "Tools", description: "Free OSRM road route, fuel cost & highway pumps.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "valet_guard", label: "Valet / Service Guard", group: "Safety", description: "Speed cap & geofence alerts with 0 extra car wakes.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "parking_note", label: "Offline Parking Pillar", group: "Safety", description: "Save mall level/pillar & parking meter timer offline.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "emergency_card", label: "Offline Emergency Card", group: "Safety", description: "1-tap RSA, insurer, towing & ICE contacts.", default: true, applies_to: "Web + Mobile", enabled: true },
+      { key: "fastag_webhook", label: "FASTag SMS Webhook", group: "Automations", description: "Auto-log toll debits forwarded from phone shortcuts.", default: true, applies_to: "Web + Mobile", enabled: true },
+    ],
+    parking_note: { pillar: "B2 · Pillar 14", note: "Near North Lift (Demo)", timer_ends_at: new Date(now.getTime() + 90 * 60000).toISOString() },
+    emergency_card: { rsa_name: "Hyundai Road Side Assistance", rsa_phone: "1800-11-4645", insurer_name: "Demo General Insurance", insurer_phone: "1800-100-200", policy_number: "DEMO-POL-2026", towing_phone: "1800-11-4645", ice_name: "Emergency Contact", ice_phone: "+91-90000-00000", blood_group: "O+" },
+    valet_mode: { enabled: false, max_speed_kmh: 60, radius_m: 500, alerts: [] },
+    fastag_webhook: { configured: false, recent_count: 1 },
+    ownership_value: { purchase_price_inr: 1350000, current_value_inr: 1180000 },
   };
 }

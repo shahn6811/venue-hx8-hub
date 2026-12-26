@@ -38,6 +38,75 @@ export function applyFeatureFlags(flags) {
       el.classList.toggle("hidden", !flags[key]);
     }
   });
+  // If the user just disabled the tab they are currently viewing, return to Home cleanly.
+  if (state.activeTab && tabMap[state.activeTab] && flags[tabMap[state.activeTab]] === false) {
+    document.querySelector('[data-tab="overview"]')?.click();
+  }
+}
+
+export function openFeaturesSubTab(sub = "flags") {
+  document.querySelector('[data-tab="features"]')?.click();
+  const target = ["flags", "tools", "safety", "automations"].includes(sub) ? sub : "flags";
+  document.querySelectorAll("[data-feat-sub]").forEach((b) => b.classList.toggle("active", b.dataset.featSub === target));
+  ["flags", "tools", "safety", "automations"].forEach((s) => $(`featSub-${s}`)?.classList.toggle("hidden", s !== target));
+  if (target === "automations") void loadFastagWebhookUrl();
+}
+
+let fastagUrlLoaded = false;
+async function loadFastagWebhookUrl(force = false) {
+  if (state.data?.demo_mode) return;
+  if (fastagUrlLoaded && !force) return;
+  const input = $("fastagUrlOut");
+  if (!input) return;
+  try {
+    const r = await fetch("/api/webhooks/fastag/config");
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j.configured && j.webhook_url) {
+      input.value = j.webhook_url;
+    }
+    fastagUrlLoaded = true;
+  } catch {}
+}
+
+export function runMultiCalc() {
+  const mode = $("calcMode")?.value || "cost";
+  const d = Math.max(0, Number($("calcDist")?.value || 0));
+  const rawEff = Number($("calcEff")?.value || 0);
+  const eff = rawEff > 0 ? rawEff : 0;
+  const pr = Math.max(0, Number($("calcPrice")?.value || 0));
+  const ppl = Math.max(1, Number($("calcPeople")?.value || 1));
+  const out = $("calcOutput");
+  if (!out) return;
+  if (mode === "range") {
+    if ($("calcDistLbl")) $("calcDistLbl").textContent = "Fuel Available (L)";
+    if ($("calcEffLbl")) $("calcEffLbl").textContent = "Efficiency (km/L)";
+    const maxKm = d * eff;
+    out.innerHTML = `
+      <div class="card-subtle p-2.5"><div class="micro-label">Max Range</div><strong class="text-primary tabular-nums">${maxKm.toFixed(0)} km</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Est. Cost</div><strong class="text-primary tabular-nums">${fmtINR(d * pr)}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Reserve 15%</div><strong class="text-primary tabular-nums">${(maxKm * 0.85).toFixed(0)} km</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Efficiency</div><strong class="text-primary tabular-nums">${eff > 0 ? `${eff.toFixed(2)} km/L` : "—"}</strong></div>`;
+  } else if (mode === "econ") {
+    if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
+    if ($("calcEffLbl")) $("calcEffLbl").textContent = "Fuel Used (L)";
+    const kml = eff > 0 ? d / eff : 0;
+    out.innerHTML = `
+      <div class="card-subtle p-2.5"><div class="micro-label">Consumption</div><strong class="text-ok tabular-nums">${kml > 0 ? `${kml.toFixed(2)} km/L` : "—"}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">L / 100 km</div><strong class="text-primary tabular-nums">${kml > 0 ? (100 / kml).toFixed(1) : "—"}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Total Cost</div><strong class="text-primary tabular-nums">${fmtINR(eff * pr)}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary tabular-nums">${d > 0 ? `₹${((eff * pr) / d).toFixed(2)}` : "—"}</strong></div>`;
+  } else {
+    if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
+    if ($("calcEffLbl")) $("calcEffLbl").textContent = "Efficiency (km/L)";
+    const lit = eff > 0 ? d / eff : 0;
+    const tot = lit * pr;
+    out.innerHTML = `
+      <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Fuel Needed" : "Total Cost"}</div><strong class="text-ok tabular-nums">${mode === "fuel" ? `${lit.toFixed(2)} L` : fmtINR(tot)}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Total Cost" : "Fuel Needed"}</div><strong class="text-primary tabular-nums">${mode === "fuel" ? fmtINR(tot) : `${lit.toFixed(2)} L`}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Per Person</div><strong class="text-primary tabular-nums">${fmtINR(tot / ppl)}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary tabular-nums">${d > 0 ? `₹${(tot / d).toFixed(2)}` : "—"}</strong></div>`;
+  }
 }
 
 function formatTimerLeft(isoStr) {
@@ -103,7 +172,10 @@ export function renderHomeSmartStrip(data) {
   host.innerHTML = parts.join("");
   host.classList.toggle("hidden", parts.length === 0);
   host.querySelectorAll("[data-open-features]").forEach((b) => {
-    b.onclick = () => document.querySelector('[data-tab="features"]')?.click();
+    b.onclick = () => {
+      const target = b.dataset.openFeatures;
+      openFeaturesSubTab(target === "valet" || target === "parking" ? "safety" : "flags");
+    };
   });
 }
 
@@ -249,6 +321,9 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
     $("fastagStatusBadge").textContent = data.fastag_webhook?.configured ? "KEY READY" : "NOT SET";
     $("fastagStatusBadge").className = `badge ${data.fastag_webhook?.configured ? "badge-ok" : ""}`;
   }
+  if (data.fastag_webhook?.configured && !$("fastagUrlOut")?.value) {
+    void loadFastagWebhookUrl();
+  }
 
   // Ownership depreciation inputs
   const ov = data.ownership_value || {};
@@ -263,6 +338,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       const sub = btn.dataset.featSub;
       document.querySelectorAll("[data-feat-sub]").forEach((b) => b.classList.toggle("active", b.dataset.featSub === sub));
       ["flags", "tools", "safety", "automations"].forEach((s) => $(`featSub-${s}`)?.classList.toggle("hidden", s !== sub));
+      if (sub === "automations") void loadFastagWebhookUrl();
     });
   });
 
@@ -344,14 +420,33 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     }
   });
 
-  // FASTag webhook key & test
+  // FASTag webhook key, copy & test
   $("fastagRotateKeyBtn")?.addEventListener("click", async () => {
-    const r = await fetch("/api/webhooks/fastag/rotate-key", { method: "POST" });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok) {
-      if ($("fastagUrlOut")) $("fastagUrlOut").value = j.webhook_url || "";
-      if ($("fastagStatusBadge")) { $("fastagStatusBadge").textContent = "KEY READY"; $("fastagStatusBadge").className = "badge badge-ok"; }
-      showToast("Generated new FASTag webhook URL.", "success");
+    const btn = $("fastagRotateKeyBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/webhooks/fastag/rotate-key", { method: "POST" });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) {
+        fastagUrlLoaded = true;
+        if ($("fastagUrlOut")) $("fastagUrlOut").value = j.webhook_url || "";
+        if ($("fastagStatusBadge")) { $("fastagStatusBadge").textContent = "KEY READY"; $("fastagStatusBadge").className = "badge badge-ok"; }
+        showToast("Generated new FASTag webhook URL.", "success");
+      } else {
+        showToast(j.error || "Could not generate key.", "danger");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+  $("fastagCopyUrlBtn")?.addEventListener("click", async () => {
+    const url = ($("fastagUrlOut")?.value || "").trim();
+    if (!url) return showToast("Generate a webhook key first.", "warning");
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("FASTag webhook URL copied!", "success");
+    } catch {
+      showToast("Select the URL field to copy manually.", "warning");
     }
   });
   $("fastagTestBtn")?.addEventListener("click", async () => {
@@ -376,64 +471,76 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   $("runTripPlanBtn")?.addEventListener("click", async () => {
     const dist = Number($("planDistKm")?.value || 0);
     if (!dist || dist <= 0) return showToast("Enter trip distance in km.", "warning");
-    const r = await fetch("/api/trip-planner", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        distance_km: dist,
-        round_trip: Boolean($("planRoundTrip")?.checked),
-        buffer_pct: Number($("planBufferPct")?.value || 15),
-      }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.plan) return showToast(j.error || "Planner failed.", "danger");
-    const p = j.plan;
-    const badgeCls = p.verdict === "go" ? "badge-ok" : p.verdict === "top_up" ? "badge-warn" : "badge-danger";
-    if ($("tripPlanResult")) {
-      $("tripPlanResult").innerHTML = `
-        <div class="card-subtle p-3.5 space-y-2 text-xs">
-          <div class="flex flex-wrap justify-between items-center gap-2">
-            <span class="badge ${badgeCls}">${esc(p.verdict_label)}</span>
-            <span class="text-muted tabular-nums">${p.total_km} km @ ${p.avg_kml_used} km/L</span>
-          </div>
-          <div class="grid grid-cols-3 gap-2 tabular-nums">
-            <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
-            <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
-            <div><div class="text-[10px] text-muted uppercase">Arrival Left</div><strong class="text-primary">${p.arrival_fuel_l} L (${p.arrival_fuel_pct}%)</strong></div>
-          </div>
-        </div>`;
+    const btn = $("runTripPlanBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/trip-planner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          distance_km: dist,
+          round_trip: Boolean($("planRoundTrip")?.checked),
+          buffer_pct: Number($("planBufferPct")?.value || 15),
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.plan) return showToast(j.error || "Planner failed.", "danger");
+      const p = j.plan;
+      const badgeCls = p.verdict === "go" ? "badge-ok" : p.verdict === "top_up" ? "badge-warn" : "badge-danger";
+      if ($("tripPlanResult")) {
+        $("tripPlanResult").innerHTML = `
+          <div class="card-subtle p-3.5 space-y-2 text-xs">
+            <div class="flex flex-wrap justify-between items-center gap-2">
+              <span class="badge ${badgeCls}">${esc(p.verdict_label)}</span>
+              <span class="text-muted tabular-nums">${p.total_km} km @ ${p.avg_kml_used} km/L</span>
+            </div>
+            <div class="grid grid-cols-3 gap-2 tabular-nums">
+              <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Arrival Left</div><strong class="text-primary">${p.arrival_fuel_l} L (${p.arrival_fuel_pct}%)</strong></div>
+            </div>
+          </div>`;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
   // Road-Trip Cost Split
   $("runSplitBtn")?.addEventListener("click", async () => {
-    const r = await fetch("/api/trips/split", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: $("splitTitle")?.value || "Road Trip",
-        people: Number($("splitPeople")?.value || 2),
-        start_date: $("splitStart")?.value || "",
-        end_date: $("splitEnd")?.value || "",
-        distance_km: Number($("splitDistKm")?.value || 0),
-        extra_tolls_inr: Number($("splitTolls")?.value || 0),
-        fuel_mode: $("splitMode")?.value || "auto",
-      }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.split) return showToast(j.error || "Split failed.", "danger");
-    const sp = j.split;
-    if ($("splitResult")) {
-      $("splitResult").innerHTML = `
-        <div class="card-subtle p-3.5 space-y-2 text-xs">
-          <div class="flex justify-between items-center"><strong class="text-primary text-sm">${fmtINR(sp.per_person_inr)} / person</strong><span class="badge badge-ok tabular-nums">Total ${fmtINR(sp.total_inr)}</span></div>
-          <pre class="whitespace-pre-wrap text-[11px] text-secondary p-2 rounded" style="background:var(--input-bg)">${esc(sp.share_text)}</pre>
-          <button type="button" id="copySplitBtn" class="btn btn-sm btn-primary">Copy WhatsApp Text</button>
-        </div>`;
-      $("copySplitBtn")?.addEventListener("click", async () => {
-        try { await navigator.clipboard.writeText(sp.share_text); showToast("Copied split summary!", "success"); }
-        catch { showToast("Copy failed — select text above.", "warning"); }
+    const btn = $("runSplitBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/trips/split", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: $("splitTitle")?.value || "Road Trip",
+          people: Number($("splitPeople")?.value || 2),
+          start_date: $("splitStart")?.value || "",
+          end_date: $("splitEnd")?.value || "",
+          distance_km: Number($("splitDistKm")?.value || 0),
+          extra_tolls_inr: Number($("splitTolls")?.value || 0),
+          fuel_mode: $("splitMode")?.value || "auto",
+        }),
       });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.split) return showToast(j.error || "Split failed.", "danger");
+      const sp = j.split;
+      if ($("splitResult")) {
+        $("splitResult").innerHTML = `
+          <div class="card-subtle p-3.5 space-y-2 text-xs">
+            <div class="flex justify-between items-center"><strong class="text-primary text-sm">${fmtINR(sp.per_person_inr)} / person</strong><span class="badge badge-ok tabular-nums">Total ${fmtINR(sp.total_inr)}</span></div>
+            <pre class="whitespace-pre-wrap text-[11px] text-secondary p-2 rounded" style="background:var(--input-bg)">${esc(sp.share_text)}</pre>
+            <button type="button" id="copySplitBtn" class="btn btn-sm btn-primary">Copy WhatsApp Text</button>
+          </div>`;
+        $("copySplitBtn")?.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(sp.share_text); showToast("Copied split summary!", "success"); }
+          catch { showToast("Copy failed — select text above.", "warning"); }
+        });
+      }
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
@@ -488,6 +595,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       const qs = new URLSearchParams();
       if ($("rptStart")?.value) qs.set("start", $("rptStart").value);
       if ($("rptEnd")?.value) qs.set("end", $("rptEnd").value);
+      if (kind === "sellers" && $("rptIncludePlate")?.checked) qs.set("include_plate", "1");
       const url = `/api/reports/generate/${encodeURIComponent(kind)}${qs.toString() ? `?${qs.toString()}` : ""}`;
       window.open(url, "_blank", "noopener");
     });
@@ -497,90 +605,63 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   $("runRoutePlanBtn")?.addEventListener("click", async () => {
     const dest = ($("rpDest")?.value || "").trim();
     if (!dest) return showToast("Enter a destination city or address.", "warning");
+    const btn = $("runRoutePlanBtn");
+    if (btn) btn.disabled = true;
     const out = $("routePlanResult");
     if (out) out.innerHTML = '<div class="text-xs text-muted">Calculating road route, ETA &amp; pumps along route…</div>';
-    const r = await fetch("/api/route-planner", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        origin: ($("rpOrigin")?.value || "").trim(),
-        destination: dest,
-        round_trip: Boolean($("rpRoundTrip")?.checked),
-      }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.plan) {
-      if (out) out.innerHTML = "";
-      return showToast(j.error || "Route lookup failed.", "danger");
-    }
-    const p = j.plan;
-    const etaH = Math.floor(j.eta_min / 60);
-    const etaM = j.eta_min % 60;
-    const bCls = p.verdict === "go" ? "badge-ok" : p.verdict === "top_up" ? "badge-warn" : "badge-danger";
-    const stHtml = (j.stations || []).map((s) => `
-      <div class="card-subtle px-3 py-2 flex justify-between items-center text-xs gap-2">
-        <span class="truncate text-primary font-medium">${esc(s.name)}</span>
-        <span class="text-muted tabular-nums shrink-0">${s.distance_from_route_km ?? s.distance_km ?? "?"} km off route</span>
-      </div>`).join("") || '<div class="text-xs text-muted">No stations returned along sampled waypoints.</div>';
-    if (out) {
-      out.innerHTML = `
-        <div class="card-subtle p-4 space-y-2.5 text-xs">
-          <div class="flex flex-wrap justify-between items-center gap-2">
-            <strong class="text-primary">${esc(j.origin.name)} → ${esc(j.destination.name)} (${j.distance_km} km${j.round_trip ? " one-way" : ""} · ETA ${etaH > 0 ? `${etaH}h ` : ""}${etaM}m)</strong>
-            <span class="badge ${bCls}">${esc(p.verdict_label)}</span>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
-            <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
-            <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
-            <div><div class="text-[10px] text-muted uppercase">Arrival Fuel</div><strong class="text-primary">${p.arrival_fuel_l} L (${p.arrival_fuel_pct}%)</strong></div>
-            <div><a href="${esc(j.google_maps_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary w-full">Open Route →</a></div>
-          </div>
-          <div class="micro-label pt-1">Stations Along Route (${(j.stations || []).length})</div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${stHtml}</div>
-        </div>`;
+    try {
+      const r = await fetch("/api/route-planner", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          origin: ($("rpOrigin")?.value || "").trim(),
+          destination: dest,
+          round_trip: Boolean($("rpRoundTrip")?.checked),
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.plan) {
+        if (out) out.innerHTML = "";
+        return showToast(j.error || "Route lookup failed.", "danger");
+      }
+      const p = j.plan;
+      const etaH = Math.floor(j.eta_min / 60);
+      const etaM = j.eta_min % 60;
+      const bCls = p.verdict === "go" ? "badge-ok" : p.verdict === "top_up" ? "badge-warn" : "badge-danger";
+      const stHtml = (j.stations || []).map((s) => `
+        <div class="card-subtle px-3 py-2 flex justify-between items-center text-xs gap-2">
+          <span class="truncate text-primary font-medium">${esc(s.name)}</span>
+          <span class="text-muted tabular-nums shrink-0">${s.distance_from_route_km ?? s.distance_km ?? "?"} km off route</span>
+        </div>`).join("") || '<div class="text-xs text-muted">No stations returned along sampled waypoints.</div>';
+      if (out) {
+        out.innerHTML = `
+          <div class="card-subtle p-4 space-y-2.5 text-xs">
+            <div class="flex flex-wrap justify-between items-center gap-2">
+              <strong class="text-primary">${esc(j.origin.name)} → ${esc(j.destination.name)} (${j.distance_km} km${j.round_trip ? " one-way" : ""} · ETA ${etaH > 0 ? `${etaH}h ` : ""}${etaM}m)</strong>
+              <span class="badge ${bCls}">${esc(p.verdict_label)}</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+              <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Arrival Fuel</div><strong class="text-primary">${p.arrival_fuel_l} L (${p.arrival_fuel_pct}%)</strong></div>
+              <div><a href="${esc(j.google_maps_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary w-full">Open Route →</a></div>
+            </div>
+            <div class="micro-label pt-1">Stations Along Route (${(j.stations || []).length})</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${stHtml}</div>
+          </div>`;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
-  // Multi-Mode Trip Calculator Hook
-  const runMultiCalc = () => {
-    const mode = $("calcMode")?.value || "cost";
-    const d = Math.max(0, Number($("calcDist")?.value || 0));
-    const eff = Math.max(0.01, Number($("calcEff")?.value || 1));
-    const pr = Math.max(0, Number($("calcPrice")?.value || 0));
-    const ppl = Math.max(1, Number($("calcPeople")?.value || 1));
-    const out = $("calcOutput");
-    if (!out) return;
-    if (mode === "range") {
-      if ($("calcDistLbl")) $("calcDistLbl").textContent = "Fuel Available (L)";
-      const maxKm = d * eff;
-      out.innerHTML = `
-        <div class="card-subtle p-2.5"><div class="micro-label">Max Range</div><strong class="text-primary">${maxKm.toFixed(0)} km</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">Est. Cost</div><strong class="text-primary">${fmtINR(d * pr)}</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">Reserve 15%</div><strong class="text-primary">${(maxKm * 0.85).toFixed(0)} km</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">Efficiency</div><strong class="text-primary">${eff.toFixed(2)} km/L</strong></div>`;
-    } else if (mode === "econ") {
-      if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
-      if ($("calcEffLbl")) $("calcEffLbl").textContent = "Fuel Used (L)";
-      const kml = eff > 0 ? d / eff : 0;
-      out.innerHTML = `
-        <div class="card-subtle p-2.5"><div class="micro-label">Consumption</div><strong class="text-ok">${kml.toFixed(2)} km/L</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">L / 100 km</div><strong class="text-primary">${kml > 0 ? (100 / kml).toFixed(1) : "—"}</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">Total Cost</div><strong class="text-primary">${fmtINR(eff * pr)}</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary">${d > 0 ? `₹${((eff * pr) / d).toFixed(2)}` : "—"}</strong></div>`;
-    } else {
-      if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
-      if ($("calcEffLbl")) $("calcEffLbl").textContent = "Efficiency (km/L)";
-      const lit = d / eff;
-      const tot = lit * pr;
-      out.innerHTML = `
-        <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Fuel Needed" : "Total Cost"}</div><strong class="text-ok">${mode === "fuel" ? `${lit.toFixed(2)} L` : fmtINR(tot)}</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Total Cost" : "Fuel Needed"}</div><strong class="text-primary">${mode === "fuel" ? fmtINR(tot) : `${lit.toFixed(2)} L`}</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">Per Person</div><strong class="text-primary">${fmtINR(tot / ppl)}</strong></div>
-        <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary">${d > 0 ? `₹${(tot / d).toFixed(2)}` : "—"}</strong></div>`;
-    }
-  };
+  // Multi-Mode Trip Calculator Hook (single source of truth)
   ["calcMode", "calcDist", "calcEff", "calcPrice", "calcPeople"].forEach((id) => {
     const el = $(id);
-    if (el) { el.addEventListener("input", runMultiCalc); el.addEventListener("change", runMultiCalc); }
+    if (el) {
+      el.addEventListener("input", runMultiCalc);
+      el.addEventListener("change", runMultiCalc);
+    }
   });
+  runMultiCalc();
 }
