@@ -89,7 +89,12 @@ poller.set_alert_callback(_evaluate_proactive_alerts)
 ALLOWED_UPLOAD_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".heic"}
 API_TOKEN = os.environ.get("VENUE_API_TOKEN", "").strip()
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-_PUBLIC_API_PATHS = {"/api/health"}
+_PUBLIC_API_PATHS = {"/api/health", "/api/auth/login"}
+_MOBILE_TOKEN_TTL_S = 90 * 24 * 3600
+_PASSCODE_MAX_IP_FAILS = 8
+_PASSCODE_IP_LOCKOUT_S = 15 * 60
+_PASSCODE_MAX_GLOBAL_FAILS = 20
+_PASSCODE_GLOBAL_LOCKOUT_S = 10 * 60
 _ADMIN_API_PATHS = {"/api/backup/restore", "/api/trash/purge", "/api/export/db", "/api/backup/zip"}
 _MAGIC_SIGNATURES = {
     ".png": (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -161,19 +166,121 @@ def _serve_safe_file(directory: Path, filename: str) -> Response:
     return resp
 
 
-def _has_valid_api_token() -> bool:
-    token = os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
-    if not token:
+def _get_client_ip() -> str:
+    fwd = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    return fwd or (request.remote_addr or "unknown")
+
+
+def _mobile_token_key(passcode: str) -> bytes:
+    secret = str(app.secret_key or "")
+    return hashlib.sha256(f"venue-mobile-v1:{secret}:{passcode}".encode("utf-8")).digest()
+
+
+def _issue_mobile_token(passcode: str, ttl_s: int = _MOBILE_TOKEN_TTL_S) -> str:
+    exp = int(time.time()) + ttl_s
+    sig = hmac.new(_mobile_token_key(passcode), f"vm1.{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"vm1.{exp}.{sig}"
+
+
+def _verify_mobile_token(provided: str) -> bool:
+    passcode = os.environ.get("VENUE_PASSCODE", "").strip()
+    if not passcode or not provided.startswith("vm1."):
         return False
+    parts = provided.split(".")
+    if len(parts) != 3:
+        return False
+    _, exp_s, sig = parts
+    try:
+        exp = int(exp_s)
+    except ValueError:
+        return False
+    if exp <= int(time.time()):
+        return False
+    expected = hmac.new(_mobile_token_key(passcode), f"vm1.{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+def _check_passcode_lockout(ip: str) -> int:
+    now = time.time()
+    meta = store.get_runtime_meta("auth_rate_limits", {})
+    if not isinstance(meta, dict):
+        return 0
+    g_lock = float(meta.get("global_locked_until") or 0)
+    if g_lock > now:
+        return int(g_lock - now) + 1
+    ips = meta.get("ips")
+    if isinstance(ips, dict):
+        entry = ips.get(ip)
+        if isinstance(entry, dict):
+            ip_lock = float(entry.get("locked_until") or 0)
+            if ip_lock > now:
+                return int(ip_lock - now) + 1
+    return 0
+
+
+def _record_passcode_failure(ip: str) -> int:
+    now = time.time()
+    meta = store.get_runtime_meta("auth_rate_limits", {})
+    if not isinstance(meta, dict):
+        meta = {}
+    ips = meta.get("ips")
+    if not isinstance(ips, dict):
+        ips = {}
+    # Prune expired entries to keep runtime_meta tiny
+    ips = {
+        k: v for k, v in ips.items()
+        if isinstance(v, dict) and (float(v.get("locked_until") or 0) > now or (now - float(v.get("last_fail") or 0)) < 3600)
+    }
+    entry = ips.get(ip) if isinstance(ips.get(ip), dict) else {"fails": 0, "locked_until": 0}
+    fails = int(entry.get("fails") or 0) + 1
+    ip_lock = 0.0
+    if fails >= _PASSCODE_MAX_IP_FAILS:
+        ip_lock = now + _PASSCODE_IP_LOCKOUT_S
+        fails = 0
+    ips[ip] = {"fails": fails, "locked_until": ip_lock, "last_fail": now}
+    if len(ips) > 100:
+        oldest = sorted(ips.items(), key=lambda kv: float(kv[1].get("last_fail") or 0))[: len(ips) - 100]
+        for k, _ in oldest:
+            ips.pop(k, None)
+
+    g_fails = int(meta.get("global_fails") or 0) + 1
+    g_lock = float(meta.get("global_locked_until") or 0)
+    if g_fails >= _PASSCODE_MAX_GLOBAL_FAILS:
+        g_lock = now + _PASSCODE_GLOBAL_LOCKOUT_S
+        g_fails = 0
+    store.set_runtime_meta(
+        "auth_rate_limits",
+        {"ips": ips, "global_fails": g_fails, "global_locked_until": g_lock},
+    )
+    retry = max(ip_lock, g_lock) - now
+    return int(retry) + 1 if retry > 0 else 0
+
+
+def _clear_passcode_failures(ip: str) -> None:
+    meta = store.get_runtime_meta("auth_rate_limits", {})
+    if not isinstance(meta, dict):
+        return
+    ips = meta.get("ips") if isinstance(meta.get("ips"), dict) else {}
+    if ip in ips or int(meta.get("global_fails") or 0) > 0:
+        ips.pop(ip, None)
+        store.set_runtime_meta("auth_rate_limits", {"ips": ips, "global_fails": 0, "global_locked_until": 0})
+
+
+def _has_valid_api_token() -> bool:
     auth = request.headers.get("Authorization", "")
     provided = auth[7:].strip() if auth.startswith("Bearer ") else request.headers.get("X-Venue-Token", "").strip()
-    return bool(provided and hmac.compare_digest(provided, token))
+    if not provided:
+        return False
+    token = os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
+    if token and hmac.compare_digest(provided, token):
+        return True
+    return _verify_mobile_token(provided)
 
 
 @app.before_request
 def _security_guard():
     path = request.path
-    if path.startswith("/static/") or path in ("/login", "/manifest.webmanifest", "/sw.js", "/api/health"):
+    if path.startswith("/static/") or path in ("/login", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login"):
         return None
 
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
@@ -353,14 +460,67 @@ def login_page():
     if not passcode:
         return redirect("/")
     error = ""
+    status = 200
     if request.method == "POST":
-        supplied = (request.form.get("passcode") or "").strip()
-        if supplied and hmac.compare_digest(supplied, passcode):
-            session.permanent = True
-            session["venue_auth"] = True
-            return redirect("/")
-        error = "Incorrect passcode."
-    return render_template("login.html", app_version=APP_VERSION, error=error), (401 if error else 200)
+        ip = _get_client_ip()
+        retry = _check_passcode_lockout(ip)
+        if retry > 0:
+            error = f"Too many attempts. Try again in {max(1, retry // 60)} min."
+            status = 429
+        else:
+            supplied = (request.form.get("passcode") or "").strip()
+            if supplied and hmac.compare_digest(supplied, passcode):
+                _clear_passcode_failures(ip)
+                session.permanent = True
+                session["venue_auth"] = True
+                return redirect("/")
+            time.sleep(0.35)
+            retry = _record_passcode_failure(ip)
+            error = f"Too many attempts. Try again in {max(1, retry // 60)} min." if retry > 0 else "Incorrect passcode."
+            status = 429 if retry > 0 else 401
+    return render_template("login.html", app_version=APP_VERSION, error=error), status
+
+
+@app.post("/api/auth/login")
+def api_auth_login():
+    passcode = os.environ.get("VENUE_PASSCODE", "").strip()
+    if not passcode:
+        return jsonify({
+            "ok": True,
+            "auth_required": False,
+            "token": "",
+            "expires_in_s": 0,
+        })
+    ip = _get_client_ip()
+    retry = _check_passcode_lockout(ip)
+    if retry > 0:
+        return jsonify({
+            "ok": False,
+            "error": f"Too many incorrect attempts. Try again in {max(1, retry // 60)} min.",
+            "retry_after_s": retry,
+        }), 429
+    body = request.get_json(silent=True) or {}
+    supplied = str(body.get("passcode") if "passcode" in body else (request.form.get("passcode") or "")).strip()
+    if supplied and hmac.compare_digest(supplied, passcode):
+        _clear_passcode_failures(ip)
+        token = _issue_mobile_token(passcode)
+        session.permanent = True
+        session["venue_auth"] = True
+        return jsonify({
+            "ok": True,
+            "auth_required": True,
+            "token": token,
+            "expires_in_s": _MOBILE_TOKEN_TTL_S,
+        })
+    time.sleep(0.35)
+    retry = _record_passcode_failure(ip)
+    if retry > 0:
+        return jsonify({
+            "ok": False,
+            "error": f"Too many incorrect attempts. Try again in {max(1, retry // 60)} min.",
+            "retry_after_s": retry,
+        }), 429
+    return jsonify({"ok": False, "error": "Incorrect passcode."}), 401
 
 
 @app.route("/logout", methods=["GET", "POST"])
@@ -391,6 +551,7 @@ def api_health():
             "version": APP_VERSION,
             "uptime_s": round(time.time() - STARTED_AT, 1),
             "auth_required": True,
+            "passcode_enabled": True,
         })
     from db_manager import is_turso_enabled
     return jsonify({

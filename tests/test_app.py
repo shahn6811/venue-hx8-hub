@@ -769,3 +769,57 @@ def test_safe_ccs2_wake_async_ack_falls_back_to_cached_without_double_wake():
         with pytest.raises(RuntimeError, match="resCode=4004"):
             cli.fetch_telemetry(force=True)
     assert sum(1 for u in called_urls if u.endswith("/ccs2/carstatus")) == 1
+
+
+def test_mobile_passcode_token_and_rate_limit():
+    from unittest.mock import patch
+    os.environ["VENUE_DISABLE_POLLER"] = "1"
+    os.environ["VENUE_PASSCODE"] = "4321"
+    os.environ["VENUE_API_TOKEN"] = "master-secret-xyz"
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            os.environ["TELEMETRY_DATA_DIR"] = td
+            shutil.copy2(ROOT / "data" / "fuelio_import_seed.csv", Path(td) / "fuelio_import_seed.csv")
+            import importlib
+            import config
+            import app as app_mod
+            importlib.reload(config)
+            importlib.reload(app_mod)
+            client = app_mod.app.test_client()
+
+            h = client.get("/api/health").get_json()
+            assert h["auth_required"] is True and h["passcode_enabled"] is True
+
+            # Valid passcode returns revocable vm1. token (NEVER master VENUE_API_TOKEN)
+            ok = client.post("/api/auth/login", json={"passcode": "4321"})
+            assert ok.status_code == 200
+            data = ok.get_json()
+            tok = data["token"]
+            assert tok.startswith("vm1.")
+            assert tok != "master-secret-xyz"
+            assert data["expires_in_s"] == 90 * 24 * 3600
+
+            # Separate stateless client (no cookies) authenticates with vm1. token
+            api_c = app_mod.app.test_client()
+            assert api_c.get("/api/summary", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+            assert api_c.get("/api/summary", headers={"Authorization": "Bearer master-secret-xyz"}).status_code == 200
+            assert api_c.get("/api/summary", headers={"Authorization": f"Bearer {tok}tamper"}).status_code == 401
+
+            # Rotating VENUE_PASSCODE immediately revokes issued vm1. token
+            os.environ["VENUE_PASSCODE"] = "8765"
+            assert api_c.get("/api/summary", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
+            os.environ["VENUE_PASSCODE"] = "4321"
+
+            # Rate-limit locks out IP after 8 failed attempts
+            with patch("app.time.sleep"):
+                for _ in range(7):
+                    r = api_c.post("/api/auth/login", json={"passcode": "0000"}, headers={"X-Forwarded-For": "203.0.113.5"})
+                    assert r.status_code == 401
+                r8 = api_c.post("/api/auth/login", json={"passcode": "0000"}, headers={"X-Forwarded-For": "203.0.113.5"})
+                assert r8.status_code == 429
+                # Even right passcode is blocked during lockout window
+                r9 = api_c.post("/api/auth/login", json={"passcode": "4321"}, headers={"X-Forwarded-For": "203.0.113.5"})
+                assert r9.status_code == 429
+    finally:
+        os.environ.pop("VENUE_PASSCODE", None)
+        os.environ.pop("VENUE_API_TOKEN", None)
