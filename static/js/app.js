@@ -526,6 +526,9 @@ function renderMainChart() {
 function refreshTimeline() {
   if (demoMode) {
     const host = $("timelineContainer");
+    if ($("timelineMeta")) $("timelineMeta").textContent = "Demo sample · 3 events";
+    if ($("tlPrevBtn")) $("tlPrevBtn").disabled = true;
+    if ($("tlNextBtn")) $("tlNextBtn").disabled = true;
     if (host) {
       host.innerHTML = `
         <div class="tl-group">

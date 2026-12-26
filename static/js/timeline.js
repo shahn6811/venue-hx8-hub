@@ -1,6 +1,8 @@
 import { esc, fmtDist, fmtDur, fmtEcon, fmtINR, fmtSpeed, monthLabel } from "./core.js";
-import { maskText } from "./demo-mode.js";
+import { maskStation, maskText } from "./demo-mode.js";
 import { icon } from "./icons.js";
+
+let timelineSeq = 0;
 
 const KIND_ICONS = {
   trip: "route",
@@ -28,13 +30,20 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, o
   const nextBtn = document.getElementById("tlNextBtn");
   if (!container) return;
 
+  const mySeq = ++timelineSeq;
   const qs = new URLSearchParams({ group_by: groupBy, kind, q, offset: String(offset), limit: String(limit) });
   container.innerHTML = `<div class="card p-6 text-center text-xs text-muted">Loading timeline…</div>`;
   let r;
   try {
     r = await fetch(`/api/timeline?${qs.toString()}`);
   } catch {
+    if (mySeq !== timelineSeq) return;
     container.innerHTML = `<div class="card p-6 text-center text-xs text-muted">Offline — timeline unavailable right now.</div>`;
+    return;
+  }
+  if (mySeq !== timelineSeq) return;
+  if (r.status === 401) {
+    window.location.href = "/login";
     return;
   }
   if (!r.ok) {
@@ -42,6 +51,7 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, o
     return;
   }
   const data = await r.json();
+  if (mySeq !== timelineSeq) return;
   metaEl.textContent = data.total
     ? `Showing ${Math.min(data.total, offset + 1)}–${Math.min(data.total, offset + limit)} of ${data.total} events`
     : "0 events";
@@ -85,9 +95,9 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, o
                     <strong class="text-primary font-semibold truncate">${esc(maskText(it.title))}</strong>
                     ${it.badge ? `<span class="badge ${badgeCls}">${esc(it.badge)}</span>` : ""}
                   </div>
-                  <span class="text-[11px] text-muted tabular-nums">${esc(it.timestamp.slice(11, 16) || it.timestamp.slice(0, 10))}</span>
+                  <span class="text-[11px] text-muted tabular-nums">${esc(String(it.timestamp || "").slice(11, 16) || String(it.timestamp || "").slice(0, 10))}</span>
                 </div>
-                ${it.subtitle ? `<div class="text-secondary mt-1 truncate">${esc(maskText(it.subtitle))}</div>` : ""}
+                ${it.subtitle ? `<div class="text-secondary mt-1 truncate">${esc(it.kind === "fuel" ? maskStation(it.subtitle) : maskText(it.subtitle))}</div>` : ""}
                 ${chips.length ? `<div class="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[11px] text-muted tabular-nums">${chips.map((c) => `<span>${esc(c)}</span>`).join("")}</div>` : ""}
               </div>
             </div>`;

@@ -708,8 +708,8 @@ def api_timeline():
     group_by = request.args.get("group_by", "day")
     kind = request.args.get("kind", "all")
     q = request.args.get("q", "")
-    vid_raw = request.args.get("vehicle_id")
-    vid = int(vid_raw) if (vid_raw and vid_raw.isdigit()) else None
+    vid_raw = request.args.get("vehicle_id") or ""
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
 
     base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False)
     f = fuelio.get_fuelio_payload(vehicle_id=vid, latest_odo_km=base["latest"]["odometer_km"] if base["latest"] else None)

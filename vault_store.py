@@ -218,7 +218,7 @@ class CarSuperAppStore:
         items: List[Dict[str, Any]] = []
 
         # 1. Driving sessions (sorted chronologically to compute Parked/Dwell intervals between drives!)
-        trips_asc = sorted(trips, key=lambda t: t["start_time"])
+        trips_asc = sorted([t for t in trips if t.get("start_time")], key=lambda t: str(t["start_time"]))
         for i, t in enumerate(trips_asc):
             if kind_filter in ("all", "trip"):
                 items.append({
@@ -262,11 +262,13 @@ class CarSuperAppStore:
         # 2. Refuels
         if kind_filter in ("all", "fuel"):
             for r in refuels:
+                if not r.get("event_time"):
+                    continue
                 items.append({
                     "kind": "fuel",
                     "timestamp": r["event_time"],
                     "title": f"Refuel — {r.get('liters_actual') or '?'} L {r.get('fuel_type') or 'Petrol'}",
-                    "subtitle": r.get("station") or r.get("city") or f"Odo {r.get('odometer_km')} km",
+                    "subtitle": r.get("station") or r.get("city") or (f"Odo {r['odometer_km']} km" if r.get("odometer_km") is not None else "Fuel fill-up"),
                     "cost_inr": r.get("effective_cost_inr") or r.get("cost_inr"),
                     "avg_kml": r.get("computed_kml"),
                     "odometer_km": r.get("odometer_km"),
@@ -332,14 +334,16 @@ class CarSuperAppStore:
         if q:
             items = [it for it in items if q in f"{it.get('title','')} {it.get('subtitle','')} {it.get('badge','')} {it.get('timestamp','')}".lower()]
 
-        items.sort(key=lambda x: x["timestamp"], reverse=True)
+        items.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
         total = len(items)
         page = items[offset : offset + limit]
 
         # Group by Day / Week / Month / Year
+        if group_by not in ("day", "week", "month", "year"):
+            group_by = "day"
         grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
         for it in page:
-            ts = it["timestamp"]
+            ts = str(it.get("timestamp") or "")
             if group_by == "year":
                 key = ts[:4]
             elif group_by == "month":
