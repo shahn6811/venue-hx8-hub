@@ -236,3 +236,27 @@ def fetch_nominatim_reverse(lat: float, lon: float) -> Optional[str]:
         return ", ".join(parts_raw[:2]) if parts_raw else None
     except Exception:
         return None
+
+
+def fetch_nominatim_search(query: str) -> Optional[Dict[str, Any]]:
+    """Polite OpenStreetMap Nominatim forward geocoding (city/address -> lat/lon, cached 24h)."""
+    q = str(query or "").strip()
+    if not q:
+        return None
+    url = (
+        "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q="
+        + urllib.parse.quote(q)
+    )
+    try:
+        rows = _http_get_json(url, timeout=8.0, cache_ttl_s=86400)
+        if isinstance(rows, list) and rows:
+            top = rows[0]
+            return {
+                "name": str(top.get("display_name") or q).split(",")[0].strip(),
+                "display_name": str(top.get("display_name") or q),
+                "lat": float(top["lat"]),
+                "lon": float(top["lon"]),
+            }
+        return None
+    except Exception:
+        return None

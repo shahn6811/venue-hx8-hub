@@ -136,6 +136,22 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
         "default": True,
         "applies_to": "Web",
     },
+    {
+        "key": "report_center",
+        "label": "Report Center (8 PDF/CSV Reports)",
+        "group": "Ownership",
+        "description": "Seller's Report, Custom Report, TCO + Depreciation, Trip Log PDF/CSV, Annual, Efficiency & Maintenance.",
+        "default": True,
+        "applies_to": "Both",
+    },
+    {
+        "key": "route_planner",
+        "label": "A→B Route Planner & Pumps",
+        "group": "Ownership",
+        "description": "OSRM driving route with ETA, real-world fuel needed, ₹ cost & petrol stations along the route ($0).",
+        "default": True,
+        "applies_to": "Both",
+    },
 ]
 
 DEFAULT_FEATURE_FLAGS: Dict[str, bool] = {item["key"]: bool(item["default"]) for item in FEATURE_REGISTRY}

@@ -912,3 +912,45 @@ def test_feature_flags_and_smart_features_suite():
         assert tp.status_code == 200 and "plan" in tp.get_json()
         ts = client.post("/api/trips/split", json={"title": "Goa", "people": 3, "distance_km": 300})
         assert ts.status_code == 200 and ts.get_json()["split"]["people"] == 3
+
+
+def test_report_center_depreciation_and_route_planner():
+    from unittest.mock import patch
+    os.environ["VENUE_DISABLE_POLLER"] = "1"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        os.environ["TELEMETRY_DATA_DIR"] = td
+        shutil.copy2(ROOT / "data" / "fuelio_import_seed.csv", Path(td) / "fuelio_import_seed.csv")
+        import importlib
+        import config
+        import app as app_mod
+        importlib.reload(config)
+        importlib.reload(app_mod)
+        client = app_mod.app.test_client()
+
+        assert len(client.get("/api/reports/catalog").get_json()["reports"]) == 8
+        ov = client.post("/api/ownership-value", json={"purchase_price_inr": 1350000, "current_value_inr": 1150000})
+        assert ov.status_code == 200 and ov.get_json()["ownership_value"]["purchase_price_inr"] == 1350000
+
+        for kind in ("sellers", "custom", "tco", "trips", "annual", "efficiency", "maintenance"):
+            r = client.get(f"/api/reports/generate/{kind}")
+            assert r.status_code == 200 and "Print / Save PDF" in r.get_data(as_text=True), kind
+        assert client.get("/api/reports/generate/tco").get_data(as_text=True).find("200,000.00") != -1
+        csv_r = client.get("/api/reports/generate/trips_csv")
+        assert csv_r.status_code == 200 and "text/csv" in csv_r.headers.get("Content-Type", "")
+        assert client.get("/api/reports/generate/bogus").status_code == 400
+
+        with patch.object(app_mod, "fetch_nominatim_search", side_effect=[
+            {"name": "Mumbai", "display_name": "Mumbai, India", "lat": 19.076, "lon": 72.8777},
+            {"name": "Lonavala", "display_name": "Lonavala, India", "lat": 18.7557, "lon": 73.4091},
+        ]), patch.object(app_mod, "fetch_osrm_road_route", return_value={
+            "points": [[19.076, 72.8777], [18.9, 73.1], [18.7557, 73.4091]],
+            "distance_km": 83.4, "duration_min": 105.0, "estimated": True,
+        }), patch.object(app_mod, "fetch_stations_on_route", return_value=[
+            {"name": "HP Express", "lat": 18.9, "lon": 73.1, "distance_from_route_km": 0.4},
+        ]):
+            rp = client.post("/api/route-planner", json={"origin": "Mumbai", "destination": "Lonavala", "round_trip": True})
+            assert rp.status_code == 200
+            rj = rp.get_json()
+            assert rj["distance_km"] == 83.4 and rj["eta_min"] == 105
+            assert rj["plan"]["total_km"] == 166.8
+            assert rj["stations"][0]["name"] == "HP Express"

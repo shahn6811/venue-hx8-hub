@@ -32,12 +32,13 @@ from config import (
     TELEMETRY_LOG_FILE,
 )
 from db_manager import DatabaseManager, online_sqlite_backup
-from external_apis import fetch_nearby_stations, fetch_osrm_road_route, fetch_stations_on_route, fetch_weather
+from external_apis import fetch_nearby_stations, fetch_nominatim_search, fetch_osrm_road_route, fetch_stations_on_route, fetch_weather
 from features import get_feature_flags, get_feature_registry_with_state, normalize_flags
 from fuelio_store import FuelioStore
 from logger_setup import setup_logger
 from notifier import CarAlertEvaluator, is_configured as notifier_configured, send_notification
 from poller import AdaptivePoller
+from reports import REPORT_CATALOG, render_report_html
 from smart_analytics import compute_smart_insights
 from smart_features import (
     build_service_brief,
@@ -477,6 +478,8 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         "configured": bool(fw_key),
         "recent_count": sum(1 for c in (payload.get("fuelio", {}).get("costs") or []) if "fastag" in str(c.get("title", "")).lower()),
     }
+    ov = store.get_runtime_meta("ownership_value", {})
+    payload["ownership_value"] = ov if isinstance(ov, dict) else {"purchase_price_inr": 0, "current_value_inr": 0}
     return payload
 
 
@@ -1537,6 +1540,130 @@ def api_service_brief():
     if request.args.get("format") == "html":
         return Response(render_service_brief_html(brief), mimetype="text/html; charset=utf-8")
     return jsonify({"ok": True, "brief": brief})
+
+
+@app.get("/api/reports/catalog")
+def api_reports_catalog():
+    return jsonify({"reports": REPORT_CATALOG})
+
+
+@app.post("/api/ownership-value")
+def api_ownership_value_save():
+    body = request.get_json(silent=True) or {}
+    purchase = max(0.0, float(body.get("purchase_price_inr") or 0))
+    resale = max(0.0, float(body.get("current_value_inr") or 0))
+    val = {"purchase_price_inr": round(purchase, 2), "current_value_inr": round(resale, 2)}
+    store.set_runtime_meta("ownership_value", val)
+    return jsonify({"ok": True, "ownership_value": val, "dashboard": _build_dashboard()})
+
+
+@app.get("/api/reports/generate/<kind>")
+def api_report_generate(kind: str):
+    if kind == "trips_csv":
+        return Response(
+            store.export_csv("journeys"),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="venue_trips.csv"'},
+        )
+    valid = {"sellers", "custom", "tco", "trips", "annual", "efficiency", "maintenance"}
+    if kind not in valid:
+        return jsonify({"error": f"Unknown report kind: {kind}"}), 400
+    dash = _build_dashboard(limit=200)
+    sections_raw = (request.args.get("sections") or "").strip()
+    cols_raw = (request.args.get("columns") or "").strip()
+    html_doc = render_report_html(
+        kind,
+        dash,
+        start=str(request.args.get("start") or "").strip(),
+        end=str(request.args.get("end") or "").strip(),
+        sections=[s.strip() for s in sections_raw.split(",") if s.strip()] or None,
+        columns=[c.strip() for c in cols_raw.split(",") if c.strip()] or None,
+        ownership_val=dash.get("ownership_value") or {},
+        include_plate=request.args.get("include_plate") == "1",
+        year=str(request.args.get("year") or "").strip(),
+    )
+    return Response(html_doc, mimetype="text/html; charset=utf-8")
+
+
+@app.post("/api/route-planner")
+def api_route_planner():
+    """Free A→B road route planner using Nominatim + OSRM + Overpass + real-world economy."""
+    body = request.get_json(silent=True) or {}
+    dash = _build_dashboard(limit=5)
+    latest = dash.get("latest") or {}
+    st = (dash.get("fuelio") or {}).get("stats") or {}
+    an = dash.get("analytics") or {}
+    s = dash.get("settings") or {}
+
+    origin_q = str(body.get("origin") or "").strip()
+    dest_q = str(body.get("destination") or "").strip()
+    if not dest_q:
+        return jsonify({"error": "Enter a destination (city or place)."}), 400
+
+    # Resolve origin (defaults to car's latest parked GPS if blank)
+    origin_info = None
+    if origin_q:
+        origin_info = fetch_nominatim_search(origin_q)
+        if not origin_info:
+            return jsonify({"error": f"Could not find origin '{origin_q}'."}), 404
+    elif latest.get("lat") is not None and latest.get("lon") is not None:
+        origin_info = {"name": "Parked Venue", "display_name": "Current Car GPS", "lat": float(latest["lat"]), "lon": float(latest["lon"])}
+    else:
+        return jsonify({"error": "No car GPS available — enter a starting city."}), 400
+
+    dest_info = fetch_nominatim_search(dest_q)
+    if not dest_info:
+        return jsonify({"error": f"Could not find destination '{dest_q}'."}), 404
+
+    route = fetch_osrm_road_route([
+        (origin_info["lat"], origin_info["lon"]),
+        (dest_info["lat"], dest_info["lon"]),
+    ])
+    one_way_km = float(route.get("distance_km") or 0.0)
+    if one_way_km <= 0:
+        return jsonify({"error": "Could not calculate driving route."}), 502
+
+    round_trip = bool(body.get("round_trip"))
+    plan = compute_trip_plan(
+        distance_km=one_way_km,
+        round_trip=round_trip,
+        current_fuel_l=an.get("fuel_remaining_l_est"),
+        tank_capacity_l=float(s.get("tank_capacity_l") or 45.0),
+        real_avg_kml=st.get("weighted_avg_kml"),
+        last_price_l=st.get("last_fuel_price"),
+        buffer_pct=float(body.get("buffer_pct") or 15.0),
+    )
+
+    # Sample up to 12 points along the road polyline for Overpass station lookup
+    pts = route.get("points") or []
+    stations = []
+    if pts:
+        step = max(1, len(pts) // 12)
+        sampled = [(float(p[0]), float(p[1])) for p in pts[::step]][:12]
+        if (float(pts[-1][0]), float(pts[-1][1])) not in sampled:
+            sampled.append((float(pts[-1][0]), float(pts[-1][1])))
+        try:
+            stations = fetch_stations_on_route(sampled, buffer_km=3.0)[:12]
+        except Exception:
+            stations = []
+
+    eta_min = float(route.get("duration_min") or 0.0)
+    return jsonify({
+        "ok": True,
+        "origin": origin_info,
+        "destination": dest_info,
+        "distance_km": round(one_way_km, 1),
+        "eta_min": round(eta_min),
+        "round_trip": round_trip,
+        "plan": plan,
+        "stations": stations,
+        "points_count": len(pts),
+        "google_maps_url": (
+            f"https://www.google.com/maps/dir/?api=1"
+            f"&origin={origin_info['lat']},{origin_info['lon']}"
+            f"&destination={dest_info['lat']},{dest_info['lon']}"
+        ),
+    })
 
 
 # -------------------- Exports & Verified Full ZIP Backup/Restore --------------------

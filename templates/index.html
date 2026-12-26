@@ -922,11 +922,19 @@
 
           <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <div class="card p-5 space-y-3">
-              <h3 class="text-sm font-semibold text-primary">Trip &amp; Fuel Cost Calculator</h3>
+              <div class="flex flex-wrap justify-between items-center gap-2">
+                <h3 class="text-sm font-semibold text-primary">Multi-Mode Trip &amp; Fuel Calculator</h3>
+                <select id="calcMode" class="app-input" style="width:auto;padding:3px 8px;font-size:11.5px">
+                  <option value="cost">Trip Cost (₹)</option>
+                  <option value="fuel">Fuel Needed (L)</option>
+                  <option value="range">Range Possible (km)</option>
+                  <option value="econ">Avg Consumption</option>
+                </select>
+              </div>
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div><label class="text-[10.5px] text-muted">Distance</label><input id="calcDist" type="number" value="250" class="app-input" /></div>
-                <div><label class="text-[10.5px] text-muted">Efficiency</label><input id="calcEff" type="number" step="0.1" value="9.17" class="app-input" /></div>
-                <div><label class="text-[10.5px] text-muted">Price/L</label><input id="calcPrice" type="number" step="0.1" value="102" class="app-input" /></div>
+                <div><label id="calcDistLbl" class="text-[10.5px] text-muted">Distance</label><input id="calcDist" type="number" value="250" class="app-input" /></div>
+                <div><label id="calcEffLbl" class="text-[10.5px] text-muted">Efficiency</label><input id="calcEff" type="number" step="0.1" value="9.17" class="app-input" /></div>
+                <div><label id="calcPriceLbl" class="text-[10.5px] text-muted">Price/L</label><input id="calcPrice" type="number" step="0.1" value="102" class="app-input" /></div>
                 <div><label class="text-[10.5px] text-muted">Passengers</label><input id="calcPeople" type="number" min="1" value="1" class="app-input" /></div>
               </div>
               <div id="calcOutput" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
@@ -956,6 +964,36 @@
                   <button id="restoreZipBtn" type="button" class="btn btn-warn btn-sm w-full">Restore ZIP</button>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Report Center (All 8 Print-Ready PDF/CSV Reports — Free!) -->
+          <div data-flag="report_center" class="card p-5 space-y-4">
+            <div class="flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <h3 class="text-sm font-semibold text-primary">Report Center (PDF / CSV)</h3>
+                <p class="text-[11px] text-muted">Generate print-ready Seller's, Custom, TCO + Depreciation, Trip Log, Annual, Efficiency &amp; Maintenance reports — free, no Pro paywall.</p>
+              </div>
+              <span class="badge badge-ok">8 REPORTS</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs items-end">
+              <div><label class="text-[10.5px] text-muted">From Date</label><input id="rptStart" type="date" class="app-input" /></div>
+              <div><label class="text-[10.5px] text-muted">To Date</label><input id="rptEnd" type="date" class="app-input" /></div>
+              <div><label class="text-[10.5px] text-muted">Purchase ₹ (Depreciation)</label><input id="ovPurchase" type="number" placeholder="e.g. 1350000" class="app-input" /></div>
+              <div class="flex gap-1.5">
+                <input id="ovResale" type="number" placeholder="Current Est. ₹" class="app-input" />
+                <button id="saveOvBtn" type="button" class="btn btn-sm shrink-0">Save</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <button type="button" class="card-subtle p-3 text-left hover:border-indigo-400 transition cursor-pointer" data-gen-rpt="sellers"><strong class="text-primary block">Seller's Report</strong><span class="text-[11px] text-muted">Resale history PDF</span></button>
+              <button type="button" class="card-subtle p-3 text-left hover:border-indigo-400 transition cursor-pointer" data-gen-rpt="custom"><strong class="text-primary block">Custom Report</strong><span class="text-[11px] text-muted">Date range + all logs</span></button>
+              <button type="button" class="card-subtle p-3 text-left hover:border-indigo-400 transition cursor-pointer" data-gen-rpt="tco"><strong class="text-primary block">Cost of Ownership</strong><span class="text-[11px] text-muted">TCO + depreciation PDF</span></button>
+              <a href="/api/reports/generate/trips_csv" class="card-subtle p-3 text-left hover:border-indigo-400 transition block"><strong class="text-primary block">Trip Log (CSV)</strong><span class="text-[11px] text-muted">Spreadsheet export</span></a>
+              <button type="button" class="card-subtle p-3 text-left hover:border-indigo-400 transition cursor-pointer" data-gen-rpt="trips"><strong class="text-primary block">Trip Log Report</strong><span class="text-[11px] text-muted">Tax / reimbursement PDF</span></button>
+              <button type="button" class="card-subtle p-3 text-left hover:border-indigo-400 transition cursor-pointer" data-gen-rpt="annual"><strong class="text-primary block">Annual Summary</strong><span class="text-[11px] text-muted">Month-by-month PDF</span></button>
+              <button type="button" class="card-subtle p-3 text-left hover:border-indigo-400 transition cursor-pointer" data-gen-rpt="efficiency"><strong class="text-primary block">Fuel Efficiency</strong><span class="text-[11px] text-muted">Trend + best/worst PDF</span></button>
+              <button type="button" class="card-subtle p-3 text-left hover:border-indigo-400 transition cursor-pointer" data-gen-rpt="maintenance"><strong class="text-primary block">Maintenance History</strong><span class="text-[11px] text-muted">Service &amp; tyre log PDF</span></button>
             </div>
           </div>
 
@@ -1049,6 +1087,23 @@
 
           <!-- Sub-pane: Trip Tools -->
           <div id="featSub-tools" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div data-flag="route_planner" class="card p-5 space-y-3 lg:col-span-2">
+              <div class="flex flex-wrap justify-between items-center gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-primary">A → B Route Planner &amp; Stations on Route</h3>
+                  <p class="text-[11px] text-muted">Free OpenStreetMap + OSRM driving route with ETA, real-world fuel needed, ₹ cost &amp; highway pumps ($0).</p>
+                </div>
+                <span class="badge badge-ok">FREE · NO PRO PAYWALL</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end">
+                <div><label class="text-[10.5px] text-muted">From (blank = Car GPS)</label><input id="rpOrigin" placeholder="Current Car GPS" class="app-input" /></div>
+                <div><label class="text-[10.5px] text-muted">Destination *</label><input id="rpDest" placeholder="e.g. Lonavala / Goa / Pune" class="app-input" /></div>
+                <label class="flex items-center gap-1.5 text-primary pb-2 cursor-pointer"><input id="rpRoundTrip" type="checkbox" /><span>Round trip</span></label>
+                <button id="runRoutePlanBtn" type="button" class="btn btn-primary btn-sm">Find Route &amp; Pumps</button>
+              </div>
+              <div id="routePlanResult" class="space-y-2"></div>
+            </div>
+
             <div data-flag="trip_planner" class="card p-5 space-y-3">
               <h3 class="text-sm font-semibold text-primary">Pre-Trip "Can I Make It?" Planner</h3>
               <div class="grid grid-cols-3 gap-2 text-xs items-end">

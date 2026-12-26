@@ -249,6 +249,11 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
     $("fastagStatusBadge").textContent = data.fastag_webhook?.configured ? "KEY READY" : "NOT SET";
     $("fastagStatusBadge").className = `badge ${data.fastag_webhook?.configured ? "badge-ok" : ""}`;
   }
+
+  // Ownership depreciation inputs
+  const ov = data.ownership_value || {};
+  if ($("ovPurchase") && document.activeElement !== $("ovPurchase")) $("ovPurchase").value = ov.purchase_price_inr || "";
+  if ($("ovResale") && document.activeElement !== $("ovResale")) $("ovResale").value = ov.current_value_inr || "";
 }
 
 export function wireFeaturesEvents(onApplyDashboard, showToast) {
@@ -457,5 +462,125 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       onApplyDashboard(j.dashboard);
       showToast("Emergency Card saved (cached offline).", "success");
     }
+  });
+
+  // Save Ownership Purchase / Resale Value for TCO Depreciation Report
+  $("saveOvBtn")?.addEventListener("click", async () => {
+    const r = await fetch("/api/ownership-value", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        purchase_price_inr: Number($("ovPurchase")?.value || 0),
+        current_value_inr: Number($("ovResale")?.value || 0),
+      }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.dashboard) {
+      onApplyDashboard(j.dashboard);
+      showToast("Saved purchase & resale values for TCO report.", "success");
+    }
+  });
+
+  // Report Center PDF launcher
+  document.querySelectorAll("[data-gen-rpt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.genRpt;
+      const qs = new URLSearchParams();
+      if ($("rptStart")?.value) qs.set("start", $("rptStart").value);
+      if ($("rptEnd")?.value) qs.set("end", $("rptEnd").value);
+      const url = `/api/reports/generate/${encodeURIComponent(kind)}${qs.toString() ? `?${qs.toString()}` : ""}`;
+      window.open(url, "_blank", "noopener");
+    });
+  });
+
+  // A → B Route Planner & Stations on Route
+  $("runRoutePlanBtn")?.addEventListener("click", async () => {
+    const dest = ($("rpDest")?.value || "").trim();
+    if (!dest) return showToast("Enter a destination city or address.", "warning");
+    const out = $("routePlanResult");
+    if (out) out.innerHTML = '<div class="text-xs text-muted">Calculating road route, ETA &amp; pumps along route…</div>';
+    const r = await fetch("/api/route-planner", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        origin: ($("rpOrigin")?.value || "").trim(),
+        destination: dest,
+        round_trip: Boolean($("rpRoundTrip")?.checked),
+      }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.plan) {
+      if (out) out.innerHTML = "";
+      return showToast(j.error || "Route lookup failed.", "danger");
+    }
+    const p = j.plan;
+    const etaH = Math.floor(j.eta_min / 60);
+    const etaM = j.eta_min % 60;
+    const bCls = p.verdict === "go" ? "badge-ok" : p.verdict === "top_up" ? "badge-warn" : "badge-danger";
+    const stHtml = (j.stations || []).map((s) => `
+      <div class="card-subtle px-3 py-2 flex justify-between items-center text-xs gap-2">
+        <span class="truncate text-primary font-medium">${esc(s.name)}</span>
+        <span class="text-muted tabular-nums shrink-0">${s.distance_from_route_km ?? s.distance_km ?? "?"} km off route</span>
+      </div>`).join("") || '<div class="text-xs text-muted">No stations returned along sampled waypoints.</div>';
+    if (out) {
+      out.innerHTML = `
+        <div class="card-subtle p-4 space-y-2.5 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <strong class="text-primary">${esc(j.origin.name)} → ${esc(j.destination.name)} (${j.distance_km} km${j.round_trip ? " one-way" : ""} · ETA ${etaH > 0 ? `${etaH}h ` : ""}${etaM}m)</strong>
+            <span class="badge ${bCls}">${esc(p.verdict_label)}</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+            <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
+            <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
+            <div><div class="text-[10px] text-muted uppercase">Arrival Fuel</div><strong class="text-primary">${p.arrival_fuel_l} L (${p.arrival_fuel_pct}%)</strong></div>
+            <div><a href="${esc(j.google_maps_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary w-full">Open Route →</a></div>
+          </div>
+          <div class="micro-label pt-1">Stations Along Route (${(j.stations || []).length})</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${stHtml}</div>
+        </div>`;
+    }
+  });
+
+  // Multi-Mode Trip Calculator Hook
+  const runMultiCalc = () => {
+    const mode = $("calcMode")?.value || "cost";
+    const d = Math.max(0, Number($("calcDist")?.value || 0));
+    const eff = Math.max(0.01, Number($("calcEff")?.value || 1));
+    const pr = Math.max(0, Number($("calcPrice")?.value || 0));
+    const ppl = Math.max(1, Number($("calcPeople")?.value || 1));
+    const out = $("calcOutput");
+    if (!out) return;
+    if (mode === "range") {
+      if ($("calcDistLbl")) $("calcDistLbl").textContent = "Fuel Available (L)";
+      const maxKm = d * eff;
+      out.innerHTML = `
+        <div class="card-subtle p-2.5"><div class="micro-label">Max Range</div><strong class="text-primary">${maxKm.toFixed(0)} km</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">Est. Cost</div><strong class="text-primary">${fmtINR(d * pr)}</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">Reserve 15%</div><strong class="text-primary">${(maxKm * 0.85).toFixed(0)} km</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">Efficiency</div><strong class="text-primary">${eff.toFixed(2)} km/L</strong></div>`;
+    } else if (mode === "econ") {
+      if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
+      if ($("calcEffLbl")) $("calcEffLbl").textContent = "Fuel Used (L)";
+      const kml = eff > 0 ? d / eff : 0;
+      out.innerHTML = `
+        <div class="card-subtle p-2.5"><div class="micro-label">Consumption</div><strong class="text-ok">${kml.toFixed(2)} km/L</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">L / 100 km</div><strong class="text-primary">${kml > 0 ? (100 / kml).toFixed(1) : "—"}</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">Total Cost</div><strong class="text-primary">${fmtINR(eff * pr)}</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary">${d > 0 ? `₹${((eff * pr) / d).toFixed(2)}` : "—"}</strong></div>`;
+    } else {
+      if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
+      if ($("calcEffLbl")) $("calcEffLbl").textContent = "Efficiency (km/L)";
+      const lit = d / eff;
+      const tot = lit * pr;
+      out.innerHTML = `
+        <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Fuel Needed" : "Total Cost"}</div><strong class="text-ok">${mode === "fuel" ? `${lit.toFixed(2)} L` : fmtINR(tot)}</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Total Cost" : "Fuel Needed"}</div><strong class="text-primary">${mode === "fuel" ? fmtINR(tot) : `${lit.toFixed(2)} L`}</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">Per Person</div><strong class="text-primary">${fmtINR(tot / ppl)}</strong></div>
+        <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary">${d > 0 ? `₹${(tot / d).toFixed(2)}` : "—"}</strong></div>`;
+    }
+  };
+  ["calcMode", "calcDist", "calcEff", "calcPrice", "calcPeople"].forEach((id) => {
+    const el = $(id);
+    if (el) { el.addEventListener("input", runMultiCalc); el.addEventListener("change", runMultiCalc); }
   });
 }
