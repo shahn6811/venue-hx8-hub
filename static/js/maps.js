@@ -55,7 +55,7 @@ export function renderFuelMap(refuels) {
   if (!map) return;
   const layer = layers.fuel;
   layer.clearLayers();
-  const gpsFills = (refuels || []).filter((r) => r.lat !== null && r.lon !== null);
+  const gpsFills = (refuels || []).filter((r) => r.lat != null && r.lon != null);
   if (!gpsFills.length) return;
   const lls = [];
   gpsFills.forEach((r) => {
@@ -96,7 +96,7 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
     L.circleMarker([s.lat, s.lon], { radius: 6.5, color: "#fff", weight: 1.5, fillColor: "#64748b", fillOpacity: 0.92 })
       .bindPopup(`<strong>${esc(s.name)}</strong><br/>${esc(s.brand || "")} · ${s.distance_from_route_km ?? s.distance_km} km`).addTo(layer);
   });
-  if (latest?.lat !== null && latest?.lon !== null) {
+  if (latest?.lat != null && latest?.lon != null) {
     const c = [latest.lat, latest.lon];
     lls.push(c);
     L.circleMarker(c, { radius: 6, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })

@@ -158,6 +158,9 @@ def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float 
     """Find petrol stations inside the bounding box of a route and keep those near route points."""
     if not coords:
         return []
+    if not math.isfinite(buffer_km) or buffer_km <= 0:
+        buffer_km = 1.5
+    buffer_km = max(0.5, min(10.0, buffer_km))
     lats = [c[0] for c in coords]
     lons = [c[1] for c in coords]
     pad = max(0.01, buffer_km / 111.0)
@@ -167,7 +170,10 @@ def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float 
     if (n - s) > 1.2 or (e - w) > 1.2:
         mid_lat = (s + n) / 2
         mid_lon = (w + e) / 2
-        return fetch_nearby_stations(mid_lat, mid_lon, radius_m=15000)
+        fallback = fetch_nearby_stations(mid_lat, mid_lon, radius_m=15000)
+        for st in fallback:
+            st["distance_from_route_km"] = st["distance_km"]
+        return fallback
     query = (
         f'[out:json][timeout:15];'
         f'(node["amenity"="fuel"]({s:.5f},{w:.5f},{n:.5f},{e:.5f});'

@@ -1472,6 +1472,8 @@ class FuelioStore:
             raise ValueError("Station name required.")
         lat = _opt_coord(payload, "lat", -90.0, 90.0)
         lon = _opt_coord(payload, "lon", -180.0, 180.0)
+        if (lat is None) != (lon is None):
+            raise ValueError("Provide both lat and lon, or leave both empty.")
         last_price = _opt_nonneg(payload, "last_price_l")
         with self._lock, self._connect() as conn:
             cur = conn.execute(

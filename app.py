@@ -1232,14 +1232,23 @@ def api_stations_nearby():
 @app.post("/api/stations/on-route")
 def api_stations_on_route():
     body = request.get_json(silent=True) or {}
-    coords = body.get("coords") or []
-    if not coords:
+    coords = body.get("coords")
+    if not isinstance(coords, list) or not coords:
         return jsonify({"error": "Route coordinates are required."}), 400
+    if len(coords) > 5000:
+        return jsonify({"error": "Too many route coordinates (max 5000)."}), 400
     try:
-        pts = [_validate_lat_lon(c[0], c[1]) for c in coords if len(c) >= 2]
+        pts = [
+            _validate_lat_lon(c[0], c[1])
+            for c in coords
+            if isinstance(c, (list, tuple)) and len(c) >= 2
+        ]
         if not pts:
             return jsonify({"error": "No valid route coordinates provided."}), 400
         buffer_km = float(body.get("buffer_km") or 2.0)
+        if not math.isfinite(buffer_km):
+            raise ValueError("buffer_km must be a finite number.")
+        buffer_km = max(0.5, min(10.0, buffer_km))
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
     try:
