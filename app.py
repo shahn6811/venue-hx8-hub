@@ -922,16 +922,22 @@ def _save_refuel_payload(refuel_id: int | None = None):
         file_obj = request.files.get("file")
     else:
         body = request.get_json(silent=True) or {}
-    row = fuelio.save_refuel_full(body, refuel_id=refuel_id)
+    # Validate attachment BEFORE writing the refuel row so bad uploads never leave orphan/duplicate fills.
+    upload_spec = None
     if file_obj and file_obj.filename:
         orig = secure_filename(file_obj.filename)
         ext = Path(orig).suffix.lower() or ".jpg"
         if ext not in ALLOWED_UPLOAD_EXT:
             raise ValueError(f"Receipt file type {ext} not allowed.")
         safe_mime = _validate_upload_bytes(ext, file_obj.stream)
+        raw_bytes = file_obj.read()
+        upload_spec = (orig, ext, safe_mime, raw_bytes)
+    row = fuelio.save_refuel_full(body, refuel_id=refuel_id)
+    if upload_spec is not None:
+        orig, ext, safe_mime, raw_bytes = upload_spec
         stored = f"{uuid.uuid4().hex}{ext}"
         db_mgr.uploads_dir.mkdir(parents=True, exist_ok=True)
-        file_obj.save(db_mgr.uploads_dir / stored)
+        (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
         fuelio.add_attachment("refuel", int(row["id"]), stored, orig, safe_mime)
     return row
 
@@ -1005,8 +1011,8 @@ def api_upload_attachment():
     target_type = str(request.form.get("target_type") or "refuel").strip()
     if target_type not in ("refuel", "cost"):
         return jsonify({"error": "target_type must be 'refuel' or 'cost'."}), 400
-    target_id_raw = request.form.get("target_id")
-    if not target_id_raw or not str(target_id_raw).isdigit():
+    target_id_raw = str(request.form.get("target_id") or "")
+    if not target_id_raw or not (target_id_raw.isascii() and target_id_raw.isdigit()):
         return jsonify({"error": "Valid target_id is required."}), 400
     target_id = int(target_id_raw)
     if not fuelio.target_exists(target_type, target_id):

@@ -739,7 +739,7 @@ function renderFuel() {
   const q = ($("fuelSearchInput").value || "").trim().toLowerCase();
   const refuels = (f.refuels || []).filter((r) => !q || `${r.event_time} ${r.station || ""} ${r.notes || ""} ${r.fuel_type}`.toLowerCase().includes(q));
   const groups = {};
-  refuels.forEach((r) => { const m = r.event_time.slice(0, 7); (groups[m] = groups[m] || []).push(r); });
+  refuels.forEach((r) => { const m = String(r.event_time || "").slice(0, 7); (groups[m] = groups[m] || []).push(r); });
   const badges = {
     baseline: ["", "Baseline"],
     full: ["badge-ok", "Full"],
@@ -764,7 +764,7 @@ function renderFuel() {
           <div class="flex items-start justify-between gap-3">
             <div>
               <div class="kpi-num text-xl text-primary">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
-              <div class="text-[11.5px] text-muted tabular-nums mt-0.5">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(r.event_time.slice(0, 16))}</div>
+              <div class="text-[11.5px] text-muted tabular-nums mt-0.5">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
             </div>
             <div class="text-right tabular-nums shrink-0">
               <div class="font-semibold text-primary text-[13px]">${fmtDist(r.odometer_km, 0)}</div>
@@ -796,8 +796,21 @@ function renderFuel() {
 
   $("fuelSub-list").querySelectorAll("[data-edit-refuel]").forEach((b) => b.onclick = () => openRefuelModal(f.refuels.find((x) => x.id === Number(b.dataset.editRefuel))));
   $("fuelSub-list").querySelectorAll("[data-del-refuel]").forEach((b) => b.onclick = async () => {
-    const r = await fetch(`/api/refuels/${b.dataset.delRefuel}`, { method: "DELETE" });
-    if (r.ok) { applyDashboard((await r.json()).dashboard); showToast("Fill-up moved to Trash.", "info"); }
+    if (demoMode) return showToast("Exit Demo Mode to delete fill-ups.", "info");
+    if (!confirm("Move this fill-up to Trash? (Recoverable from Trash)")) return;
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(`/api/refuels/${b.dataset.delRefuel}`, { method: "DELETE" });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Fill-up moved to Trash.", "info"); }
+      else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while deleting fill-up.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
 
   const st = f.stats;
@@ -812,17 +825,25 @@ function renderFuel() {
 
 function renderFuelCharts() {
   const pts = state.data?.fuelio?.trends?.consumption_points || [];
-  renderBarChart("fuelEffFull", "fuelEffFullChart", pts.map((p) => p.date), [{
-    label: state.unit === "imperial" ? "mpg" : "km/L",
-    data: pts.map((p) => state.unit === "imperial" ? Number((p.kml * 2.35215).toFixed(1)) : p.kml),
-    backgroundColor: "rgba(99,102,241,0.78)",
-    borderRadius: 5,
-  }]);
+  if (pts.length) {
+    renderBarChart("fuelEffFull", "fuelEffFullChart", pts.map((p) => String(p.date || "")), [{
+      label: state.unit === "imperial" ? "mpg" : "km/L",
+      data: pts.map((p) => state.unit === "imperial" ? Number((p.kml * 2.35215).toFixed(1)) : p.kml),
+      backgroundColor: "rgba(99,102,241,0.78)",
+      borderRadius: 5,
+    }]);
+  } else {
+    destroyChart("fuelEffFull");
+  }
   const mo = state.data?.fuelio?.trends?.monthly || [];
-  renderBarChart("fuelMonthly", "fuelMonthlyChart", mo.map((m) => monthLabel(m.month)), [
-    { label: "Spend ₹", data: mo.map((m) => m.fuel_spend), backgroundColor: "rgba(99,102,241,0.78)", borderRadius: 4, yAxisID: "y" },
-    { label: state.unit === "imperial" ? "gal" : "Liters", data: mo.map((m) => state.unit === "imperial" ? Number((m.fuel_liters * 0.264172).toFixed(1)) : m.fuel_liters), type: "line", borderColor: "#10b981", yAxisID: "y1" },
-  ], false, true);
+  if (mo.length) {
+    renderBarChart("fuelMonthly", "fuelMonthlyChart", mo.map((m) => monthLabel(m.month)), [
+      { label: "Spend ₹", data: mo.map((m) => m.fuel_spend), backgroundColor: "rgba(99,102,241,0.78)", borderRadius: 4, yAxisID: "y" },
+      { label: state.unit === "imperial" ? "gal" : "Liters", data: mo.map((m) => state.unit === "imperial" ? Number((m.fuel_liters * 0.264172).toFixed(1)) : m.fuel_liters), type: "line", borderColor: "#10b981", yAxisID: "y1" },
+    ], false, true);
+  } else {
+    destroyChart("fuelMonthly");
+  }
 }
 
 function renderCosts() {
@@ -1177,7 +1198,7 @@ function openRefuelModal(row = null, isDraft = false) {
     if (isDraft && row) {
       const est = row.est_liters_from_pct != null ? `~${fmtVol(row.est_liters_from_pct, 1)} estimated · ` : "";
       const st = row.station ? `${maskStation(row.station)} · ` : "";
-      const dte = (row.range_before_km != null && row.range_after_km != null) ? `DTE ${row.range_before_km}→${row.range_after_km} km` : "";
+      const dte = (row.range_before_km != null && row.range_after_km != null) ? `DTE ${fmtDist(row.range_before_km, 0)}→${fmtDist(row.range_after_km, 0)}` : "";
       hint.textContent = `Auto-prefilled: +${row.added_pct ?? "?"}% jump (${est}${fmtDist(row.odometer_km, 0)}) · ${st}${dte}`;
       hint.classList.remove("hidden");
     } else {
@@ -1206,15 +1227,38 @@ function openRefuelModal(row = null, isDraft = false) {
   $("refuelNotes").value = row?.notes || "";
   // Camera receipt upload stays visible on create, confirm, and edit
   $("refuelUploadWrap").classList.remove("hidden");
-  $("refuelAttachmentsList").innerHTML = (row && !isDraft) ? (row.attachments || []).map((a) => `
+  $("refuelAttachmentsList").innerHTML = (row && !isDraft) ? (row.attachments || []).map((a) => {
+    const isPdf = String(a.filename || "").toLowerCase().endsWith(".pdf") || String(a.mime_type || "").includes("pdf");
+    return `
     <div class="relative">
-      <a href="/api/uploads/${esc(a.filename)}" target="_blank"><img src="/api/uploads/${esc(a.filename)}" alt="Receipt" class="w-14 h-14 object-cover rounded-lg border" style="border-color:var(--border)" /></a>
-      <button type="button" data-del-att="${a.id}" class="absolute -top-1 -right-1 bg-red-600 text-white rounded-full w-4 h-4 text-[10px] leading-none cursor-pointer">×</button>
-    </div>`).join("") : "";
+      ${isPdf
+        ? `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer" class="w-14 h-14 flex items-center justify-center rounded-lg border text-[10px] font-semibold text-accent" style="border-color:var(--border);background:var(--surface-2)">PDF</a>`
+        : `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer"><img src="/api/uploads/${esc(a.filename)}" alt="Receipt" class="w-14 h-14 object-cover rounded-lg border" style="border-color:var(--border)" /></a>`}
+      <button type="button" data-del-att="${a.id}" class="absolute -top-1 -right-1 bg-red-600 text-white rounded-full w-4 h-4 text-[10px] leading-none cursor-pointer" title="Remove receipt">×</button>
+    </div>`;
+  }).join("") : "";
   if (row && !isDraft) {
     $("refuelAttachmentsList").querySelectorAll("[data-del-att]").forEach((b) => b.onclick = async () => {
-      const r = await fetch(`/api/attachments/${b.dataset.delAtt}`, { method: "DELETE" });
-      if (r.ok) { const j = await r.json(); applyDashboard(j.dashboard); openRefuelModal(j.dashboard.fuelio.refuels.find((x) => x.id === row.id), false); }
+      if (demoMode) return showToast("Exit Demo Mode to edit receipts.", "info");
+      if (!confirm("Remove this receipt attachment? (Recoverable from Trash)")) return;
+      if (b.disabled) return;
+      b.disabled = true;
+      try {
+        const r = await fetch(`/api/attachments/${b.dataset.delAtt}`, { method: "DELETE" });
+        if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.dashboard) {
+          applyDashboard(j.dashboard);
+          openRefuelModal(j.dashboard.fuelio.refuels.find((x) => x.id === row.id), false);
+          showToast("Receipt removed.", "info");
+        } else {
+          showToast(j.error || `Failed to remove receipt (HTTP ${r.status}).`, "warning");
+        }
+      } catch {
+        showToast("Network error while removing receipt.", "danger");
+      } finally {
+        b.disabled = false;
+      }
     });
   }
   $("refuelModal").classList.remove("hidden");
@@ -1615,7 +1659,7 @@ function wireEvents() {
       return;
     }
     const km = odoVal - Number(lastFull.odometer_km);
-    chip.textContent = `Est. ${(km / lVal).toFixed(2)} km/L (+${km.toFixed(0)} km)`;
+    chip.textContent = `Est. ${fmtEcon(km / lVal)} (+${fmtDist(km, 0)})`;
     chip.className = "badge badge-ok ml-auto tabular-nums";
   };
   document.querySelectorAll("[data-qfill]").forEach((btn) => btn.addEventListener("click", () => {
@@ -1636,8 +1680,9 @@ function wireEvents() {
   };
   $("refuelOdo").oninput = $("refuelFull").onchange = $("refuelMissed").onchange = updateRefuelLiveEff;
   $("fetchWeatherBtn").onclick = async () => {
-    const lat = $("refuelLat").value || state.data.latest?.lat, lon = $("refuelLon").value || state.data.latest?.lon;
-    if (!lat || !lon) return showToast("Need lat/lon for weather lookup.", "warning");
+    const lat = $("refuelLat").value !== "" ? $("refuelLat").value : state.data?.latest?.lat;
+    const lon = $("refuelLon").value !== "" ? $("refuelLon").value : state.data?.latest?.lon;
+    if (lat == null || lon == null || lat === "" || lon === "") return showToast("Need lat/lon for weather lookup.", "warning");
     const btn = $("fetchWeatherBtn");
     btn.disabled = true;
     try {
@@ -1652,39 +1697,80 @@ function wireEvents() {
     const f = e.target.files[0], rid = $("refuelEditId").value, isDraft = $("refuelIsDraft").value === "1";
     // On create or draft-confirm, keep the photo queued so it submits atomically with the form
     if (!f || !rid || isDraft) return;
-    const fd = new FormData(); fd.append("file", f); fd.append("target_type", "refuel"); fd.append("target_id", rid);
-    const r = await fetch("/api/attachments", { method: "POST", body: fd });
-    if (r.ok) { const j = await r.json(); applyDashboard(j.dashboard); openRefuelModal(j.dashboard.fuelio.refuels.find((x) => x.id === Number(rid)), false); showToast("Receipt attached.", "success"); }
+    if (demoMode) { e.target.value = ""; return showToast("Exit Demo Mode to upload receipts.", "info"); }
+    e.target.disabled = true;
+    try {
+      const fd = new FormData(); fd.append("file", f); fd.append("target_type", "refuel"); fd.append("target_id", rid);
+      const r = await fetch("/api/attachments", { method: "POST", body: fd });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        applyDashboard(j.dashboard);
+        openRefuelModal(j.dashboard.fuelio.refuels.find((x) => x.id === Number(rid)), false);
+        showToast("Receipt attached.", "success");
+      } else {
+        showToast(j.error || `Upload failed (HTTP ${r.status}).`, "danger");
+      }
+    } catch {
+      showToast("Network error while uploading receipt.", "danger");
+    } finally {
+      e.target.disabled = false;
+      e.target.value = "";
+    }
   };
   $("refuelForm").onsubmit = async (e) => {
     e.preventDefault();
-    const id = $("refuelEditId").value;
-    const isDraft = $("refuelIsDraft").value === "1";
-    localStorage.setItem("venue_last_fuel_type", $("refuelType").value || "95 E20");
-    if ($("refuelStation").value.trim()) localStorage.setItem("venue_last_station", $("refuelStation").value.trim());
-    const body = { odometer_km: $("refuelOdo").value, event_time: $("refuelTime").value, liters_actual: $("refuelLiters").value, fuel_type: $("refuelType").value, price_per_l: $("refuelPrice").value, cost_inr: $("refuelCost").value, discount: $("refuelDiscount").value, full_tank: $("refuelFull").checked ? 1 : 0, missed_prev: $("refuelMissed").checked ? 1 : 0, station: $("refuelStation").value, city: $("refuelCity").value, lat: $("refuelLat").value || null, lon: $("refuelLon").value || null, weather_temp_c: $("refuelWeatherTemp").value || null, weather_desc: $("refuelWeatherDesc").value || null, notes: $("refuelNotes").value };
-    const url = (isDraft && id) ? `/api/refuels/${id}/confirm` : (id ? `/api/refuels/${id}` : "/api/refuels");
-    const method = (isDraft && id) ? "POST" : (id ? "PATCH" : "POST");
-    const file = $("refuelPhotoInput").files[0];
-    let ok = false, dash = null, errMsg = "";
-    if (file) {
-      const fd = new FormData();
-      Object.entries(body).forEach(([k, v]) => { if (v !== null && v !== undefined) fd.append(k, String(v)); });
-      fd.append("file", file);
-      const r = await fetch(url, { method, body: fd });
-      const j = await r.json().catch(() => ({}));
-      ok = r.ok; dash = j.dashboard; errMsg = j.error || "Save failed.";
-    } else {
-      const res = await smartWrite(url, method, body, showToast);
-      ok = Boolean(res.ok || res.queued);
-      dash = res.json?.dashboard;
-      errMsg = res.json?.error || "Save failed.";
-    }
-    if (ok) {
-      $("refuelModal").classList.add("hidden");
-      if (dash) { applyDashboard(dash); showToast(isDraft ? "Detected fill-up confirmed!" : "Fill-up saved.", "success"); }
-    } else {
-      showToast(errMsg, "danger");
+    if (demoMode) return showToast("Exit Demo Mode to save real fill-ups.", "info");
+    const costVal = $("refuelCost").value.trim(), litVal = $("refuelLiters").value.trim(), priceVal = $("refuelPrice").value.trim();
+    if (!costVal && !litVal && !priceVal) return showToast("Enter at least Total Cost (₹) or Fuel (L).", "warning");
+    const submitBtn = e.submitter || $("refuelForm").querySelector("button[type='submit']");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const id = $("refuelEditId").value;
+      const isDraft = $("refuelIsDraft").value === "1";
+      const existingRow = (id && !isDraft) ? (state.data?.fuelio?.refuels || []).find((x) => String(x.id) === String(id)) : null;
+      localStorage.setItem("venue_last_fuel_type", $("refuelType").value || "95 E20");
+      if ($("refuelStation").value.trim()) localStorage.setItem("venue_last_station", $("refuelStation").value.trim());
+      const body = {
+        vehicle_id: existingRow?.vehicle_id || state.vehicleId || 1,
+        odometer_km: $("refuelOdo").value, event_time: $("refuelTime").value, liters_actual: litVal,
+        fuel_type: $("refuelType").value, price_per_l: priceVal, cost_inr: costVal,
+        discount: $("refuelDiscount").value, full_tank: $("refuelFull").checked ? 1 : 0,
+        missed_prev: $("refuelMissed").checked ? 1 : 0, station: $("refuelStation").value,
+        city: $("refuelCity").value, lat: $("refuelLat").value !== "" ? $("refuelLat").value : null,
+        lon: $("refuelLon").value !== "" ? $("refuelLon").value : null,
+        weather_temp_c: $("refuelWeatherTemp").value !== "" ? $("refuelWeatherTemp").value : null,
+        weather_desc: $("refuelWeatherDesc").value || null, notes: $("refuelNotes").value,
+      };
+      const url = (isDraft && id) ? `/api/refuels/${id}/confirm` : (id ? `/api/refuels/${id}` : "/api/refuels");
+      const method = (isDraft && id) ? "POST" : (id ? "PATCH" : "POST");
+      const file = $("refuelPhotoInput").files[0];
+      let ok = false, dash = null, errMsg = "";
+      if (file) {
+        const fd = new FormData();
+        Object.entries(body).forEach(([k, v]) => { if (v !== null && v !== undefined) fd.append(k, String(v)); });
+        fd.append("file", file);
+        const r = await fetch(url, { method, body: fd });
+        if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+        const j = await r.json().catch(() => ({}));
+        ok = r.ok; dash = j.dashboard; errMsg = j.error || `Save failed (HTTP ${r.status}).`;
+      } else {
+        const res = await smartWrite(url, method, body, showToast);
+        ok = Boolean(res.ok || res.queued);
+        dash = res.json?.dashboard;
+        errMsg = res.json?.error || "Save failed.";
+      }
+      if (ok) {
+        $("refuelModal").classList.add("hidden");
+        if (dash) { applyDashboard(dash); showToast(isDraft ? "Detected fill-up confirmed!" : "Fill-up saved.", "success"); }
+      } else {
+        showToast(errMsg, "danger");
+      }
+    } catch {
+      showToast("Network error while saving fill-up.", "danger");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 

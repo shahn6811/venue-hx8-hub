@@ -1180,16 +1180,24 @@ class FuelioStore:
             price = round(cost / liters, 2)
         if liters is None and cost is not None and price is not None and price > 0:
             liters = round(cost / price, 2)
+        if liters is None and cost is None and price is None:
+            raise ValueError("Provide at least liters_actual, cost_inr, or price_per_l.")
         if cost is not None and discount > cost:
             raise ValueError("discount cannot exceed cost_inr.")
 
         event_time = str(payload.get("event_time") or _now_str()).strip()
         if len(event_time) == 16:
             event_time += ":00"
+        if _parse_dt(event_time) is None:
+            raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS date/time.")
         odo = _opt_nonneg(payload, "odometer_km")
-        fb = int(payload["fuel_before_pct"]) if payload.get("fuel_before_pct") not in (None, "") else None
-        fa = int(payload["fuel_after_pct"]) if payload.get("fuel_after_pct") not in (None, "") else None
-        full_tank = int(payload["full_tank"]) if payload.get("full_tank") not in (None, "") else 1
+        has_fb = "fuel_before_pct" in payload and payload.get("fuel_before_pct") not in (None, "")
+        has_fa = "fuel_after_pct" in payload and payload.get("fuel_after_pct") not in (None, "")
+        fb = int(payload["fuel_before_pct"]) if has_fb else None
+        fa = int(payload["fuel_after_pct"]) if has_fa else None
+        full_tank = 1 if payload.get("full_tank") in (None, "", True, 1, "1", "true") else (0 if payload.get("full_tank") in (False, 0, "0", "false") else -1)
+        if full_tank not in (0, 1):
+            raise ValueError("full_tank must be 0 or 1.")
         missed_prev = 1 if payload.get("missed_prev") in (True, 1, "1", "true") else 0
         f_type = str(payload.get("fuel_type") or "Petrol").strip()
         w_temp = float(payload["weather_temp_c"]) if payload.get("weather_temp_c") not in (None, "") else None
@@ -1201,11 +1209,19 @@ class FuelioStore:
         station = (payload.get("station") or "").strip() or None
         city = (payload.get("city") or "").strip() or None
         notes = (payload.get("notes") or "").strip() or None
-        vid = int(payload.get("vehicle_id") or 1)
+        vid_raw = payload.get("vehicle_id")
+        vid = int(vid_raw) if vid_raw not in (None, "") else None
 
         with self._lock, self._connect() as conn:
             if refuel_id is not None:
-                cur = conn.execute(
+                existing = conn.execute("SELECT * FROM refuel_events WHERE id = ? AND deleted_at IS NULL", (refuel_id,)).fetchone()
+                if not existing:
+                    raise LookupError("Refuel record not found.")
+                eff_vid = vid if vid is not None else (existing["vehicle_id"] or 1)
+                eff_fb = fb if has_fb else existing["fuel_before_pct"]
+                eff_fa = fa if has_fa else existing["fuel_after_pct"]
+                eff_added = (eff_fa - eff_fb) if (eff_fa is not None and eff_fb is not None) else existing["added_pct"]
+                conn.execute(
                     """
                     UPDATE refuel_events SET
                         vehicle_id=?, event_time=?, odometer_km=?, fuel_before_pct=?, fuel_after_pct=?,
@@ -1215,8 +1231,8 @@ class FuelioStore:
                     WHERE id=? AND deleted_at IS NULL
                     """,
                     (
-                        vid, event_time, odo, fb, fa,
-                        (fa - fb) if (fa is not None and fb is not None) else None,
+                        eff_vid, event_time, odo, eff_fb, eff_fa,
+                        eff_added,
                         round(liters, 2) if liters is not None else None,
                         round(cost, 2) if cost is not None else None,
                         round(price, 2) if price is not None else None,
@@ -1225,10 +1241,9 @@ class FuelioStore:
                         station, notes, w_temp, w_desc, refuel_id,
                     ),
                 )
-                if cur.rowcount == 0:
-                    raise LookupError("Refuel record not found.")
                 rid = refuel_id
             else:
+                eff_vid = vid if vid is not None else 1
                 cur = conn.execute(
                     """
                     INSERT INTO refuel_events (
@@ -1239,7 +1254,7 @@ class FuelioStore:
                     ) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        vid, event_time, odo, fb, fa,
+                        eff_vid, event_time, odo, fb, fa,
                         (fa - fb) if (fa is not None and fb is not None) else None,
                         round(liters, 2) if liters is not None else None,
                         round(cost, 2) if cost is not None else None,
