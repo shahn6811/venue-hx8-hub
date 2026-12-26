@@ -330,7 +330,7 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
 class BluelinkClient:
     """Thread-safe wrapper around Hyundai Bluelink India VehicleManager."""
 
-    def __init__(self) -> None:
+    def __init__(self, get_meta=None, set_meta=None) -> None:
         self._lock = threading.Lock()
         self._vm: Optional[VehicleManager] = None
         self._last_creds_fingerprint: Optional[tuple[str, str, str, str]] = None
@@ -338,6 +338,34 @@ class BluelinkClient:
         self._cached_maintenance: List[Dict[str, Any]] = []
         self._auth_fail_streak = 0
         self._circuit_open_until = 0.0
+        self._get_meta = get_meta
+        self._set_meta = set_meta
+
+    def set_meta_callbacks(self, get_meta, set_meta) -> None:
+        with self._lock:
+            self._get_meta = get_meta
+            self._set_meta = set_meta
+
+    def _load_circuit_state(self) -> tuple[int, float]:
+        streak, open_until = self._auth_fail_streak, self._circuit_open_until
+        if self._get_meta is not None:
+            try:
+                raw = self._get_meta("bluelink_circuit", None)
+                if isinstance(raw, dict):
+                    streak = max(streak, int(raw.get("fail_streak") or 0))
+                    open_until = max(open_until, float(raw.get("open_until") or 0.0))
+            except Exception as exc:
+                logger.warning("Failed to load Bluelink circuit state: %s", type(exc).__name__)
+        return streak, open_until
+
+    def _save_circuit_state(self, streak: int, open_until: float) -> None:
+        self._auth_fail_streak = streak
+        self._circuit_open_until = open_until
+        if self._set_meta is not None:
+            try:
+                self._set_meta("bluelink_circuit", {"fail_streak": streak, "open_until": open_until})
+            except Exception as exc:
+                logger.warning("Failed to persist Bluelink circuit state: %s", type(exc).__name__)
 
     def _load_credentials(self) -> tuple[str, str, str, str, str]:
         region_name = _read_env_or_user_reg("BLUELINK_REGION", "India")
@@ -347,20 +375,23 @@ class BluelinkClient:
         pin = _read_env_or_user_reg("BLUELINK_PIN")
         if not username or not password:
             raise RuntimeError(
-                "Missing BLUELINK_USERNAME or BLUELINK_PASSWORD in Windows User environment variables."
+                "Missing BLUELINK_USERNAME or BLUELINK_PASSWORD environment variables."
             )
         return region_name, brand_name, username, password, pin
 
     def _record_auth_failure(self) -> None:
         self._vm = None
-        self._auth_fail_streak += 1
-        if self._auth_fail_streak >= 3:
-            self._circuit_open_until = time.monotonic() + 600
+        streak, open_until = self._load_circuit_state()
+        streak += 1
+        if streak >= 3:
+            open_until = time.time() + 600
+        self._save_circuit_state(streak, open_until)
 
     def _check_circuit_breaker(self) -> None:
-        now_mono = time.monotonic()
-        if self._circuit_open_until > now_mono:
-            rem = int(self._circuit_open_until - now_mono)
+        _, open_until = self._load_circuit_state()
+        now_ts = time.time()
+        if open_until > now_ts:
+            rem = int(open_until - now_ts)
             raise RuntimeError(
                 f"Bluelink auth circuit breaker open ({rem}s remaining) to protect your Hyundai account from lockouts. Check BLUELINK_PASSWORD and click Refresh once fixed."
             )
@@ -378,8 +409,7 @@ class BluelinkClient:
                 raise ValueError(f"Unsupported BLUELINK_BRAND: {brand_name!r}")
             if self._last_creds_fingerprint is not None and self._last_creds_fingerprint != fp:
                 # Credentials changed — allow immediate re-attempt even if breaker was open.
-                self._auth_fail_streak = 0
-                self._circuit_open_until = 0.0
+                self._save_circuit_state(0, 0.0)
             self._vm = VehicleManager(
                 region=region,
                 brand=brand,
@@ -422,8 +452,8 @@ class BluelinkClient:
             if parsed:
                 self._cached_maintenance = parsed
                 self._last_maintenance_fetch = now
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Bluelink maintenance alert fetch failed (%s)", type(exc).__name__)
         return self._cached_maintenance
 
     def _fetch_location_safe(self, api: Any, token: Any, vehicle: Any, ccs2: int) -> Optional[Dict[str, Any]]:
@@ -556,13 +586,15 @@ class BluelinkClient:
 
             try:
                 self._run_fetch(vm, force=force)
-                self._auth_fail_streak = 0
+                if self._auth_fail_streak or self._circuit_open_until:
+                    self._save_circuit_state(0, 0.0)
             except AuthenticationError as exc:
                 self._record_auth_failure()
                 raise RuntimeError("Hyundai Bluelink session expired — auth backoff updated.") from exc
             except APIError as exc:
                 if "429" in str(exc) or "rate" in str(exc).lower():
-                    self._circuit_open_until = time.monotonic() + 300
+                    streak, _ = self._load_circuit_state()
+                    self._save_circuit_state(streak, time.time() + 300)
                 raise RuntimeError(f"Hyundai Bluelink API error: {exc}") from exc
             except (ConnectionError, OSError, TimeoutError, KeyError, ValueError) as exc:
                 if force:
@@ -580,13 +612,14 @@ class BluelinkClient:
                     vm = self._ensure_vm()
                     vm.check_and_refresh_token()
                     self._run_fetch(vm, force=False)
-                    self._auth_fail_streak = 0
+                    self._save_circuit_state(0, 0.0)
                 except AuthenticationError as auth_exc:
                     self._record_auth_failure()
                     raise RuntimeError("Hyundai Bluelink login failed during retry.") from auth_exc
                 except APIError as api_exc:
                     if "429" in str(api_exc) or "rate" in str(api_exc).lower():
-                        self._circuit_open_until = time.monotonic() + 300
+                        streak, _ = self._load_circuit_state()
+                        self._save_circuit_state(streak, time.time() + 300)
                     raise RuntimeError(f"Hyundai Bluelink API error during retry: {api_exc}") from api_exc
                 except (KeyError, ValueError) as shape_exc:
                     raise RuntimeError(

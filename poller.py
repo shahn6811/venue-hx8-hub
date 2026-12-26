@@ -8,6 +8,7 @@ journey update without waking the car) and slows down when parked/sleeping.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import logging
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -16,6 +17,8 @@ from bluelink_client import BluelinkClient
 from telemetry_store import TelemetryStore, classify_activity
 
 from time_utils import IST
+
+logger = logging.getLogger("venue_hub")
 
 
 class AdaptivePoller:
@@ -92,8 +95,8 @@ class AdaptivePoller:
                     elapsed_db = (datetime.now(IST) - dt).total_seconds()
                     if 0 <= elapsed_db < cooldown_s:
                         rem = max(rem, int(round(cooldown_s - elapsed_db)))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed parsing last_force_at cooldown meta: %s", type(exc).__name__)
         return rem
 
     def poll_once(self, force: bool = False, refresh_maintenance: bool = False, scheduled: bool = False) -> Dict[str, Any]:
@@ -147,8 +150,8 @@ class AdaptivePoller:
                 try:
                     tinfo = self.client.fetch_official_trips()
                     self.store.set_runtime_meta("tripinfo_available", bool(tinfo.get("available")))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Official /tripinfo probe failed: %s", type(exc).__name__)
 
             self._last_result = {
                 "ok": True,
@@ -158,8 +161,8 @@ class AdaptivePoller:
             if self._alert_callback is not None:
                 try:
                     self._alert_callback()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Proactive alert evaluation failed: %s", type(exc).__name__)
             return self._last_result
         except Exception as exc:
             self._error_streak += 1

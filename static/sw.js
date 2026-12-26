@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.6.23";
+const CACHE_VERSION = "venue-hub-v3.7.0";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -81,6 +81,8 @@ self.addEventListener("message", (event) => {
     );
   } else if (data.type === "EVICT_DOC" && data.url) {
     event.waitUntil(caches.open(DOCS_CACHE).then((c) => c.delete(data.url)));
+  } else if (data.type === "CLEAR_ALL_CACHES") {
+    event.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))));
   }
 });
 
@@ -89,11 +91,17 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  // Never cache live polls, exports, backups, or downloads
+  // Never cache live polls, secrets, auth, trash, raw payloads, exports, backups, or uploads
   if (
     url.pathname.startsWith("/api/poll") ||
+    url.pathname.startsWith("/api/webhooks/") ||
+    url.pathname.startsWith("/api/auth/") ||
+    url.pathname.startsWith("/api/trash") ||
+    url.pathname.startsWith("/api/uploads/") ||
     url.pathname.startsWith("/api/export/") ||
-    url.pathname.startsWith("/api/backup/")
+    url.pathname.startsWith("/api/backup/") ||
+    url.pathname.endsWith("/raw") ||
+    url.pathname === "/api/documents"
   ) {
     return;
   }

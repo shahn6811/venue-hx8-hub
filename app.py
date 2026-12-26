@@ -31,7 +31,7 @@ from config import (
     TELEMETRY_DB_FILE,
     TELEMETRY_LOG_FILE,
 )
-from db_manager import DatabaseManager, online_sqlite_backup
+from db_manager import DatabaseManager, is_turso_enabled, online_sqlite_backup
 from external_apis import fetch_nearby_stations, fetch_nominatim_search, fetch_osrm_road_route, fetch_stations_on_route, fetch_weather
 from features import get_feature_flags, get_feature_registry_with_state, normalize_flags
 from fuelio_store import FuelioStore
@@ -61,7 +61,8 @@ app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB for PDFs / receipt 
 _passcode_cfg = os.environ.get("VENUE_PASSCODE", "").strip()
 _flask_secret_env = os.environ.get("FLASK_SECRET_KEY", "").strip()
 if _passcode_cfg and not _flask_secret_env:
-    logger.warning(
+    log_fn = logger.critical if os.environ.get("VERCEL") else logger.warning
+    log_fn(
         "FLASK_SECRET_KEY is not set; using derived fallback. Set a strong random FLASK_SECRET_KEY in production env vars."
     )
 app.secret_key = (
@@ -80,7 +81,10 @@ store = TelemetryStore(TELEMETRY_DB_FILE, TELEMETRY_LOG_FILE)
 fuelio = FuelioStore(TELEMETRY_DB_FILE, seed_csv_path=FUELIO_SEED_CSV)
 db_mgr = DatabaseManager(TELEMETRY_DB_FILE)
 vault = CarSuperAppStore(db_mgr)
-client = BluelinkClient()
+client = BluelinkClient(
+    get_meta=lambda k, d=None: store.get_runtime_meta(k, d),
+    set_meta=lambda k, v: store.set_runtime_meta(k, v),
+)
 poller = AdaptivePoller(client, store)
 alert_evaluator = CarAlertEvaluator(
     get_meta=lambda k, d=None: store.get_runtime_meta(k, d),
@@ -102,8 +106,13 @@ _DEFAULT_EMERGENCY_CARD = {
 }
 
 
+_last_alert_dashboard: dict[str, Any] = {"dash": None, "ts": 0.0}
+
+
 def _evaluate_proactive_alerts() -> None:
-    dash = _build_dashboard(limit=30)
+    dash = _build_dashboard(limit=30, light=True)
+    _last_alert_dashboard["dash"] = dash
+    _last_alert_dashboard["ts"] = time.monotonic()
     valet_raw = store.get_runtime_meta("valet_mode", {})
     if isinstance(valet_raw, dict) and valet_raw.get("enabled"):
         ev_res = evaluate_valet_rules(valet_raw, dash.get("latest"))
@@ -131,11 +140,22 @@ API_TOKEN = os.environ.get("VENUE_API_TOKEN", "").strip()
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/webhooks/fastag"}
 _MOBILE_TOKEN_TTL_S = 90 * 24 * 3600
+_SIGNED_URL_TTL_S = 300
 _PASSCODE_MAX_IP_FAILS = 8
 _PASSCODE_IP_LOCKOUT_S = 15 * 60
-_PASSCODE_MAX_GLOBAL_FAILS = 20
-_PASSCODE_GLOBAL_LOCKOUT_S = 10 * 60
-_ADMIN_API_PATHS = {"/api/backup/restore", "/api/trash/purge", "/api/export/db", "/api/backup/zip"}
+_ADMIN_API_PATHS = {
+    "/api/backup/restore",
+    "/api/trash/purge",
+    "/api/export/db",
+    "/api/backup/zip",
+    "/api/webhooks/fastag/rotate-key",
+    "/api/auth/revoke-all",
+}
+_SIGNED_PATH_ALLOW_PREFIXES = (
+    "/api/reports/generate/",
+    "/api/reports/service-brief",
+    "/api/documents/file/",
+)
 _MAGIC_SIGNATURES = {
     ".png": (b"\x89PNG\r\n\x1a\n", "image/png"),
     ".jpg": (b"\xff\xd8\xff", "image/jpeg"),
@@ -197,38 +217,97 @@ def _validate_upload_bytes(ext: str, stream) -> str:
     return sig[1]
 
 
-def _serve_safe_file(directory: Path, filename: str) -> Response:
+def _json_dict() -> dict[str, Any]:
+    raw = request.get_json(silent=True)
+    return raw if isinstance(raw, dict) else {}
+
+
+def _serve_safe_file(directory: Path, filename: str, kind: str = "upload") -> Response:
     safe_name = Path(filename).name
+    if not db_mgr.is_file_active(kind, safe_name):
+        return jsonify({"error": "File not found."}), 404
     ext = Path(safe_name).suffix.lower()
-    resp = send_from_directory(directory, safe_name, as_attachment=(ext in (".pdf", ".heic")))
+    as_att = ext in (".pdf", ".heic")
+    fp = directory / safe_name
+    if fp.is_file():
+        resp = send_from_directory(directory, safe_name, as_attachment=as_att)
+    else:
+        blob = db_mgr.get_file_blob(safe_name)
+        if not blob:
+            return jsonify({"error": "File not found."}), 404
+        import io
+        resp = send_file(
+            io.BytesIO(bytes(blob["data"])),
+            mimetype=blob.get("mime_type") or "application/octet-stream",
+            as_attachment=as_att,
+            download_name=blob.get("original_name") or safe_name,
+        )
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; sandbox"
+    resp.headers["Cache-Control"] = "private, no-store"
     return resp
 
 
 def _get_client_ip() -> str:
-    # Prefer proxy-injected X-Real-IP (not spoofable by appending X-Forwarded-For);
-    # otherwise use the rightmost hop added by the trusted reverse proxy.
-    real_ip = (request.headers.get("X-Real-IP") or "").strip()
-    if real_ip:
-        return real_ip
-    fwd = (request.headers.get("X-Forwarded-For") or "").strip()
-    if fwd:
-        parts = [p.strip() for p in fwd.split(",") if p.strip()]
-        if parts:
-            return parts[-1]
-    return request.remote_addr or "unknown"
+    # Trust proxy headers only when deployed behind a known reverse proxy (Vercel or explicit opt-in).
+    if os.environ.get("VERCEL") or os.environ.get("VENUE_TRUST_PROXY") == "1":
+        real_ip = (request.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            return real_ip[:64]
+        fwd = (request.headers.get("X-Forwarded-For") or "").strip()
+        if fwd:
+            parts = [p.strip() for p in fwd.split(",") if p.strip()]
+            if parts:
+                return parts[-1][:64]
+    return (request.remote_addr or "unknown")[:64]
 
 
-def _mobile_token_key(passcode: str) -> bytes:
+def _get_token_epoch() -> int:
+    try:
+        return int(store.get_runtime_meta("auth_token_epoch", 0) or 0)
+    except (ValueError, TypeError):
+        return 0
+
+
+def _mobile_token_key(passcode: str, epoch: int | None = None) -> bytes:
     secret = str(app.secret_key or "")
-    return hashlib.sha256(f"venue-mobile-v1:{secret}:{passcode}".encode("utf-8")).digest()
+    ep = _get_token_epoch() if epoch is None else epoch
+    return hashlib.sha256(f"venue-mobile-v1:{secret}:{passcode}:ep{ep}".encode("utf-8")).digest()
 
 
 def _issue_mobile_token(passcode: str, ttl_s: int = _MOBILE_TOKEN_TTL_S) -> str:
     exp = int(time.time()) + ttl_s
-    sig = hmac.new(_mobile_token_key(passcode), f"vm1.{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"vm1.{exp}.{sig}"
+    jti = secrets.token_hex(8)
+    payload = f"vm1.{exp}.{jti}"
+    sig = hmac.new(_mobile_token_key(passcode), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _extract_bearer_token() -> str:
+    auth = request.headers.get("Authorization", "")
+    return auth[7:].strip() if auth.startswith("Bearer ") else request.headers.get("X-Venue-Token", "").strip()
+
+
+def _revoke_token_jti(provided: str) -> bool:
+    parts = provided.split(".")
+    if len(parts) != 4 or parts[0] != "vm1":
+        return False
+    _, exp_s, jti, _ = parts
+    try:
+        exp = int(exp_s)
+    except ValueError:
+        return False
+    now_i = int(time.time())
+    with db_mgr._lock, db_mgr.connect() as conn:
+        conn.execute("DELETE FROM revoked_tokens WHERE exp <= ?", (now_i,))
+        conn.execute("INSERT OR REPLACE INTO revoked_tokens (jti, exp) VALUES (?, ?)", (jti, exp))
+    return True
+
+
+def _is_jti_revoked(jti: str) -> bool:
+    with db_mgr._lock, db_mgr.connect() as conn:
+        row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ? LIMIT 1", (jti,)).fetchone()
+        return row is not None
 
 
 def _verify_mobile_token(provided: str) -> bool:
@@ -236,88 +315,90 @@ def _verify_mobile_token(provided: str) -> bool:
     if not passcode or not provided.startswith("vm1."):
         return False
     parts = provided.split(".")
-    if len(parts) != 3:
+    if len(parts) == 4:
+        _, exp_s, jti, sig = parts
+        msg = f"vm1.{exp_s}.{jti}"
+    elif len(parts) == 3:
+        _, exp_s, sig = parts
+        jti = ""
+        msg = f"vm1.{exp_s}"
+    else:
         return False
-    _, exp_s, sig = parts
     try:
         exp = int(exp_s)
     except ValueError:
         return False
     if exp <= int(time.time()):
         return False
-    expected = hmac.new(_mobile_token_key(passcode), f"vm1.{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    expected = hmac.new(_mobile_token_key(passcode), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return False
+    if jti and _is_jti_revoked(jti):
+        return False
+    return True
+
+
+def _sign_download_path(path: str, ttl_s: int = _SIGNED_URL_TTL_S) -> tuple[str, int]:
+    exp = int(time.time()) + ttl_s
+    ep = _get_token_epoch()
+    key = hashlib.sha256(f"venue-signed-dl:{app.secret_key}:ep{ep}".encode("utf-8")).digest()
+    sig = hmac.new(key, f"{path}|{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return sig, exp
+
+
+def _verify_signed_download(path: str) -> bool:
+    if request.method != "GET":
+        return False
+    if not path.startswith(_SIGNED_PATH_ALLOW_PREFIXES):
+        return False
+    sig = (request.args.get("sig") or "").strip()
+    exp_s = (request.args.get("exp") or "").strip()
+    if not sig or not exp_s or not (exp_s.isascii() and exp_s.isdigit()):
+        return False
+    exp = int(exp_s)
+    if exp <= int(time.time()):
+        return False
+    ep = _get_token_epoch()
+    key = hashlib.sha256(f"venue-signed-dl:{app.secret_key}:ep{ep}".encode("utf-8")).digest()
+    expected = hmac.new(key, f"{path}|{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
     return hmac.compare_digest(sig, expected)
 
 
 def _check_passcode_lockout(ip: str) -> int:
     now = time.time()
-    meta = store.get_runtime_meta("auth_rate_limits", {})
-    if not isinstance(meta, dict):
-        return 0
-    g_lock = float(meta.get("global_locked_until") or 0)
-    if g_lock > now:
-        return int(g_lock - now) + 1
-    ips = meta.get("ips")
-    if isinstance(ips, dict):
-        entry = ips.get(ip)
-        if isinstance(entry, dict):
-            ip_lock = float(entry.get("locked_until") or 0)
-            if ip_lock > now:
-                return int(ip_lock - now) + 1
-    return 0
+    with db_mgr._lock, db_mgr.connect() as conn:
+        row = conn.execute("SELECT locked_until FROM auth_lockouts WHERE ip = ?", (ip,)).fetchone()
+        if not row:
+            return 0
+        ip_lock = float(row["locked_until"] or 0.0)
+        return int(ip_lock - now) + 1 if ip_lock > now else 0
 
 
 def _record_passcode_failure(ip: str) -> int:
     now = time.time()
-    meta = store.get_runtime_meta("auth_rate_limits", {})
-    if not isinstance(meta, dict):
-        meta = {}
-    ips = meta.get("ips")
-    if not isinstance(ips, dict):
-        ips = {}
-    # Prune expired entries to keep runtime_meta tiny
-    ips = {
-        k: v for k, v in ips.items()
-        if isinstance(v, dict) and (float(v.get("locked_until") or 0) > now or (now - float(v.get("last_fail") or 0)) < 3600)
-    }
-    entry = ips.get(ip) if isinstance(ips.get(ip), dict) else {"fails": 0, "locked_until": 0}
-    fails = int(entry.get("fails") or 0) + 1
-    ip_lock = 0.0
-    if fails >= _PASSCODE_MAX_IP_FAILS:
-        ip_lock = now + _PASSCODE_IP_LOCKOUT_S
-        fails = 0
-    ips[ip] = {"fails": fails, "locked_until": ip_lock, "last_fail": now}
-    if len(ips) > 100:
-        oldest = sorted(ips.items(), key=lambda kv: float(kv[1].get("last_fail") or 0))[: len(ips) - 100]
-        for k, _ in oldest:
-            ips.pop(k, None)
-
-    g_fails = int(meta.get("global_fails") or 0) + 1
-    g_lock = float(meta.get("global_locked_until") or 0)
-    if g_fails >= _PASSCODE_MAX_GLOBAL_FAILS:
-        g_lock = now + _PASSCODE_GLOBAL_LOCKOUT_S
-        g_fails = 0
-    store.set_runtime_meta(
-        "auth_rate_limits",
-        {"ips": ips, "global_fails": g_fails, "global_locked_until": g_lock},
-    )
-    retry = max(ip_lock, g_lock) - now
-    return int(retry) + 1 if retry > 0 else 0
+    with db_mgr._lock, db_mgr.connect() as conn:
+        conn.execute("DELETE FROM auth_lockouts WHERE locked_until <= ? AND (? - last_fail) >= 3600", (now, now))
+        conn.execute(
+            "INSERT INTO auth_lockouts (ip, fails, locked_until, last_fail) VALUES (?, 1, 0, ?) "
+            "ON CONFLICT(ip) DO UPDATE SET fails = fails + 1, last_fail = excluded.last_fail",
+            (ip, now),
+        )
+        row = conn.execute("SELECT fails FROM auth_lockouts WHERE ip = ?", (ip,)).fetchone()
+        fails = int(row["fails"] or 0) if row else 1
+        if fails >= _PASSCODE_MAX_IP_FAILS:
+            ip_lock = now + _PASSCODE_IP_LOCKOUT_S
+            conn.execute("UPDATE auth_lockouts SET fails = 0, locked_until = ? WHERE ip = ?", (ip_lock, ip))
+            return int(_PASSCODE_IP_LOCKOUT_S)
+    return 0
 
 
 def _clear_passcode_failures(ip: str) -> None:
-    meta = store.get_runtime_meta("auth_rate_limits", {})
-    if not isinstance(meta, dict):
-        return
-    ips = meta.get("ips") if isinstance(meta.get("ips"), dict) else {}
-    if ip in ips or int(meta.get("global_fails") or 0) > 0:
-        ips.pop(ip, None)
-        store.set_runtime_meta("auth_rate_limits", {"ips": ips, "global_fails": 0, "global_locked_until": 0})
+    with db_mgr._lock, db_mgr.connect() as conn:
+        conn.execute("DELETE FROM auth_lockouts WHERE ip = ?", (ip,))
 
 
 def _has_valid_api_token() -> bool:
-    auth = request.headers.get("Authorization", "")
-    provided = auth[7:].strip() if auth.startswith("Bearer ") else request.headers.get("X-Venue-Token", "").strip()
+    provided = _extract_bearer_token()
     if not provided:
         return False
     token = os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
@@ -338,7 +419,10 @@ def _security_guard():
 
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
     if passcode:
-        authed = bool(session.get("venue_auth")) or (path.startswith("/api/") and _has_valid_api_token())
+        authed = (
+            bool(session.get("venue_auth"))
+            or (path.startswith("/api/") and (_has_valid_api_token() or _verify_signed_download(path)))
+        )
         if not authed:
             if path.startswith("/api/"):
                 return jsonify({"error": "Authentication required."}), 401
@@ -349,7 +433,7 @@ def _security_guard():
 
     token = os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
     if token and not session.get("venue_auth"):
-        if not _has_valid_api_token():
+        if not (_has_valid_api_token() or _verify_signed_download(path)):
             return jsonify({"error": "Unauthorized — provide valid Bearer token."}), 401
     elif not token and not passcode and not _is_loopback(request.remote_addr or "") and path in _ADMIN_API_PATHS:
         return jsonify({"error": "Set VENUE_API_TOKEN before invoking admin/backup endpoints from non-loopback clients."}), 403
@@ -378,6 +462,16 @@ def _optimize_response(resp: Response) -> Response:
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()")
+    if resp.mimetype == "text/html" and not resp.headers.get("Content-Security-Policy"):
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob: https://*.tile.openstreetmap.org; "
+            "font-src 'self' data:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'"
+        )
 
     if request.path.startswith("/static/vendor/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=86400")
@@ -421,10 +515,10 @@ def _handle_unexpected(exc: Exception):
     if isinstance(exc, HTTPException):
         return jsonify({"error": exc.description}), exc.code
     logger.exception("Unhandled error on %s %s: %s", request.method, request.path, type(exc).__name__)
-    return jsonify({"error": f"Internal server error ({type(exc).__name__}). Check data/logs/app.log."}), 500
+    return jsonify({"error": "Internal server error."}), 500
 
 
-def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None):
+def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None, light: bool = False):
     # Read active vehicle tank capacity with a single lightweight query before computing payloads.
     with store._lock, store._connect() as _vc:
         if vehicle_id is not None:
@@ -437,6 +531,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         limit_snapshots=limit,
         include_raw=False,
         tank_capacity_override=tank_override,
+        light=light,
     )
     live_status = poller.get_status()
     payload["poller"].update(live_status)
@@ -545,9 +640,11 @@ def login_page():
                 _clear_passcode_failures(ip)
                 session.permanent = True
                 session["venue_auth"] = True
+                logger.info("AUDIT | web_login_success | ip=%s", ip)
                 return redirect("/")
             time.sleep(0.35)
             retry = _record_passcode_failure(ip)
+            logger.warning("AUDIT | web_login_failed | ip=%s | locked=%s", ip, retry > 0)
             error = f"Too many attempts. Try again in {max(1, retry // 60)} min." if retry > 0 else "Incorrect passcode."
             status = 429 if retry > 0 else 401
             retry_after = retry if retry > 0 else 0
@@ -588,6 +685,7 @@ def api_auth_login():
         token = _issue_mobile_token(passcode)
         session.permanent = True
         session["venue_auth"] = True
+        logger.info("AUDIT | api_login_success | ip=%s", ip)
         return jsonify({
             "ok": True,
             "auth_required": True,
@@ -596,6 +694,7 @@ def api_auth_login():
         })
     time.sleep(0.35)
     retry = _record_passcode_failure(ip)
+    logger.warning("AUDIT | api_login_failed | ip=%s | locked=%s", ip, retry > 0)
     if retry > 0:
         resp = jsonify({
             "ok": False,
@@ -608,12 +707,55 @@ def api_auth_login():
     return jsonify({"ok": False, "error": "Incorrect passcode."}), 401
 
 
+@app.post("/api/auth/logout")
+def api_auth_logout():
+    tok = _extract_bearer_token()
+    revoked = _revoke_token_jti(tok) if tok else False
+    session.clear()
+    logger.info("AUDIT | api_logout | revoked_jti=%s", revoked)
+    return jsonify({"ok": True, "revoked": revoked})
+
+
+@app.post("/api/auth/revoke-all")
+def api_auth_revoke_all():
+    new_epoch = _get_token_epoch() + 1
+    store.set_runtime_meta("auth_token_epoch", new_epoch)
+    with db_mgr._lock, db_mgr.connect() as conn:
+        conn.execute("DELETE FROM revoked_tokens")
+    session.clear()
+    logger.warning("AUDIT | revoke_all_tokens | new_epoch=%d", new_epoch)
+    return jsonify({"ok": True, "epoch": new_epoch})
+
+
+@app.post("/api/auth/signed-url")
+def api_auth_signed_url():
+    body = _json_dict()
+    raw_path = str(body.get("path") or "").strip()
+    if not raw_path.startswith(_SIGNED_PATH_ALLOW_PREFIXES) or ".." in raw_path or "\r" in raw_path or "\n" in raw_path:
+        return jsonify({"error": "Path is not eligible for signed download links."}), 400
+    parsed = urlparse(raw_path)
+    clean_path = parsed.path
+    if not clean_path.startswith(_SIGNED_PATH_ALLOW_PREFIXES):
+        return jsonify({"error": "Invalid download path."}), 400
+    sig, exp = _sign_download_path(clean_path)
+    sep = "&" if parsed.query else "?"
+    rel = f"{clean_path}{('?' + parsed.query) if parsed.query else ''}{sep}exp={exp}&sig={sig}"
+    return jsonify({"ok": True, "url": f"{_external_base_url()}{rel}", "expires_at": exp})
+
+
 @app.route("/logout", methods=["GET", "POST"])
 def logout_page():
+    tok = _extract_bearer_token()
+    if tok:
+        _revoke_token_jti(tok)
     session.clear()
+    logger.info("AUDIT | web_logout")
     if request.method == "POST" and "application/json" in (request.headers.get("Accept") or ""):
-        return jsonify({"ok": True})
-    return redirect("/login" if os.environ.get("VENUE_PASSCODE", "").strip() else "/")
+        resp = jsonify({"ok": True})
+    else:
+        resp = redirect("/login" if os.environ.get("VENUE_PASSCODE", "").strip() else "/")
+    resp.headers["Clear-Site-Data"] = '"cache"'
+    return resp
 
 
 @app.get("/")
@@ -633,20 +775,20 @@ def api_health():
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
     if passcode and not session.get("venue_auth") and not _has_valid_api_token():
         return jsonify({
-            "ok": db_mgr.integrity_status == "ok",
+            "ok": db_mgr.integrity_status in ("ok", "turso-managed"),
             "app": APP_NAME,
             "version": APP_VERSION,
             "uptime_s": round(time.time() - STARTED_AT, 1),
             "auth_required": True,
             "passcode_enabled": True,
         })
-    from db_manager import is_turso_enabled
     return jsonify({
-        "ok": db_mgr.integrity_status == "ok",
+        "ok": db_mgr.integrity_status in ("ok", "turso-managed"),
         "app": APP_NAME,
         "version": APP_VERSION,
         "storage": "turso" if is_turso_enabled() else "sqlite",
         "uptime_s": round(time.time() - STARTED_AT, 1),
+        "weak_secret_key": bool(passcode and not _flask_secret_env),
         "notifier_configured": bool(notifier_configured()),
         "backup_copy_configured": bool(os.environ.get("BACKUP_COPY_DIR", "").strip()),
         "database": db_mgr.get_backup_summary(),
@@ -663,7 +805,7 @@ def api_health():
 @app.get("/api/summary")
 def api_summary():
     """Ultra-lightweight summary endpoint for quick polling & mobile startup."""
-    payload = store.get_dashboard_payload(limit_snapshots=12, include_raw=False)
+    payload = store.get_dashboard_payload(limit_snapshots=12, include_raw=False, light=True)
     ps = poller.get_status()
     return jsonify({
         "latest": payload["latest"],
@@ -711,7 +853,7 @@ def api_timeline():
     vid_raw = request.args.get("vehicle_id") or ""
     vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
 
-    base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False)
+    base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True)
     f = fuelio.get_fuelio_payload(vehicle_id=vid, latest_odo_km=base["latest"]["odometer_km"] if base["latest"] else None)
     docs = vault.list_documents(vehicle_id=vid)
     tyres = vault.list_tyre_logs(vehicle_id=vid)
@@ -732,7 +874,7 @@ def api_search():
 
 @app.post("/api/geocode")
 def api_geocode():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     if body.get("lat") is None or body.get("lon") is None:
         return jsonify({"error": "lat and lon are required."}), 400
     try:
@@ -756,8 +898,14 @@ def api_poll():
     refresh_maint = body.get("refresh_maintenance", False)
     scheduled = body.get("scheduled", False)
     result = poller.poll_once(force=force, refresh_maintenance=refresh_maint, scheduled=scheduled)
+    cached_alert_dash = _last_alert_dashboard.get("dash")
+    if result.get("ok") and cached_alert_dash and (time.monotonic() - _last_alert_dashboard["ts"]) < 10.0:
+        dash_out = cached_alert_dash
+        _last_alert_dashboard["dash"] = None
+    else:
+        dash_out = _build_dashboard()
     code = 200 if result.get("ok") else (429 if result.get("cooldown_remaining_s") else 502)
-    return jsonify({"result": result, "dashboard": _build_dashboard()}), code
+    return jsonify({"result": result, "dashboard": dash_out}), code
 
 
 # -------------------- Trips, Route Playback & Comparison --------------------
@@ -793,7 +941,7 @@ def api_trips_compare():
 
 @app.patch("/api/journeys/<int:journey_id>")
 def api_journey_update(journey_id: int):
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     source = body.get("source", "bluelink")
     if source != "bluelink":
         try:
@@ -811,7 +959,7 @@ def api_journey_update(journey_id: int):
 
 @app.post("/api/trips")
 def api_trip_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         row = fuelio.save_external_trip(body)
         return jsonify({"trip": row, "dashboard": _build_dashboard()}), 201
@@ -867,7 +1015,7 @@ def api_journey_road_route(journey_id: int):
 # -------------------- Live Phone GPS & OBD-II Ingestion --------------------
 @app.post("/api/location/push")
 def api_location_push():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     if body.get("lat") is None or body.get("lon") is None:
         return jsonify({"error": "lat and lon are required."}), 400
     try:
@@ -898,7 +1046,7 @@ def api_location_push():
 
 @app.post("/api/obd/push")
 def api_obd_push():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify(vault.record_obd_sample(body)), 201
     except (ValueError, TypeError) as exc:
@@ -921,7 +1069,7 @@ def _save_refuel_payload(refuel_id: int | None = None):
         body = dict(request.form)
         file_obj = request.files.get("file")
     else:
-        body = request.get_json(silent=True) or {}
+        body = _json_dict()
     # Validate attachment BEFORE writing the refuel row so bad uploads never leave orphan/duplicate fills.
     upload_spec = None
     if file_obj and file_obj.filename:
@@ -936,8 +1084,11 @@ def _save_refuel_payload(refuel_id: int | None = None):
     if upload_spec is not None:
         orig, ext, safe_mime, raw_bytes = upload_spec
         stored = f"{uuid.uuid4().hex}{ext}"
-        db_mgr.uploads_dir.mkdir(parents=True, exist_ok=True)
-        (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
+        if os.environ.get("VERCEL") or is_turso_enabled():
+            db_mgr.put_file_blob(stored, "upload", raw_bytes, safe_mime, orig)
+        else:
+            db_mgr.uploads_dir.mkdir(parents=True, exist_ok=True)
+            (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
         fuelio.add_attachment("refuel", int(row["id"]), stored, orig, safe_mime)
     return row
 
@@ -989,7 +1140,7 @@ def api_refuel_delete(refuel_id: int):
 
 @app.post("/api/weather")
 def api_weather_lookup():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     if body.get("lat") is None or body.get("lon") is None:
         return jsonify({"error": "lat and lon are required."}), 400
     try:
@@ -1026,15 +1177,22 @@ def api_upload_attachment():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     stored = f"{uuid.uuid4().hex}{ext}"
-    db_mgr.uploads_dir.mkdir(parents=True, exist_ok=True)
-    f.save(db_mgr.uploads_dir / stored)
+    raw_bytes = f.read()
+    try:
+        if os.environ.get("VERCEL") or is_turso_enabled():
+            db_mgr.put_file_blob(stored, "upload", raw_bytes, safe_mime, orig)
+        else:
+            db_mgr.uploads_dir.mkdir(parents=True, exist_ok=True)
+            (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     row = fuelio.add_attachment(target_type, target_id, stored, orig, safe_mime)
     return jsonify({"attachment": row, "dashboard": _build_dashboard()}), 201
 
 
 @app.get("/api/uploads/<path:filename>")
 def api_serve_upload(filename: str):
-    return _serve_safe_file(db_mgr.uploads_dir, filename)
+    return _serve_safe_file(db_mgr.uploads_dir, filename, kind="upload")
 
 
 @app.delete("/api/attachments/<int:att_id>")
@@ -1072,15 +1230,20 @@ def api_document_create():
     else:
         data = request.get_json(silent=True) or {}
     saved_path: Path | None = None
+    saved_blob: str | None = None
     try:
         if upload_spec is not None:
             orig, ext, safe_mime, raw_bytes = upload_spec
-            # Validate document metadata BEFORE writing bytes to disk so bad payloads never leave orphans
+            # Validate document metadata BEFORE writing bytes so bad payloads never leave orphans
             vault.validate_document_payload(data)
             stored = f"{uuid.uuid4().hex}{ext}"
-            db_mgr.documents_dir.mkdir(parents=True, exist_ok=True)
-            saved_path = db_mgr.documents_dir / stored
-            saved_path.write_bytes(raw_bytes)
+            if os.environ.get("VERCEL") or is_turso_enabled():
+                db_mgr.put_file_blob(stored, "document", raw_bytes, safe_mime, orig)
+                saved_blob = stored
+            else:
+                db_mgr.documents_dir.mkdir(parents=True, exist_ok=True)
+                saved_path = db_mgr.documents_dir / stored
+                saved_path.write_bytes(raw_bytes)
             data["filename"] = stored
             data["original_name"] = orig
             data["mime_type"] = safe_mime
@@ -1089,12 +1252,14 @@ def api_document_create():
     except (ValueError, TypeError) as exc:
         if saved_path and saved_path.exists():
             saved_path.unlink(missing_ok=True)
+        if saved_blob:
+            db_mgr.delete_file_blob(saved_blob)
         return jsonify({"error": str(exc)}), 400
 
 
 @app.get("/api/documents/file/<path:filename>")
 def api_serve_document(filename: str):
-    return _serve_safe_file(db_mgr.documents_dir, filename)
+    return _serve_safe_file(db_mgr.documents_dir, filename, kind="document")
 
 
 @app.delete("/api/documents/<int:doc_id>")
@@ -1114,7 +1279,7 @@ def api_tyres_list():
 
 @app.post("/api/tyres")
 def api_tyre_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         row = vault.save_tyre_log(body)
         return jsonify({"tyre_log": row, "dashboard": _build_dashboard()}), 201
@@ -1132,7 +1297,7 @@ def api_tyre_delete(log_id: int):
 # -------------------- Cost Log, Reminders, Stations, Geofences, Vehicles --------------------
 @app.post("/api/costs")
 def api_cost_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"cost": fuelio.save_cost(body), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
@@ -1141,7 +1306,7 @@ def api_cost_create():
 
 @app.patch("/api/costs/<int:cost_id>")
 def api_cost_update(cost_id: int):
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"cost": fuelio.save_cost(body, cost_id=cost_id), "dashboard": _build_dashboard()})
     except LookupError as exc:
@@ -1159,7 +1324,7 @@ def api_cost_delete(cost_id: int):
 
 @app.post("/api/cost-categories")
 def api_cost_category_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"category": fuelio.add_cost_category(str(body.get("name") or ""), str(body.get("color") or "#8b5cf6")), "dashboard": _build_dashboard()}), 201
     except Exception as exc:
@@ -1168,7 +1333,7 @@ def api_cost_category_create():
 
 @app.post("/api/reminders")
 def api_reminder_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"reminder": fuelio.save_reminder(body), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
@@ -1177,7 +1342,7 @@ def api_reminder_create():
 
 @app.patch("/api/reminders/<int:reminder_id>")
 def api_reminder_update(reminder_id: int):
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"reminder": fuelio.save_reminder(body, reminder_id=reminder_id), "dashboard": _build_dashboard()})
     except LookupError as exc:
@@ -1195,9 +1360,12 @@ def api_reminder_delete(reminder_id: int):
 
 @app.post("/api/reminders/seed-defaults")
 def api_reminders_seed_defaults():
-    body = request.get_json(silent=True) or {}
-    vid = int(body.get("vehicle_id") or 1)
-    base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False)
+    body = _json_dict()
+    try:
+        vid = int(body.get("vehicle_id") if body.get("vehicle_id") not in (None, "") else 1)
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid vehicle_id."}), 400
+    base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True)
     odo = float(base["latest"]["odometer_km"]) if (base.get("latest") and base["latest"].get("odometer_km")) else 0.0
     added = fuelio.seed_default_reminders(vehicle_id=vid, current_odo_km=odo)
     return jsonify({"ok": True, "added": added, "dashboard": _build_dashboard()})
@@ -1213,7 +1381,7 @@ def api_notifications_test():
 
 @app.post("/api/stations")
 def api_fav_station_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"station": fuelio.save_fav_station(body), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
@@ -1229,7 +1397,7 @@ def api_fav_station_delete(station_id: int):
 
 @app.post("/api/stations/nearby")
 def api_stations_nearby():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     if body.get("lat") is None or body.get("lon") is None:
         return jsonify({"error": "lat and lon are required."}), 400
     try:
@@ -1245,7 +1413,7 @@ def api_stations_nearby():
 
 @app.post("/api/stations/on-route")
 def api_stations_on_route():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     coords = body.get("coords")
     if not isinstance(coords, list) or not coords:
         return jsonify({"error": "Route coordinates are required."}), 400
@@ -1273,7 +1441,7 @@ def api_stations_on_route():
 
 @app.post("/api/geofences")
 def api_geofence_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"geofence": fuelio.save_geofence(body), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
@@ -1289,7 +1457,7 @@ def api_geofence_delete(gf_id: int):
 
 @app.post("/api/vehicles")
 def api_vehicle_create():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"vehicle": fuelio.save_vehicle(body), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
@@ -1298,7 +1466,7 @@ def api_vehicle_create():
 
 @app.patch("/api/vehicles/<int:vehicle_id>")
 def api_vehicle_update(vehicle_id: int):
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         return jsonify({"vehicle": fuelio.save_vehicle(body, vehicle_id=vehicle_id), "dashboard": _build_dashboard()})
     except LookupError as exc:
@@ -1315,7 +1483,7 @@ def api_trash_list():
 
 @app.post("/api/trash/restore")
 def api_trash_restore():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         ok = db_mgr.restore_item(str(body.get("table") or ""), int(body.get("id") or 0))
         if not ok:
@@ -1327,11 +1495,14 @@ def api_trash_restore():
 
 @app.post("/api/trash/purge")
 def api_trash_purge():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
-        ok = db_mgr.purge_trash_item(str(body.get("table") or ""), int(body.get("id") or 0))
+        tbl = str(body.get("table") or "")
+        item_id = int(body.get("id") or 0)
+        ok = db_mgr.purge_trash_item(tbl, item_id)
         if not ok:
             return jsonify({"error": "Item not found in trash."}), 404
+        logger.warning("AUDIT | trash_purge | table=%s | id=%d", tbl, item_id)
         return jsonify({"ok": True, "trash": db_mgr.list_trash()})
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
@@ -1356,7 +1527,7 @@ def api_fuelio_import():
 
 @app.patch("/api/maintenance")
 def api_maintenance_update():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     item_name = str(body.get("item_name") or "").strip()
     if not item_name or body.get("last_service_km") is None:
         return jsonify({"error": "item_name and last_service_km are required."}), 400
@@ -1386,7 +1557,7 @@ def api_get_settings():
 
 @app.post("/api/settings")
 def api_update_settings():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         settings = store.update_settings(body)
         poller.trigger_wake()
@@ -1406,7 +1577,7 @@ def api_features_get():
 
 @app.post("/api/features")
 def api_features_update():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     if not isinstance(body, dict):
         return jsonify({"error": "JSON object body required."}), 400
     current = get_feature_flags(store.get_runtime_meta)
@@ -1440,7 +1611,7 @@ def api_features_update():
 
 @app.post("/api/receipt/parse")
 def api_receipt_parse():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     text = str(body.get("text") or "")
     res = parse_receipt_text(text)
     if not res.get("ok"):
@@ -1473,11 +1644,13 @@ def api_fastag_config():
 def api_fastag_rotate_key():
     key = secrets.token_urlsafe(18)
     store.set_runtime_meta("fastag_webhook_key", key)
+    logger.info("AUDIT | fastag_key_rotated")
     base = _external_base_url()
     return jsonify({
         "ok": True,
         "key": key,
-        "webhook_url": f"{base}/api/webhooks/fastag?key={key}",
+        "webhook_url": f"{base}/api/webhooks/fastag",
+        "header_name": "X-Fastag-Key",
     })
 
 
@@ -1519,7 +1692,7 @@ def api_fastag_webhook():
     cats = fuelio.get_fuelio_payload().get("cost_categories") or []
     toll_cat = next((c for c in cats if any(k in str(c.get("name", "")).lower() for k in ("toll", "fastag"))), None)
     cat_id = int(toll_cat["id"]) if toll_cat else (int(cats[0]["id"]) if cats else 1)
-    latest_odo = (store.get_dashboard_payload(limit_snapshots=1, include_raw=False).get("latest") or {}).get("odometer_km")
+    latest_odo = (store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True).get("latest") or {}).get("odometer_km")
     cost = fuelio.save_cost({
         "title": parsed["title"],
         "category_id": cat_id,
@@ -1536,7 +1709,7 @@ def api_fastag_webhook():
 
 @app.post("/api/parking-note")
 def api_parking_note_save():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     if body.get("clear"):
         store.set_runtime_meta("parking_note", None)
         return jsonify({"ok": True, "parking_note": None, "dashboard": _build_dashboard()})
@@ -1564,7 +1737,7 @@ def api_parking_note_save():
 
 @app.post("/api/emergency-card")
 def api_emergency_card_save():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     card = {}
     for k, default_v in _DEFAULT_EMERGENCY_CARD.items():
         card[k] = str(body.get(k) if body.get(k) is not None else default_v).strip()[:160]
@@ -1574,18 +1747,21 @@ def api_emergency_card_save():
 
 @app.post("/api/valet")
 def api_valet_toggle():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     if not isinstance(body.get("enabled"), bool):
         return jsonify({"error": "enabled must be a JSON boolean."}), 400
     enable = body["enabled"]
-    dash = _build_dashboard(limit=5)
+    dash = _build_dashboard(limit=5, light=True)
     latest = dash.get("latest") or {}
+    warning = ""
     if enable:
         try:
             max_spd = max(20, min(160, int(body.get("max_speed_kmh") if body.get("max_speed_kmh") not in (None, "") else 60)))
             rad_m = max(100, min(10000, int(body.get("radius_m") if body.get("radius_m") not in (None, "") else 500)))
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
+        if latest.get("lat") is None or latest.get("lon") is None:
+            warning = "No GPS fix available yet — geofence breach checks will stay inactive until car GPS updates."
         cfg = {
             "enabled": True,
             "max_speed_kmh": max_spd,
@@ -1603,12 +1779,12 @@ def api_valet_toggle():
         prev = store.get_runtime_meta("valet_mode", {})
         cfg = {**(prev if isinstance(prev, dict) else {}), "enabled": False, "stopped_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST")}
     store.set_runtime_meta("valet_mode", cfg)
-    return jsonify({"ok": True, "valet_mode": cfg, "dashboard": _build_dashboard()})
+    return jsonify({"ok": True, "valet_mode": cfg, **({"warning": warning} if warning else {}), "dashboard": _build_dashboard(limit=30, light=True)})
 
 
 @app.post("/api/trip-planner")
 def api_trip_planner():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         dist = float(body.get("distance_km") or 0)
         buf = float(body.get("buffer_pct") if body.get("buffer_pct") not in (None, "") else 15.0)
@@ -1619,7 +1795,7 @@ def api_trip_planner():
     except (ValueError, TypeError):
         return jsonify({"error": "Invalid distance_km or buffer_pct."}), 400
 
-    dash = _build_dashboard(limit=5)
+    dash = _build_dashboard(limit=5, light=True)
     st = (dash.get("fuelio") or {}).get("stats") or {}
     an = dash.get("analytics") or {}
     s = dash.get("settings") or {}
@@ -1653,7 +1829,7 @@ def api_trip_planner():
 
 @app.post("/api/trips/split")
 def api_trips_split():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         people = max(1, min(20, int(body.get("people") if body.get("people") not in (None, "") else 2)))
         dist = float(body.get("distance_km") or 0)
@@ -1662,7 +1838,7 @@ def api_trips_split():
             raise ValueError("distance_km and extra_tolls_inr must be non-negative finite numbers.")
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    dash = _build_dashboard(limit=5)
+    dash = _build_dashboard(limit=5, light=True)
     f = dash.get("fuelio") or {}
     st = f.get("stats") or {}
     res = compute_trip_split(
@@ -1698,7 +1874,7 @@ def api_reports_catalog():
 
 @app.post("/api/ownership-value")
 def api_ownership_value_save():
-    body = request.get_json(silent=True) or {}
+    body = _json_dict()
     try:
         purchase = float(body.get("purchase_price_inr") or 0)
         resale = float(body.get("current_value_inr") or 0)
@@ -1737,6 +1913,7 @@ def api_report_generate(kind: str):
         ownership_val=dash.get("ownership_value") or {},
         include_plate=request.args.get("include_plate") == "1",
         year=str(request.args.get("year") or "").strip(),
+        vehicle_id=vid,
     )
     return Response(html_doc, mimetype="text/html; charset=utf-8")
 
@@ -1744,8 +1921,9 @@ def api_report_generate(kind: str):
 @app.post("/api/route-planner")
 def api_route_planner():
     """Free A→B road route planner using Nominatim + OSRM + Overpass + real-world economy."""
-    body = request.get_json(silent=True) or {}
-    dash = _build_dashboard(limit=5)
+    body = _json_dict()
+    deadline = time.monotonic() + 42.0
+    dash = _build_dashboard(limit=5, light=True)
     latest = dash.get("latest") or {}
     st = (dash.get("fuelio") or {}).get("stats") or {}
     an = dash.get("analytics") or {}
@@ -1759,7 +1937,7 @@ def api_route_planner():
     # Resolve origin (defaults to car's latest parked GPS if blank)
     origin_info = None
     if origin_q:
-        origin_info = fetch_nominatim_search(origin_q)
+        origin_info = fetch_nominatim_search(origin_q, timeout=6.0, max_attempts=1)
         if not origin_info:
             return jsonify({"error": f"Could not find origin '{origin_q}'."}), 404
     elif latest.get("lat") is not None and latest.get("lon") is not None:
@@ -1767,14 +1945,14 @@ def api_route_planner():
     else:
         return jsonify({"error": "No car GPS available — enter a starting city."}), 400
 
-    dest_info = fetch_nominatim_search(dest_q)
+    dest_info = fetch_nominatim_search(dest_q, timeout=6.0, max_attempts=1)
     if not dest_info:
         return jsonify({"error": f"Could not find destination '{dest_q}'."}), 404
 
     route = fetch_osrm_road_route([
         (origin_info["lat"], origin_info["lon"]),
         (dest_info["lat"], dest_info["lon"]),
-    ])
+    ], timeout=min(10.0, max(3.0, deadline - time.monotonic())), max_attempts=1)
     one_way_km = float(route.get("distance_km") or 0.0)
     if one_way_km <= 0:
         return jsonify({"error": "Could not calculate driving route."}), 502
@@ -1799,13 +1977,14 @@ def api_route_planner():
     # Sample up to 12 points along the road polyline for Overpass station lookup
     pts = route.get("points") or []
     stations = []
-    if pts:
+    if pts and (deadline - time.monotonic()) >= 8.0:
         step = max(1, len(pts) // 12)
         sampled = [(float(p[0]), float(p[1])) for p in pts[::step]][:12]
         if (float(pts[-1][0]), float(pts[-1][1])) not in sampled:
             sampled.append((float(pts[-1][0]), float(pts[-1][1])))
         try:
-            stations = fetch_stations_on_route(sampled, buffer_km=3.0)[:12]
+            rem_t = max(4.0, min(12.0, deadline - time.monotonic()))
+            stations = fetch_stations_on_route(sampled, buffer_km=3.0, timeout=rem_t, max_attempts=1)[:12]
         except Exception:
             stations = []
 
@@ -1845,6 +2024,10 @@ def api_export_json():
 
 @app.get("/api/export/db")
 def api_export_db():
+    if is_turso_enabled():
+        return jsonify({
+            "error": "Direct SQLite .db export is not available when running on Turso cloud storage. Use /api/export/json or the Turso CLI/dashboard instead."
+        }), 501
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
     tmp_path = Path(tmp.name)
     tmp.close()
@@ -1864,6 +2047,10 @@ def api_export_db():
 
 @app.get("/api/backup/zip")
 def api_backup_zip():
+    if is_turso_enabled():
+        return jsonify({
+            "error": "SQLite ZIP backup is not available when running on Turso cloud storage. Use /api/export/json (automated weekly via GitHub Actions)."
+        }), 501
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
     tmp_path = Path(tmp.name)
     tmp.close()
@@ -1883,6 +2070,10 @@ def api_backup_zip():
 
 @app.post("/api/backup/restore")
 def api_backup_restore():
+    if is_turso_enabled():
+        return jsonify({
+            "error": "Direct SQLite ZIP restore is disabled when running on Turso cloud storage to prevent fake no-op restores. Use Turso point-in-time recovery or scripts/migrate_to_turso.py."
+        }), 501
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"error": "Upload a .zip backup archive."}), 400
@@ -1895,6 +2086,7 @@ def api_backup_restore():
             res = db_mgr.verify_and_restore_zip(tmp_path)
             store.rebuild_journeys()
             poller.reset_runtime_state()
+        logger.warning("AUDIT | backup_restored | safety=%s", res.get("safety_backup"))
         return jsonify({**res, "dashboard": _build_dashboard()})
     except Exception as exc:
         return jsonify({"error": f"Restore failed: {exc}"}), 400

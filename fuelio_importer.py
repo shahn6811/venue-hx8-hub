@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from typing import Any, Dict, List, Optional
 
 FUEL_TYPE_MAP: Dict[str, str] = {
@@ -38,7 +39,8 @@ def _f(val: Any) -> Optional[float]:
     if val is None or str(val).strip() == "":
         return None
     try:
-        return float(str(val).strip())
+        v = float(str(val).strip())
+        return v if math.isfinite(v) else None
     except ValueError:
         return None
 

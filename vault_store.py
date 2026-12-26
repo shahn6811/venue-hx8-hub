@@ -184,6 +184,9 @@ class CarSuperAppStore:
         if _parse_dt(ts) is None:
             raise ValueError("recorded_at must be a valid YYYY-MM-DD HH:MM:SS timestamp.")
         secret_keys = {"password", "token", "vin", "passcode", "api_key", "authorization"}
+        sanitized_raw = json.dumps({k: v for k, v in payload.items() if str(k).lower() not in secret_keys})
+        if len(sanitized_raw.encode("utf-8")) > 16384:
+            raise ValueError("OBD sample payload too large (max 16 KB).")
         with self._lock, self.db.connect() as conn:
             cur = conn.execute(
                 """
@@ -199,7 +202,7 @@ class CarSuperAppStore:
                     _f("engine_load_pct", 0.0, 100.0), _f("intake_c", -40.0, 150.0),
                     _f("voltage_v", 0.0, 30.0), _f("fuel_trim_pct", -100.0, 100.0),
                     _f("maf_gs", 0.0, 1000.0),
-                    json.dumps({k: v for k, v in payload.items() if str(k).lower() not in secret_keys}),
+                    sanitized_raw,
                 ),
             )
             return {"ok": True, "id": cur.lastrowid, "recorded_at": ts}
@@ -402,13 +405,13 @@ class CarSuperAppStore:
         results: List[Dict[str, Any]] = []
         with self._lock, self.db.connect() as conn:
             for r in conn.execute("SELECT id, title, start_time, distance_km FROM external_trips WHERE deleted_at IS NULL AND (LOWER(COALESCE(title,'')) LIKE ? OR LOWER(COALESCE(start_name,'')) LIKE ? OR LOWER(COALESCE(end_name,'')) LIKE ? OR LOWER(COALESCE(notes,'')) LIKE ?) LIMIT 8", (q, q, q, q)).fetchall():
-                results.append({"type": "trip", "tab": "journeys", "id": r["id"], "source": "fuelio", "title": r["title"], "meta": f"{r['start_time'][:10]} • {r['distance_km']} km"})
+                results.append({"type": "trip", "tab": "journeys", "id": r["id"], "source": "import", "title": r["title"], "meta": f"{(r['start_time'] or '')[:10]} • {r['distance_km']} km"})
             for r in conn.execute("SELECT id, label, start_time, distance_km FROM journeys WHERE LOWER(COALESCE(label,'')) LIKE ? OR LOWER(start_time) LIKE ? LIMIT 6", (q, q)).fetchall():
-                results.append({"type": "trip", "tab": "journeys", "id": r["id"], "source": "bluelink", "title": r["label"] or f"Live Drive #{r['id']}", "meta": f"{r['start_time'][:10]} • {r['distance_km']} km"})
+                results.append({"type": "trip", "tab": "journeys", "id": r["id"], "source": "bluelink", "title": r["label"] or f"Live Drive #{r['id']}", "meta": f"{(r['start_time'] or '')[:10]} • {r['distance_km']} km"})
             for r in conn.execute("SELECT id, event_time, station, notes, cost_inr FROM refuel_events WHERE deleted_at IS NULL AND (LOWER(COALESCE(station,'')) LIKE ? OR LOWER(COALESCE(notes,'')) LIKE ? OR LOWER(event_time) LIKE ?) LIMIT 8", (q, q, q)).fetchall():
-                results.append({"type": "fuel", "tab": "fuel", "id": r["id"], "title": r["station"] or f"Fill-up {r['event_time'][:10]}", "meta": f"₹{r['cost_inr'] or 0}"})
+                results.append({"type": "fuel", "tab": "fuel", "id": r["id"], "title": r["station"] or f"Fill-up {(r['event_time'] or '')[:10]}", "meta": f"₹{r['cost_inr'] or 0}"})
             for r in conn.execute("SELECT id, title, event_time, amount FROM costs WHERE deleted_at IS NULL AND (LOWER(title) LIKE ? OR LOWER(COALESCE(notes,'')) LIKE ?) LIMIT 6", (q, q)).fetchall():
-                results.append({"type": "cost", "tab": "costs", "id": r["id"], "title": r["title"], "meta": f"{r['event_time'][:10]} • ₹{r['amount']}"})
+                results.append({"type": "cost", "tab": "costs", "id": r["id"], "title": r["title"], "meta": f"{(r['event_time'] or '')[:10]} • ₹{r['amount']}"})
             for r in conn.execute("SELECT id, title, doc_type, expiry_date FROM documents WHERE deleted_at IS NULL AND (LOWER(title) LIKE ? OR LOWER(COALESCE(doc_type,'')) LIKE ?) LIMIT 6", (q, q)).fetchall():
                 results.append({"type": "document", "tab": "vault", "id": r["id"], "title": r["title"], "meta": f"{r['doc_type']} {r['expiry_date'] or ''}"})
         return results[:25]

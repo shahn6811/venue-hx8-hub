@@ -146,13 +146,34 @@ class DatabaseManager:
         return connect_sqlite(self.db_path, timeout=20.0)
 
     def run_integrity_and_migrations(self) -> Dict[str, Any]:
+        target_rev = f"{SCHEMA_VERSION}.2"
         with self._lock:
-            with self.connect() as conn:
-                qc = conn.execute("PRAGMA quick_check").fetchone()
-                self.integrity_status = str(qc[0]) if qc else "error"
-                current_v = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if is_turso_enabled():
+                try:
+                    with self.connect() as conn:
+                        conn.execute(
+                            "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT)"
+                        )
+                        rev_row = conn.execute(
+                            "SELECT value FROM app_meta WHERE key = 'db_schema_rev'"
+                        ).fetchone()
+                        if rev_row and str(rev_row["value"]).strip('"') == target_rev:
+                            self.integrity_status = "turso-managed"
+                            self.schema_version = SCHEMA_VERSION
+                            return {"integrity": self.integrity_status, "schema_version": self.schema_version}
+                except Exception as exc:
+                    logger.warning("Turso fast schema check failed; running full migration check (%s)", type(exc).__name__)
 
-            if self.integrity_status != "ok":
+            with self.connect() as conn:
+                if is_turso_enabled():
+                    self.integrity_status = "turso-managed"
+                    current_v = 0
+                else:
+                    qc = conn.execute("PRAGMA quick_check").fetchone()
+                    self.integrity_status = str(qc[0]) if qc else "error"
+                    current_v = int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+            if self.integrity_status not in ("ok", "turso-managed"):
                 logger.error("SQLite quick_check reported issue: %s", self.integrity_status)
 
             if not is_turso_enabled() and current_v < SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
@@ -165,9 +186,37 @@ class DatabaseManager:
                     logger.warning("Pre-migration backup failed: %s", exc)
 
             with self.connect() as conn:
-                # New v3 tables (idempotent)
+                # New v3/v4 tables (idempotent)
                 conn.executescript(
                     """
+                    CREATE TABLE IF NOT EXISTS app_meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT
+                    );
+
+                    CREATE TABLE IF NOT EXISTS file_blobs (
+                        filename TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        mime_type TEXT,
+                        original_name TEXT,
+                        size_bytes INTEGER NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        data BLOB NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS auth_lockouts (
+                        ip TEXT PRIMARY KEY,
+                        fails INTEGER NOT NULL DEFAULT 0,
+                        locked_until REAL NOT NULL DEFAULT 0,
+                        last_fail REAL NOT NULL DEFAULT 0
+                    );
+
+                    CREATE TABLE IF NOT EXISTS revoked_tokens (
+                        jti TEXT PRIMARY KEY,
+                        exp INTEGER NOT NULL
+                    );
+
                     CREATE TABLE IF NOT EXISTS documents (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         vehicle_id INTEGER DEFAULT 1,
@@ -258,10 +307,58 @@ class DatabaseManager:
                         conn.execute(ddl)
 
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                conn.execute("ANALYZE")
+                conn.execute(
+                    "INSERT INTO app_meta (key, value) VALUES ('db_schema_rev', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (target_rev,),
+                )
+                if not is_turso_enabled():
+                    conn.execute("ANALYZE")
                 self.schema_version = SCHEMA_VERSION
 
         return {"integrity": self.integrity_status, "schema_version": self.schema_version}
+
+    # ------------------------------------------------------------------
+    # Durable Binary File Storage (survives ephemeral Vercel /tmp wipes)
+    # ------------------------------------------------------------------
+    MAX_BLOB_BYTES = 4 * 1024 * 1024  # 4 MB per stored receipt/document blob
+
+    def put_file_blob(self, filename: str, kind: str, raw_bytes: bytes, mime_type: str, original_name: str) -> None:
+        if len(raw_bytes) > self.MAX_BLOB_BYTES:
+            raise ValueError("File exceeds 4 MB durable cloud storage limit — compress or resize before uploading.")
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        now_s = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "INSERT INTO file_blobs (filename, kind, mime_type, original_name, size_bytes, sha256, data, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(filename) DO UPDATE SET data=excluded.data, size_bytes=excluded.size_bytes, sha256=excluded.sha256",
+                (Path(filename).name, kind, mime_type, original_name, len(raw_bytes), digest, raw_bytes, now_s),
+            )
+
+    def get_file_blob(self, filename: str) -> Optional[Dict[str, Any]]:
+        safe = Path(filename).name
+        with self._lock, self.connect() as conn:
+            row = conn.execute(
+                "SELECT filename, kind, mime_type, original_name, size_bytes, sha256, data FROM file_blobs WHERE filename = ?",
+                (safe,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def delete_file_blob(self, filename: str) -> bool:
+        safe = Path(filename).name
+        with self._lock, self.connect() as conn:
+            return conn.execute("DELETE FROM file_blobs WHERE filename = ?", (safe,)).rowcount > 0
+
+    def is_file_active(self, kind: str, filename: str) -> bool:
+        safe = Path(filename).name
+        table = "documents" if kind == "document" else "attachments"
+        with self._lock, self.connect() as conn:
+            row = conn.execute(
+                f"SELECT 1 FROM {table} WHERE filename = ? AND deleted_at IS NULL LIMIT 1",
+                (safe,),
+            ).fetchone()
+            return row is not None
 
     # ------------------------------------------------------------------
     # Soft-Delete Trash & Undo Restore
@@ -309,9 +406,26 @@ class DatabaseManager:
     def purge_trash_item(self, table: str, item_id: int) -> bool:
         if table not in SOFT_DELETE_TABLES:
             raise ValueError("Invalid table.")
+        fname: Optional[str] = None
         with self._lock, self.connect() as conn:
+            if table in ("documents", "attachments"):
+                r = conn.execute(
+                    f"SELECT filename FROM {table} WHERE id = ? AND deleted_at IS NOT NULL",
+                    (item_id,),
+                ).fetchone()
+                if r:
+                    fname = r["filename"]
             cur = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted and fname:
+                conn.execute("DELETE FROM file_blobs WHERE filename = ?", (Path(fname).name,))
+        if deleted and fname:
+            target_dir = self.documents_dir if table == "documents" else self.uploads_dir
+            try:
+                (target_dir / Path(fname).name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return deleted
 
     # ------------------------------------------------------------------
     # Multi-tier Backups & Verified Restore
@@ -462,9 +576,21 @@ class DatabaseManager:
             return {"ok": True, "safety_backup": safety.name}
 
     def get_backup_summary(self) -> Dict[str, Any]:
+        if is_turso_enabled():
+            return {
+                "storage": "turso",
+                "daily_count": 0,
+                "latest_daily": None,
+                "weekly_count": 0,
+                "latest_weekly": None,
+                "db_size_bytes": 0,
+                "integrity": "turso-managed",
+                "schema_version": self.schema_version,
+            }
         daily = sorted(self.backups_daily_dir.glob("telemetry_*.db"), reverse=True)
         weekly = sorted(self.backups_weekly_dir.glob("venue_full_*.zip"), reverse=True)
         return {
+            "storage": "sqlite",
             "daily_count": len(daily),
             "latest_daily": daily[0].name if daily else None,
             "weekly_count": len(weekly),

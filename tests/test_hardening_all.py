@@ -1,0 +1,184 @@
+import io
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import app as hub_app
+from fuelio_importer import _f as imp_float
+from reports import render_report_html
+from smart_features import build_service_brief, parse_fastag_sms
+
+
+def _reset_auth(monkeypatch, passcode="secret123"):
+    monkeypatch.setenv("VENUE_PASSCODE", passcode)
+    monkeypatch.delenv("VENUE_API_TOKEN", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    with hub_app.db_mgr._lock, hub_app.db_mgr.connect() as conn:
+        conn.execute("DELETE FROM auth_lockouts")
+        conn.execute("DELETE FROM revoked_tokens")
+    hub_app.store.set_runtime_meta("auth_token_epoch", 0)
+
+
+def test_vm1_token_per_device_logout_and_revoke_all(monkeypatch):
+    _reset_auth(monkeypatch)
+    c1 = hub_app.app.test_client()
+    r1 = c1.post("/api/auth/login", json={"passcode": "secret123"})
+    assert r1.status_code == 200
+    t1 = r1.get_json()["token"]
+    assert t1.startswith("vm1.") and len(t1.split(".")) == 4
+
+    r2 = hub_app.app.test_client().post("/api/auth/login", json={"passcode": "secret123"})
+    t2 = r2.get_json()["token"]
+
+    stateless = hub_app.app.test_client()
+    assert stateless.get("/api/summary", headers={"Authorization": f"Bearer {t1}"}).status_code == 200
+    # Logout revokes only t1
+    lo = stateless.post("/api/auth/logout", headers={"Authorization": f"Bearer {t1}"})
+    assert lo.status_code == 200 and lo.get_json()["revoked"] is True
+    assert stateless.get("/api/summary", headers={"Authorization": f"Bearer {t1}"}).status_code == 401
+    assert stateless.get("/api/summary", headers={"Authorization": f"Bearer {t2}"}).status_code == 200
+
+    # Revoke-all kills t2 too
+    ra = stateless.post("/api/auth/revoke-all", headers={"Authorization": f"Bearer {t2}"})
+    assert ra.status_code == 200
+    assert stateless.get("/api/summary", headers={"Authorization": f"Bearer {t2}"}).status_code == 401
+
+
+def test_no_global_lockout_dos(monkeypatch):
+    _reset_auth(monkeypatch)
+    c = hub_app.app.test_client()
+    for _ in range(9):
+        c.post("/api/auth/login", json={"passcode": "wrong"}, headers={"X-Real-IP": "198.51.100.1"})
+    # Attacker IP is locked out (429)
+    locked = c.post("/api/auth/login", json={"passcode": "secret123"}, headers={"X-Real-IP": "198.51.100.1"})
+    assert locked.status_code == 429
+    # Owner from a different IP still logs in cleanly (no global lockout DoS!)
+    owner = c.post("/api/auth/login", json={"passcode": "secret123"}, headers={"X-Real-IP": "203.0.113.5"})
+    assert owner.status_code == 200
+
+
+def test_signed_download_url_for_mobile(monkeypatch):
+    _reset_auth(monkeypatch)
+    c = hub_app.app.test_client()
+    tok = c.post("/api/auth/login", json={"passcode": "secret123"}).get_json()["token"]
+    hdr = {"Authorization": f"Bearer {tok}"}
+
+    bad = hub_app.app.test_client().post("/api/auth/signed-url", json={"path": "/api/dashboard"}, headers=hdr)
+    assert bad.status_code == 400
+
+    good = hub_app.app.test_client().post("/api/auth/signed-url", json={"path": "/api/reports/generate/sellers"}, headers=hdr)
+    assert good.status_code == 200
+    signed_url = good.get_json()["url"]
+    rel = signed_url.split("localhost", 1)[-1] if "localhost" in signed_url else signed_url
+
+    anon = hub_app.app.test_client()
+    assert anon.get("/api/reports/generate/sellers").status_code == 401
+    assert anon.get(rel).status_code == 200
+    assert anon.get(rel + "x").status_code == 401
+
+
+def test_durable_file_blobs_and_soft_delete_block(monkeypatch):
+    _reset_auth(monkeypatch)
+    c = hub_app.app.test_client()
+    tok = c.post("/api/auth/login", json={"passcode": "secret123"}).get_json()["token"]
+    hdr = {"Authorization": f"Bearer {tok}"}
+
+    pdf_bytes = b"%PDF-1.4\n%fake pdf test content\n%%EOF"
+    up = c.post(
+        "/api/documents",
+        data={
+            "title": "Test RC Blob",
+            "doc_type": "RC",
+            "file": (io.BytesIO(pdf_bytes), "rc_blob.pdf"),
+        },
+        content_type="multipart/form-data",
+        headers=hdr,
+    )
+    assert up.status_code == 201
+    doc = up.get_json()["document"]
+    fname = doc["filename"]
+    # Simulate Vercel /tmp wipe
+    disk_file = hub_app.db_mgr.documents_dir / fname
+    if disk_file.exists():
+        disk_file.unlink()
+
+    dl = c.get(f"/api/documents/file/{fname}", headers=hdr)
+    assert dl.status_code == 200
+    assert dl.data == pdf_bytes
+    assert "no-store" in dl.headers.get("Cache-Control", "")
+
+    # Soft delete blocks direct download
+    assert c.delete(f"/api/documents/{doc['id']}", headers=hdr).status_code == 200
+    assert c.get(f"/api/documents/file/{fname}", headers=hdr).status_code == 404
+
+    # Purge removes blob row too
+    assert c.post("/api/trash/purge", json={"table": "documents", "id": doc["id"]}, headers=hdr).status_code == 200
+    assert hub_app.db_mgr.get_file_blob(fname) is None
+
+
+def test_turso_backup_endpoints_honest_501(monkeypatch):
+    _reset_auth(monkeypatch)
+    monkeypatch.setattr(hub_app, "is_turso_enabled", lambda: True)
+    c = hub_app.app.test_client()
+    tok = c.post("/api/auth/login", json={"passcode": "secret123"}).get_json()["token"]
+    hdr = {"Authorization": f"Bearer {tok}"}
+    assert c.get("/api/export/db", headers=hdr).status_code == 501
+    assert c.get("/api/backup/zip", headers=hdr).status_code == 501
+    assert c.post("/api/backup/restore", headers=hdr).status_code == 501
+
+
+def test_fastag_return_trip_hash_service_brief_and_non_dict_json(monkeypatch):
+    _reset_auth(monkeypatch)
+    s1 = parse_fastag_sms("Rs 85 debited from FASTag at Toll Plaza A on 2026-12-27 09:15")
+    s2 = parse_fastag_sms("Rs 85 debited from FASTag at Toll Plaza A on 2026-12-27 19:20")
+    assert s1["is_debit"] and s2["is_debit"]
+    assert s1["raw_hash"] != s2["raw_hash"]
+
+    brief = build_service_brief({"smart": {"efficiency_drift": {"delta_pct": None}}})
+    assert "Service Visit Brief" in brief["share_text"]
+    assert imp_float("nan") is None
+    assert imp_float("inf") is None
+
+    c = hub_app.app.test_client()
+    tok = c.post("/api/auth/login", json={"passcode": "secret123"}).get_json()["token"]
+    hdr = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+    for ep in ("/api/costs", "/api/valet", "/api/trip-planner", "/api/auth/signed-url"):
+        res = c.post(ep, data=json.dumps([1, 2]), headers=hdr)
+        assert res.status_code == 400, f"{ep} returned {res.status_code}"
+    # seed-defaults accepts empty object cleanly without 500 AttributeError
+    res_seed = c.post("/api/reminders/seed-defaults", data=json.dumps([1, 2]), headers=hdr)
+    assert res_seed.status_code == 200
+    bad_vid = c.post("/api/reminders/seed-defaults", json={"vehicle_id": "abc"}, headers=hdr)
+    assert bad_vid.status_code == 400
+
+    # OBD raw_json cap
+    huge_obd = c.post("/api/obd/push", json={"rpm": 1200, "extra": "x" * 18000}, headers=hdr)
+    assert huge_obd.status_code == 400
+
+    # TCO report filters KPIs by date range and picks matching vehicle_id
+    html_tco = render_report_html(
+        "tco",
+        {
+            "fuelio": {
+                "vehicles": [{"id": 1, "name": "CarOne", "make": "H"}, {"id": 2, "name": "CarTwo", "make": "K"}],
+                "stats": {"total_fuel_spend": 99999, "total_other_expense": 88888, "total_income": 0, "odo_span_km": 1000},
+                "refuels": [{"event_time": "2026-10-05 10:00:00", "effective_cost_inr": 1500, "odometer_km": 100}],
+                "costs": [{"event_time": "2026-10-06 10:00:00", "title": "Wash", "amount": 500, "is_income": False, "odometer_km": 200}],
+                "trips": [],
+                "reminders": [],
+            },
+            "latest": {"odometer_km": 200},
+            "tyre_logs": [],
+            "documents": [],
+        },
+        start="2026-10-01",
+        end="2026-10-31",
+        vehicle_id=2,
+    )
+    assert "CarTwo" in html_tco and "CarOne" not in html_tco
+    assert "1,500.00" in html_tco and "99,999.00" not in html_tco
+    assert "Filtered period" in html_tco

@@ -1657,8 +1657,16 @@ function wireEvents() {
   $("drawerTrashBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); openTrash(); });
   const doSignOut = async () => {
     try {
+      navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_ALL_CACHES" });
+      if (window.caches) {
+        const ks = await caches.keys();
+        await Promise.all(ks.map((k) => caches.delete(k)));
+      }
+      if (window.indexedDB) {
+        window.indexedDB.deleteDatabase("venue_hub_offline_v1");
+      }
       await fetch("/logout", { method: "POST", headers: { Accept: "application/json" } });
-    } finally {
+    } catch {} finally {
       window.location.href = "/login";
     }
   };

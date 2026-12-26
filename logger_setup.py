@@ -16,7 +16,18 @@ try:
 except ImportError:
     winreg = None
 
-_SECRET_ENV_NAMES = ("BLUELINK_PASSWORD", "BLUELINK_PIN", "BLUELINK_USERNAME", "VENUE_API_TOKEN")
+_SECRET_ENV_NAMES = (
+    "BLUELINK_PASSWORD",
+    "BLUELINK_PIN",
+    "BLUELINK_USERNAME",
+    "VENUE_API_TOKEN",
+    "VENUE_PASSCODE",
+    "FLASK_SECRET_KEY",
+    "TURSO_AUTH_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "NOTIFY_WEBHOOK_URL",
+    "FASTAG_WEBHOOK_KEY",
+)
 _REDACT_PATTERNS = [
     re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b"),
     re.compile(r"((?:password|passwd|token|access_token|refresh_token|authorization|bearer|cookie|pin)\s*[:=]\s*['\"]?)([^'\",\s}]+)", re.IGNORECASE),
@@ -61,13 +72,19 @@ def setup_logger(logs_dir: Path, name: str = "venue_hub") -> logging.Logger:
     fmt = logging.Formatter("%(asctime)s | %(levelname)-7s | %(name)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     redactor = _SecretRedactionFilter()
 
-    try:
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        fh: logging.Handler = RotatingFileHandler(logs_dir / "app.log", maxBytes=2 * 1024 * 1024, backupCount=5, encoding="utf-8")
-    except OSError:
-        fh = logging.StreamHandler()
-    fh.setFormatter(fmt)
-    fh.addFilter(redactor)
-    logger.addHandler(fh)
+    if os.environ.get("VERCEL"):
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        sh.addFilter(redactor)
+        logger.addHandler(sh)
+    else:
+        try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            fh: logging.Handler = RotatingFileHandler(logs_dir / "app.log", maxBytes=2 * 1024 * 1024, backupCount=5, encoding="utf-8")
+        except OSError:
+            fh = logging.StreamHandler()
+        fh.setFormatter(fmt)
+        fh.addFilter(redactor)
+        logger.addHandler(fh)
     logger.propagate = False
     return logger

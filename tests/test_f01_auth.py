@@ -6,7 +6,9 @@ import app as hub_app
 
 
 def _reset_limits():
-    hub_app.store.set_runtime_meta("auth_rate_limits", {})
+    with hub_app.db_mgr._lock, hub_app.db_mgr.connect() as conn:
+        conn.execute("DELETE FROM auth_lockouts")
+    hub_app.store.set_runtime_meta("auth_token_epoch", 0)
 
 
 def test_f01_web_login_logout_and_app_meta(monkeypatch):

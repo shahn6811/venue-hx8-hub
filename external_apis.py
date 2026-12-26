@@ -16,6 +16,7 @@ import urllib.request
 
 from time_utils import IST
 _EXT_CACHE: Dict[str, Tuple[float, Any]] = {}
+_MAX_RESPONSE_BYTES = 5 * 1024 * 1024  # 5 MB cap against oversized external responses
 
 _WMO_CODES = {
     0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
@@ -26,18 +27,22 @@ _WMO_CODES = {
 }
 
 
-def _http_get_json(url: str, timeout: float = 10.0, cache_ttl_s: int = 0) -> Dict[str, Any]:
+def _http_get_json(url: str, timeout: float = 10.0, cache_ttl_s: int = 0, max_attempts: int = 2) -> Dict[str, Any]:
     now = time.monotonic()
     if cache_ttl_s > 0:
         cached = _EXT_CACHE.get(url)
         if cached and cached[0] > now:
             return cached[1]
     last_exc: Optional[Exception] = None
-    for attempt in range(2):
+    attempts = max(1, min(3, int(max_attempts)))
+    for attempt in range(attempts):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "VenueHX8-TelemetryHub/3.1"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                raw_bytes = resp.read(_MAX_RESPONSE_BYTES + 1)
+                if len(raw_bytes) > _MAX_RESPONSE_BYTES:
+                    raise ValueError("External API response exceeded 5 MB safety cap.")
+                data = json.loads(raw_bytes.decode("utf-8"))
             if cache_ttl_s > 0:
                 if len(_EXT_CACHE) >= 200:
                     expired = [k for k, (exp, _) in _EXT_CACHE.items() if exp <= now]
@@ -50,7 +55,7 @@ def _http_get_json(url: str, timeout: float = 10.0, cache_ttl_s: int = 0) -> Dic
             return data
         except Exception as exc:
             last_exc = exc
-            if attempt == 0:
+            if attempt + 1 < attempts:
                 time.sleep(0.5)
     raise last_exc  # type: ignore[misc]
 
@@ -154,7 +159,7 @@ def fetch_nearby_stations(lat: float, lon: float, radius_m: int = 8000) -> List[
     return _parse_overpass_elements(data.get("elements") or [], lat, lon)
 
 
-def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float = 1.5) -> List[Dict[str, Any]]:
+def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float = 1.5, timeout: float = 16.0, max_attempts: int = 2) -> List[Dict[str, Any]]:
     """Find petrol stations inside the bounding box of a route and keep those near route points."""
     if not coords:
         return []
@@ -181,7 +186,7 @@ def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float 
         f'out center tags 60;'
     )
     url = "https://overpass-api.de/api/interpreter?data=" + urllib.parse.quote(query)
-    data = _http_get_json(url, timeout=16.0, cache_ttl_s=600)
+    data = _http_get_json(url, timeout=timeout, cache_ttl_s=600, max_attempts=max_attempts)
     mid_lat, mid_lon = sum(lats) / len(lats), sum(lons) / len(lons)
     raw = _parse_overpass_elements(data.get("elements") or [], mid_lat, mid_lon)
     # Filter by minimum distance to any sampled route vertex (or straight segment)
@@ -202,7 +207,7 @@ def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float 
     return filtered[:30]
 
 
-def fetch_osrm_road_route(coords: List[Tuple[float, float]]) -> Dict[str, Any]:
+def fetch_osrm_road_route(coords: List[Tuple[float, float]], timeout: float = 10.0, max_attempts: int = 2) -> Dict[str, Any]:
     """
     Reconstruct road-following polyline between sparse start/end GPS points
     using free zero-key OSRM public router (honestly labeled as estimated road route).
@@ -213,7 +218,7 @@ def fetch_osrm_road_route(coords: List[Tuple[float, float]]) -> Dict[str, Any]:
     pts = coords if len(coords) <= 20 else [coords[int(i * (len(coords) - 1) / 19)] for i in range(20)]
     coord_str = ";".join(f"{lon:.6f},{lat:.6f}" for lat, lon in pts)
     url = f"https://router.project-osrm.org/route/v1/driving/{coord_str}?overview=full&geometries=geojson"
-    data = _http_get_json(url, timeout=10.0)
+    data = _http_get_json(url, timeout=timeout, max_attempts=max_attempts)
     routes = data.get("routes") or []
     if not routes:
         return {"points": [[c[0], c[1]] for c in coords], "estimated": False}
@@ -251,7 +256,7 @@ def fetch_nominatim_reverse(lat: float, lon: float) -> Optional[str]:
         return None
 
 
-def fetch_nominatim_search(query: str) -> Optional[Dict[str, Any]]:
+def fetch_nominatim_search(query: str, timeout: float = 8.0, max_attempts: int = 2) -> Optional[Dict[str, Any]]:
     """Polite OpenStreetMap Nominatim forward geocoding (city/address -> lat/lon, cached 24h)."""
     q = str(query or "").strip()
     if not q:
@@ -261,7 +266,7 @@ def fetch_nominatim_search(query: str) -> Optional[Dict[str, Any]]:
         + urllib.parse.quote(q)
     )
     try:
-        rows = _http_get_json(url, timeout=8.0, cache_ttl_s=86400)
+        rows = _http_get_json(url, timeout=timeout, cache_ttl_s=86400, max_attempts=max_attempts)
         if isinstance(rows, list) and rows:
             top = rows[0]
             return {

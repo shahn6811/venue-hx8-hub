@@ -133,12 +133,15 @@ def render_report_html(
     ownership_val: Optional[Dict[str, Any]] = None,
     include_plate: bool = False,
     year: str = "",
+    vehicle_id: Optional[int] = None,
 ) -> str:
     e = html.escape
     f = dash.get("fuelio") or {}
     st = f.get("stats") or {}
     latest = dash.get("latest") or {}
-    veh = (f.get("vehicles") or [{}])[0]
+    vehicles = f.get("vehicles") or [{}]
+    target_vid = vehicle_id if vehicle_id is not None else dash.get("active_vehicle_id")
+    veh = next((v for v in vehicles if v.get("id") == target_vid), None) or vehicles[0]
     veh_label = f"{veh.get('make', 'Hyundai')} {veh.get('name', 'Venue HX8')}".strip()
     if include_plate and veh.get("plate"):
         veh_label += f" ({veh['plate']})"
@@ -217,14 +220,23 @@ def render_report_html(
         purchase = float(ov.get("purchase_price_inr") or 0)
         resale = float(ov.get("current_value_inr") or 0)
         depr = max(0.0, purchase - resale) if (purchase > 0 and resale > 0) else 0.0
-        fuel_s = float(st.get("total_fuel_spend") or 0)
-        other_s = float(st.get("total_other_expense") or 0)
-        inc_s = float(st.get("total_income") or 0)
+        is_filtered = bool(start or end)
+        if is_filtered:
+            fuel_s = round(sum(float(r.get("effective_cost_inr") or r.get("cost_inr") or 0) for r in refuels), 2)
+            other_s = round(sum(float(c.get("amount") or 0) for c in costs if not c.get("is_income")), 2)
+            inc_s = round(sum(float(c.get("amount") or 0) for c in costs if c.get("is_income")), 2)
+            odos = [float(x["odometer_km"]) for x in (*refuels, *costs, *trips) if x.get("odometer_km") not in (None, "") and float(x["odometer_km"]) > 0]
+            odo_span = max(0.0, max(odos) - min(odos)) if len(odos) >= 2 else sum(float(t.get("distance_km") or 0) for t in trips)
+        else:
+            fuel_s = float(st.get("total_fuel_spend") or 0)
+            other_s = float(st.get("total_other_expense") or 0)
+            inc_s = float(st.get("total_income") or 0)
+            odo_span = float(st.get("odo_span_km") or 0)
         running_net = fuel_s + other_s - inc_s
         all_in_depr = running_net + depr
-        odo_span = float(st.get("odo_span_km") or 0)
         cpk_run = f"{running_net / odo_span:.2f}" if odo_span > 0 else "—"
         cpk_depr = f"{all_in_depr / odo_span:.2f}" if odo_span > 0 else "—"
+        scope_note = "Filtered period" if is_filtered else "All-time totals"
         cat_totals: Dict[str, float] = defaultdict(float)
         for c in costs:
             if not c.get("is_income"):
@@ -245,7 +257,7 @@ def render_report_html(
           <div class="box"><div class="lbl">Running ₹/km</div><div class="val">₹{cpk_run}/km</div></div>
           <div class="box"><div class="lbl">With Depreciation</div><div class="val">₹{cpk_depr}/km</div></div>
         </div>
-        <div class="box" style="margin-bottom:14px"><div class="lbl">Depreciation Summary</div><div style="font-size:13px;margin-top:4px">{depr_note}</div><div style="font-size:11.5px;color:#64748b;margin-top:3px">Net Total (incl. depreciation minus {_inr(inc_s)} income): <strong>{_inr(all_in_depr)}</strong> over {odo_span:,.0f} km tracked</div></div>
+        <div class="box" style="margin-bottom:14px"><div class="lbl">Depreciation Summary ({e(scope_note)})</div><div style="font-size:13px;margin-top:4px">{depr_note}</div><div style="font-size:11.5px;color:#64748b;margin-top:3px">Net Total (incl. depreciation minus {_inr(inc_s)} income): <strong>{_inr(all_in_depr)}</strong> over {odo_span:,.0f} km tracked</div></div>
         <h2>Expense Breakdown by Category</h2>
         <table><thead><tr><th>Category</th><th class='num'>Total</th></tr></thead><tbody><tr><td>Fuel</td><td class='num'>{_inr(fuel_s)}</td></tr>{cat_rows}</tbody></table>
         <h2>Cost Entries</h2>{_cost_table(costs)}"""

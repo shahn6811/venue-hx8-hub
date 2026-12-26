@@ -191,11 +191,14 @@ def parse_fastag_sms(raw_text: str) -> Dict[str, Any]:
     if not plaza:
         plaza = "FASTag Toll Plaza"
 
+    m_ref = re.search(r"(?:txn|ref|utr|id)\s*[:#\-]?\s*([A-Za-z0-9]{6,24})", text, flags=re.IGNORECASE)
+    txn_ref = m_ref.group(1).lower() if m_ref else ""
     day = _extract_date_str(text) or datetime.now(IST).strftime("%Y-%m-%d")
     m_time = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", text)
     hhmm = f"{int(m_time.group(1)):02d}:{int(m_time.group(2)):02d}" if m_time else datetime.now(IST).strftime("%H:%M")
     event_time = f"{day} {hhmm}:00"
-    raw_hash = hashlib.sha256(f"{day}:{amount}:{plaza.lower()}".encode("utf-8")).hexdigest()[:16]
+    dedupe_key = f"{day}:{hhmm}:{amount}:{plaza.lower()}:{txn_ref}"
+    raw_hash = hashlib.sha256(dedupe_key.encode("utf-8")).hexdigest()[:16]
 
     return {
         "ok": True,
@@ -427,7 +430,7 @@ def build_service_brief(dash: Dict[str, Any]) -> Dict[str, Any]:
         f"Odometer: {latest.get('odometer_km', '—')} km · Fuel: {latest.get('fuel_pct_smoothed') or latest.get('fuel_pct') or '—'}% · 12V: {latest.get('battery_12v_pct', '—')}%",
         f"Avg Economy (True Tank): {st.get('weighted_avg_kml', '—')} km/L (Best {st.get('best_kml', '—')}, Worst {st.get('worst_kml', '—')})",
     ]
-    if dr:
+    if dr and dr.get("delta_pct") is not None:
         lines.append(f"Recent 3-Cycle Trend: {dr.get('recent_3_avg_kml')} km/L ({dr.get('delta_pct'):+}%, {dr.get('speed_context', 'mixed')})")
     if ch.get("modes"):
         lines.append("Driving Mix: " + ", ".join(f"{m['label']} {m['pct']}%" for m in ch["modes"]))

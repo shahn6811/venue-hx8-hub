@@ -76,11 +76,20 @@ class TelemetryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = get_db_lock(self.db_path)
         self._init_db()
-        self._import_legacy_real_logs()
-        with self._lock:
-            self._rebuild_journeys_locked()
-            self._detect_refuels_locked()
-        self._sync_json_mirror()
+        from db_manager import is_turso_enabled
+        skip_boot_rebuild = False
+        if is_turso_enabled():
+            with self._lock, self._connect() as _bc:
+                skip_boot_rebuild = bool(self._get_meta(_bc, "turso_boot_done", False))
+                if not skip_boot_rebuild:
+                    self._set_meta(_bc, "turso_boot_done", True)
+        if not skip_boot_rebuild:
+            self._import_legacy_real_logs()
+            with self._lock:
+                self._rebuild_journeys_locked()
+                self._detect_refuels_locked()
+            if not is_turso_enabled():
+                self._sync_json_mirror()
 
     def _connect(self) -> sqlite3.Connection:
         return connect_sqlite(self.db_path, timeout=20.0)
@@ -1415,11 +1424,26 @@ class TelemetryStore:
             "maintenance": maintenance,
         }
 
-    def get_dashboard_payload(self, limit_snapshots: int = 300, include_raw: bool = False, tank_capacity_override: Optional[float] = None) -> Dict[str, Any]:
+    def get_dashboard_payload(self, limit_snapshots: int = 300, include_raw: bool = False, tank_capacity_override: Optional[float] = None, light: bool = False) -> Dict[str, Any]:
         cols = "*" if include_raw else _SNAP_BASE_COLS
         with self._lock, self._connect() as conn:
             settings = {k: self._get_meta(conn, f"setting:{k}", v) for k, v in DEFAULT_SETTINGS.items()}
-            all_rows = conn.execute(f"SELECT {cols} FROM telemetry_snapshots ORDER BY vehicle_time ASC").fetchall()
+            if light and limit_snapshots > 0:
+                all_rows = conn.execute(
+                    f"SELECT {cols} FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT ?",
+                    (limit_snapshots,),
+                ).fetchall()
+                all_rows.reverse()
+            elif limit_snapshots > 0:
+                # Cap history window to 2500 rows for dashboard reads so large Turso tables never OOM serverless workers.
+                cap = max(limit_snapshots, 2500)
+                all_rows = conn.execute(
+                    f"SELECT {cols} FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT ?",
+                    (cap,),
+                ).fetchall()
+                all_rows.reverse()
+            else:
+                all_rows = conn.execute(f"SELECT {cols} FROM telemetry_snapshots ORDER BY vehicle_time ASC").fetchall()
             all_snaps = [self._row_to_snapshot_dict(r, include_raw=include_raw) for r in all_rows]
 
             # 3-sample rolling median smoothing for fuel_pct (removes uphill/turn tank slosh; raw fuel_pct preserved!)

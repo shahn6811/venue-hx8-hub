@@ -282,10 +282,22 @@ class TursoConnection:
             batch = [{"type": "execute", "stmt": {"sql": s, "args": []}} for s in stmts[i:i + 40]]
             self._pipeline(batch)
 
+    def execute_batch(self, statements: Sequence[Tuple[str, Sequence[Any]]]) -> List[Dict[str, Any]]:
+        """Execute multiple SQL statements inside a single atomic Hrana pipeline request."""
+        if not statements:
+            return []
+        reqs = [
+            {"type": "execute", "stmt": {"sql": sql, "args": [_encode_arg(p) for p in params]}}
+            for sql, params in statements
+        ]
+        return self._pipeline(reqs)
+
     def commit(self) -> None:
+        """No-op: Hrana v2 stateless pipeline auto-commits each request. Use execute_batch() for multi-step atomicity."""
         pass
 
     def rollback(self) -> None:
+        """No-op: Hrana v2 stateless pipeline cannot roll back prior HTTP requests. Use execute_batch() instead."""
         pass
 
     def close(self) -> None:
