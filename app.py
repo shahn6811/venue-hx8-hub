@@ -1048,11 +1048,14 @@ def api_delete_attachment(att_id: int):
 # -------------------- Digital Glovebox / Document Vault --------------------
 @app.get("/api/documents")
 def api_documents_list():
-    return jsonify({"documents": vault.list_documents()})
+    vid_raw = request.args.get("vehicle_id") or ""
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
+    return jsonify({"documents": vault.list_documents(vehicle_id=vid)})
 
 
 @app.post("/api/documents")
 def api_document_create():
+    upload_spec = None
     if request.content_type and "multipart/form-data" in request.content_type:
         data = dict(request.form)
         f = request.files.get("file")
@@ -1065,18 +1068,27 @@ def api_document_create():
                 safe_mime = _validate_upload_bytes(ext, f.stream)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            upload_spec = (orig, ext, safe_mime, f.read())
+    else:
+        data = request.get_json(silent=True) or {}
+    saved_path: Path | None = None
+    try:
+        if upload_spec is not None:
+            orig, ext, safe_mime, raw_bytes = upload_spec
+            # Validate document metadata BEFORE writing bytes to disk so bad payloads never leave orphans
+            vault.validate_document_payload(data)
             stored = f"{uuid.uuid4().hex}{ext}"
             db_mgr.documents_dir.mkdir(parents=True, exist_ok=True)
-            f.save(db_mgr.documents_dir / stored)
+            saved_path = db_mgr.documents_dir / stored
+            saved_path.write_bytes(raw_bytes)
             data["filename"] = stored
             data["original_name"] = orig
             data["mime_type"] = safe_mime
-    else:
-        data = request.get_json(silent=True) or {}
-    try:
         doc = vault.save_document(data)
         return jsonify({"document": doc, "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
+        if saved_path and saved_path.exists():
+            saved_path.unlink(missing_ok=True)
         return jsonify({"error": str(exc)}), 400
 
 

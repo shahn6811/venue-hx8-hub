@@ -1087,13 +1087,36 @@ function renderVault() {
         </div>
         <button data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
       </div>
-      ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(d.doc_number)}</div>` : ""}
-      ${d.expiry_date ? `<div class="text-[11px] text-muted tabular-nums">Expires ${esc(d.expiry_date)} (${d.days_until_expiry}d)</div>` : ""}
-      ${d.filename ? `<div class="flex flex-wrap items-center gap-2"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>` : ""}
+      ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(isPrivacyMode() ? "••••••" : d.doc_number)}</div>` : ""}
+      ${d.expiry_date ? `<div class="text-[11px] text-muted tabular-nums">${d.days_until_expiry != null && d.days_until_expiry < 0 ? `Expired ${Math.abs(d.days_until_expiry)}d ago (${esc(d.expiry_date)})` : `Expires ${esc(d.expiry_date)}${d.days_until_expiry != null ? ` (in ${d.days_until_expiry}d)` : ""}`}</div>` : ""}
+      ${d.filename ? `<div class="flex flex-wrap items-center gap-2"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>` : ""}
     </div>`).join("") : '<div class="text-muted col-span-2 py-4">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</div>';
   $("documentsGrid").querySelectorAll("[data-del-doc]").forEach((b) => b.onclick = async () => {
-    const r = await fetch(`/api/documents/${b.dataset.delDoc}`, { method: "DELETE" });
-    if (r.ok) { applyDashboard((await r.json()).dashboard); showToast("Document moved to Trash.", "info"); }
+    if (demoMode) return showToast("Exit Demo Mode to delete documents.", "info");
+    if (!confirm("Move this document to Trash? (Recoverable from Trash)")) return;
+    if (b.disabled) return;
+    b.disabled = true;
+    const docObj = docs.find((x) => String(x.id) === String(b.dataset.delDoc));
+    try {
+      const r = await fetch(`/api/documents/${b.dataset.delDoc}`, { method: "DELETE" });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        if (docObj?.filename) {
+          const url = `/api/documents/file/${docObj.filename}`;
+          cachedDocUrls.delete(url);
+          navigator.serviceWorker?.controller?.postMessage({ type: "EVICT_DOC", url });
+        }
+        applyDashboard(j.dashboard);
+        showToast("Document moved to Trash.", "info");
+      } else {
+        showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
+      }
+    } catch {
+      showToast("Network error while deleting document.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
 
   const tyres = state.data.tyre_logs || [];
@@ -2088,17 +2111,21 @@ function wireEvents() {
 
   $("docForm").onsubmit = async (e) => {
     e.preventDefault();
+    if (demoMode) return showToast("Exit Demo Mode to upload real documents.", "info");
     const btn = $("docForm").querySelector('button[type="submit"]');
+    if (btn?.disabled) return;
     if (btn) btn.disabled = true;
     try {
       const fd = new FormData();
-      fd.append("title", $("docTitle").value); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
+      fd.append("vehicle_id", String(state.vehicleId || 1));
+      fd.append("title", $("docTitle").value.trim()); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
       fd.append("issue_date", $("docIssue").value); fd.append("expiry_date", $("docExpiry").value); fd.append("notes", $("docNotes").value);
       if ($("docFile").files[0]) fd.append("file", $("docFile").files[0]);
       const r = await fetch("/api/documents", { method: "POST", body: fd });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok) { $("docForm").reset(); applyDashboard(j.dashboard); showToast("Document saved to Glovebox.", "success"); }
-      else showToast(j.error || "Upload failed.", "danger");
+      if (r.ok && j.dashboard) { $("docForm").reset(); applyDashboard(j.dashboard); showToast("Document saved to Glovebox.", "success"); }
+      else showToast(j.error || `Upload failed (HTTP ${r.status}).`, "danger");
     } catch { showToast("Document upload failed — check connection.", "danger"); }
     finally { if (btn) btn.disabled = false; }
   };

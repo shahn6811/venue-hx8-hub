@@ -55,13 +55,23 @@ class CarSuperAppStore:
                     d["status"] = "expired" if diff < 0 else ("expiring_soon" if diff <= 30 else "ok")
         return rows
 
-    def save_document(self, payload: Dict[str, Any], doc_id: Optional[int] = None) -> Dict[str, Any]:
+    def validate_document_payload(self, payload: Dict[str, Any]) -> None:
         title = str(payload.get("title") or "").strip()
         if not title:
             raise ValueError("Document title is required.")
+        for dk in ("issue_date", "expiry_date"):
+            raw = (payload.get(dk) or "").strip()
+            if raw and _parse_dt(f"{raw[:10]} 00:00:00") is None:
+                raise ValueError(f"{dk} must be a valid YYYY-MM-DD date.")
+
+    def save_document(self, payload: Dict[str, Any], doc_id: Optional[int] = None) -> Dict[str, Any]:
+        self.validate_document_payload(payload)
+        title = str(payload.get("title") or "").strip()
+        issue_date = (payload.get("issue_date") or "").strip()[:10] or None
+        expiry_date = (payload.get("expiry_date") or "").strip()[:10] or None
         with self._lock, self.db.connect() as conn:
             if doc_id is not None:
-                conn.execute(
+                cur = conn.execute(
                     """
                     UPDATE documents SET title=?, doc_type=?, doc_number=?, issue_date=?, expiry_date=?, notes=?
                     WHERE id=? AND deleted_at IS NULL
@@ -69,12 +79,13 @@ class CarSuperAppStore:
                     (
                         title, payload.get("doc_type") or "Other",
                         (payload.get("doc_number") or "").strip() or None,
-                        (payload.get("issue_date") or "").strip() or None,
-                        (payload.get("expiry_date") or "").strip() or None,
+                        issue_date, expiry_date,
                         (payload.get("notes") or "").strip() or None,
                         doc_id,
                     ),
                 )
+                if cur.rowcount == 0:
+                    raise LookupError("Document not found.")
                 did = doc_id
             else:
                 cur = conn.execute(
@@ -86,8 +97,7 @@ class CarSuperAppStore:
                         int(payload.get("vehicle_id") or 1), title,
                         payload.get("doc_type") or "Other",
                         (payload.get("doc_number") or "").strip() or None,
-                        (payload.get("issue_date") or "").strip() or None,
-                        (payload.get("expiry_date") or "").strip() or None,
+                        issue_date, expiry_date,
                         payload.get("filename"), payload.get("original_name"), payload.get("mime_type"),
                         (payload.get("notes") or "").strip() or None, _now_str(),
                     ),

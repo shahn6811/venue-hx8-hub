@@ -1,0 +1,73 @@
+"""Comprehensive F-11 Digital Glovebox & Document Vault tests."""
+
+import io
+
+import pytest
+
+import app as hub_app
+from db_manager import DatabaseManager
+from fuelio_store import FuelioStore
+from telemetry_store import TelemetryStore
+from vault_store import CarSuperAppStore
+
+
+def _wire_temp_app(tmp_path, monkeypatch):
+    import telemetry_store as ts_mod
+    monkeypatch.setattr(ts_mod, "LEGACY_DESKTOP_JSON_FILE", tmp_path / "missing.json")
+    monkeypatch.setattr(ts_mod, "LEGACY_JSONL_FILE", tmp_path / "missing.jsonl")
+    db_path = tmp_path / "f11.db"
+    ts = TelemetryStore(db_path)
+    fs = FuelioStore(db_path)
+    dm = DatabaseManager(db_path)
+    vs = CarSuperAppStore(dm)
+    monkeypatch.setattr(hub_app, "store", ts)
+    monkeypatch.setattr(hub_app, "fuelio", fs)
+    monkeypatch.setattr(hub_app, "db_mgr", dm)
+    monkeypatch.setattr(hub_app, "vault", vs)
+    return dm, vs, hub_app.app.test_client()
+
+
+def test_f11_document_orphan_prevention_date_validation_and_lifecycle(tmp_path, monkeypatch):
+    dm, vs, client = _wire_temp_app(tmp_path, monkeypatch)
+
+    # Empty title with valid PDF must reject 400 and leave ZERO files written to documents_dir
+    r_bad = client.post(
+        "/api/documents",
+        data={
+            "title": "   ",
+            "doc_type": "PUC",
+            "file": (io.BytesIO(b"%PDF-1.4\n%test"), "puc.pdf"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_bad.status_code == 400
+    written = list(dm.documents_dir.glob("*")) if dm.documents_dir.exists() else []
+    assert written == []
+
+    # Invalid dates rejected
+    assert client.post("/api/documents", json={"title": "RC", "expiry_date": "99-99-9999"}).status_code == 400
+    assert client.post("/api/documents", json={"title": "RC", "issue_date": "bad"}).status_code == 400
+
+    # Updating nonexistent document raises LookupError (no None crash)
+    with pytest.raises(LookupError):
+        vs.save_document({"title": "Ghost"}, doc_id=9999)
+
+    # Valid PDF upload succeeds, filters by vehicle_id, and soft-deletes cleanly
+    r_ok = client.post(
+        "/api/documents",
+        data={
+            "vehicle_id": "2",
+            "title": "Insurance Policy",
+            "doc_type": "Insurance",
+            "doc_number": "POL-12345",
+            "expiry_date": "2027-06-30",
+            "file": (io.BytesIO(b"%PDF-1.4\n%valid"), "ins.pdf"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r_ok.status_code == 201
+    did = r_ok.get_json()["document"]["id"]
+    assert len(client.get("/api/documents?vehicle_id=2").get_json()["documents"]) == 1
+    assert len(client.get("/api/documents?vehicle_id=1").get_json()["documents"]) == 0
+    assert client.delete(f"/api/documents/{did}").status_code == 200
+    assert client.delete(f"/api/documents/{did}").status_code == 404

@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.6.13";
+const CACHE_VERSION = "venue-hub-v3.6.14";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -58,17 +58,25 @@ self.addEventListener("message", (event) => {
   if (data.type === "PREFETCH_DOCS" && Array.isArray(data.urls)) {
     event.waitUntil(
       caches.open(DOCS_CACHE).then(async (cache) => {
+        const cachedUrls = [];
         for (const u of data.urls) {
           try {
             const existing = await cache.match(u);
-            if (!existing) {
+            if (existing) {
+              cachedUrls.push(u);
+            } else {
               const resp = await fetch(u);
-              if (resp.ok) await cache.put(u, resp);
+              if (resp.ok) {
+                await cache.put(u, resp);
+                cachedUrls.push(u);
+              }
             }
           } catch {}
         }
-        const clients = await self.clients.matchAll();
-        clients.forEach((c) => c.postMessage({ type: "DOCS_CACHED", urls: data.urls }));
+        if (cachedUrls.length) {
+          const clients = await self.clients.matchAll();
+          clients.forEach((c) => c.postMessage({ type: "DOCS_CACHED", urls: cachedUrls }));
+        }
       })
     );
   } else if (data.type === "EVICT_DOC" && data.url) {
