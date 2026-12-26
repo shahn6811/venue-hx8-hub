@@ -855,7 +855,7 @@ function renderCosts() {
   $("cStatTcoSub").textContent = `over ${fmtDist(st.odo_span_km, 0)}`;
   const cats = f.cost_categories || [];
   $("costCategory").innerHTML = cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
-  $("costCatFilterChips").innerHTML = [`<button class="subtab-btn ${state.costCatFilter === "all" ? "active" : ""}" data-cf="all">All</button>`, ...cats.slice(0, 6).map((c) => `<button class="subtab-btn ${state.costCatFilter === String(c.id) ? "active" : ""}" data-cf="${c.id}">${esc(c.name)}</button>`)].join("");
+  $("costCatFilterChips").innerHTML = [`<button class="subtab-btn ${state.costCatFilter === "all" ? "active" : ""}" data-cf="all">All</button>`, ...cats.map((c) => `<button class="subtab-btn ${state.costCatFilter === String(c.id) ? "active" : ""}" data-cf="${c.id}">${esc(c.name)}</button>`)].join("");
   $("costCatFilterChips").querySelectorAll("[data-cf]").forEach((b) => b.onclick = () => { state.costCatFilter = b.dataset.cf; renderCosts(); });
   const rows = (f.costs || []).filter((c) => state.costCatFilter === "all" || String(c.category_id) === state.costCatFilter);
   $("costsTableBody").innerHTML = rows.map((c) => `
@@ -863,7 +863,7 @@ function renderCosts() {
       <td><strong class="text-primary font-medium">${esc(c.title)}</strong><div class="text-[11px] text-muted tabular-nums">${esc(c.event_time)}</div></td>
       <td><span class="badge">${esc(c.category_name)}</span></td>
       <td class="num">${c.odometer_km ? fmtDist(c.odometer_km, 0) : "—"}</td>
-      <td class="num font-semibold text-primary">${c.is_income ? "+" : ""}${fmtINR(c.amount)}</td>
+      <td class="num font-semibold ${c.is_income ? "text-ok" : "text-primary"}">${c.is_income ? "+" : ""}${fmtINR(c.amount)}</td>
       <td class="text-[11px] text-muted tabular-nums">${esc(c.remind_date || "—")}</td>
       <td class="num whitespace-nowrap">
         <button data-edit-cost="${c.id}" class="btn btn-sm btn-ghost">Edit</button>
@@ -874,6 +874,7 @@ function renderCosts() {
     const c = f.costs.find((x) => x.id === Number(b.dataset.editCost));
     if (!c) return;
     $("costEditId").value = c.id;
+    if ($("costFormTitle")) $("costFormTitle").textContent = `Edit Cost #${c.id}`;
     $("costTitle").value = c.title || "";
     $("costCategory").value = c.category_id || 1;
     $("costIsIncome").value = c.is_income ? "1" : "0";
@@ -889,16 +890,37 @@ function renderCosts() {
     $("costTitle").focus();
   });
   $("costsTableBody").querySelectorAll("[data-del-cost]").forEach((b) => b.onclick = async () => {
-    const r = await fetch(`/api/costs/${b.dataset.delCost}`, { method: "DELETE" });
-    if (r.ok) { applyDashboard((await r.json()).dashboard); showToast("Cost moved to Trash.", "info"); }
+    if (demoMode) return showToast("Exit Demo Mode to delete cost entries.", "info");
+    if (!confirm("Move this cost entry to Trash? (Recoverable from Trash)")) return;
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(`/api/costs/${b.dataset.delCost}`, { method: "DELETE" });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Cost moved to Trash.", "info"); }
+      else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while deleting cost.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
   const cd = f.trends.cost_by_category || [];
-  renderDonutChart("costDonut", "costDonutChart", cd.map((x) => x.name), cd.map((x) => x.total), cd.map((x) => x.color));
+  if (cd.length) {
+    renderDonutChart("costDonut", "costDonutChart", cd.map((x) => x.name), cd.map((x) => x.total), cd.map((x) => x.color));
+  } else {
+    destroyChart("costDonut");
+  }
   const mo = f.trends.monthly || [];
-  renderBarChart("costStacked", "costStackedChart", mo.map((m) => monthLabel(m.month)), [
-    { label: "Fuel", data: mo.map((m) => m.fuel_spend), backgroundColor: "#6366f1", borderRadius: 3 },
-    { label: "Costs", data: mo.map((m) => m.other_cost), backgroundColor: "#f59e0b", borderRadius: 3 },
-  ], true);
+  if (mo.length) {
+    renderBarChart("costStacked", "costStackedChart", mo.map((m) => monthLabel(m.month)), [
+      { label: "Fuel", data: mo.map((m) => m.fuel_spend), backgroundColor: "#6366f1", borderRadius: 3 },
+      { label: "Costs", data: mo.map((m) => m.other_cost), backgroundColor: "#f59e0b", borderRadius: 3 },
+    ], true);
+  } else {
+    destroyChart("costStacked");
+  }
 }
 
 function renderStations() {
@@ -1777,6 +1799,7 @@ function wireEvents() {
   document.querySelectorAll("[data-qcost]").forEach((btn) => btn.addEventListener("click", () => {
     const [title, catName, amt] = String(btn.dataset.qcost || "").split("|");
     $("costEditId").value = "";
+    if ($("costFormTitle")) $("costFormTitle").textContent = "Add Cost / Income";
     $("costCancelBtn").classList.add("hidden");
     $("costTitle").value = title || "";
     $("costAmount").value = amt || "";
@@ -1787,18 +1810,71 @@ function wireEvents() {
     $("costAmount").focus();
   }));
 
-  $("addCostCatBtn").onclick = async () => { const nm = prompt("New category:"); if (!nm) return; const r = await fetch("/api/cost-categories", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: nm }) }); if (r.ok) { applyDashboard((await r.json()).dashboard); showToast("Category added.", "success"); } };
-  $("costCancelBtn").onclick = () => { $("costEditId").value = ""; $("costForm").reset(); $("costCancelBtn").classList.add("hidden"); };
+  $("addCostCatBtn").onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to add categories.", "info");
+    const nm = prompt("New category:");
+    if (!nm || !nm.trim()) return;
+    const btn = $("addCostCatBtn");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/cost-categories", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: nm.trim() }) });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Category added.", "success"); }
+      else showToast(j.error || `Could not add category (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while adding category.", "danger");
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $("costCancelBtn").onclick = () => {
+    $("costEditId").value = "";
+    if ($("costFormTitle")) $("costFormTitle").textContent = "Add Cost / Income";
+    $("costForm").reset();
+    $("costCancelBtn").classList.add("hidden");
+  };
   $("costForm").onsubmit = async (e) => {
     e.preventDefault();
-    const id = $("costEditId").value;
-    const res = await smartWrite(id ? `/api/costs/${id}` : "/api/costs", id ? "PATCH" : "POST", { title: $("costTitle").value, category_id: Number($("costCategory").value), is_income: $("costIsIncome").value === "1", amount: Number($("costAmount").value), odometer_km: $("costOdo").value || null, event_time: $("costTime").value || undefined, repeat_odo: $("costRepeatOdo").value || 0, repeat_months: $("costRepeatMonths").value || 0, remind_odo: $("costRemindOdo").value || null, remind_date: $("costRemindDate").value || null, notes: $("costNotes").value }, showToast);
-    if (!res.ok && !res.queued) {
-      showToast(res.json?.error || "Could not save cost entry.", "danger");
-      return;
+    if (demoMode) return showToast("Exit Demo Mode to save real cost entries.", "info");
+    const submitBtn = e.submitter || $("costForm").querySelector("button[type='submit']");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const id = $("costEditId").value;
+      const existing = id ? (state.data?.fuelio?.costs || []).find((x) => String(x.id) === String(id)) : null;
+      const res = await smartWrite(
+        id ? `/api/costs/${id}` : "/api/costs",
+        id ? "PATCH" : "POST",
+        {
+          vehicle_id: existing?.vehicle_id || state.vehicleId || 1,
+          title: $("costTitle").value.trim(),
+          category_id: Number($("costCategory").value),
+          is_income: $("costIsIncome").value === "1",
+          amount: Number($("costAmount").value),
+          odometer_km: $("costOdo").value !== "" ? $("costOdo").value : null,
+          event_time: $("costTime").value || undefined,
+          repeat_odo: $("costRepeatOdo").value || 0,
+          repeat_months: $("costRepeatMonths").value || 0,
+          remind_odo: $("costRemindOdo").value !== "" ? $("costRemindOdo").value : null,
+          remind_date: $("costRemindDate").value || null,
+          notes: $("costNotes").value,
+        },
+        showToast
+      );
+      if (!res.ok && !res.queued) {
+        showToast(res.json?.error || "Could not save cost entry.", "danger");
+        return;
+      }
+      $("costEditId").value = "";
+      if ($("costFormTitle")) $("costFormTitle").textContent = "Add Cost / Income";
+      $("costForm").reset();
+      $("costCancelBtn").classList.add("hidden");
+      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast(id ? "Cost updated." : "Cost saved.", "success"); }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
-    $("costEditId").value = ""; $("costForm").reset(); $("costCancelBtn").classList.add("hidden");
-    if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast(id ? "Cost updated." : "Cost saved.", "success"); }
   };
 
   $("favStationForm").onsubmit = async (e) => {

@@ -1277,6 +1277,8 @@ class FuelioStore:
         event_time = str(payload.get("event_time") or _now_str()).strip()
         if len(event_time) == 16:
             event_time += ":00"
+        if _parse_dt(event_time) is None:
+            raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS date/time.")
         odo = _opt_nonneg(payload, "odometer_km")
         cat_id = int(payload.get("category_id") or 1)
         is_income = 1 if payload.get("is_income") in (True, 1, "1", "true") else 0
@@ -1285,29 +1287,35 @@ class FuelioStore:
         rep_mo = max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0
         rem_odo = _opt_nonneg(payload, "remind_odo")
         rem_date = (payload.get("remind_date") or "").strip() or None
-        vid = int(payload.get("vehicle_id") or 1)
+        if rem_date is not None and _parse_dt(f"{rem_date[:10]} 00:00:00") is None:
+            raise ValueError("remind_date must be a valid YYYY-MM-DD date.")
+        vid_raw = payload.get("vehicle_id")
+        vid = int(vid_raw) if vid_raw not in (None, "") else None
 
         with self._lock, self._connect() as conn:
             if cost_id is not None:
-                cur = conn.execute(
+                existing = conn.execute("SELECT vehicle_id FROM costs WHERE id = ? AND deleted_at IS NULL", (cost_id,)).fetchone()
+                if not existing:
+                    raise LookupError("Cost record not found.")
+                eff_vid = vid if vid is not None else (existing["vehicle_id"] or 1)
+                conn.execute(
                     """
                     UPDATE costs SET vehicle_id=?, title=?, event_time=?, odometer_km=?, category_id=?,
                         amount=?, is_income=?, notes=?, repeat_odo=?, repeat_months=?, remind_odo=?, remind_date=?
                     WHERE id=? AND deleted_at IS NULL
                     """,
-                    (vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, cost_id),
+                    (eff_vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, cost_id),
                 )
-                if cur.rowcount == 0:
-                    raise LookupError("Cost record not found.")
                 cid = cost_id
             else:
+                eff_vid = vid if vid is not None else 1
                 cur = conn.execute(
                     """
                     INSERT INTO costs (vehicle_id, title, event_time, odometer_km, category_id, amount,
                         is_income, notes, repeat_odo, repeat_months, remind_odo, remind_date, external_guid)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, f"manual:{uuid.uuid4()}"),
+                    (eff_vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, f"manual:{uuid.uuid4()}"),
                 )
                 cid = cur.lastrowid
             return dict(conn.execute("SELECT * FROM costs WHERE id = ?", (cid,)).fetchone())
@@ -1317,12 +1325,19 @@ class FuelioStore:
             return conn.execute("UPDATE costs SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), cost_id)).rowcount > 0
 
     def add_cost_category(self, name: str, color: str = "#64748B") -> Dict[str, Any]:
+        import re
         nm = name.strip()
         if not nm:
             raise ValueError("Category name required.")
+        if len(nm) > 40:
+            raise ValueError("Category name must be 40 characters or fewer.")
+        safe_color = color.strip() if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color.strip()) else "#8b5cf6"
         with self._lock, self._connect() as conn:
+            dup = conn.execute("SELECT 1 FROM cost_categories WHERE LOWER(name) = LOWER(?)", (nm,)).fetchone()
+            if dup:
+                raise ValueError(f"Category '{nm}' already exists.")
             nxt = (conn.execute("SELECT MAX(id) AS m FROM cost_categories").fetchone()["m"] or 0) + 1
-            conn.execute("INSERT INTO cost_categories (id, name, priority, color) VALUES (?, ?, ?, ?)", (nxt, nm, nxt, color))
+            conn.execute("INSERT INTO cost_categories (id, name, priority, color) VALUES (?, ?, ?, ?)", (nxt, nm, nxt, safe_color))
             return dict(conn.execute("SELECT * FROM cost_categories WHERE id = ?", (nxt,)).fetchone())
 
     def save_external_trip(self, payload: Dict[str, Any], trip_id: Optional[int] = None) -> Dict[str, Any]:
