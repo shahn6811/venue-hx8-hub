@@ -351,9 +351,98 @@ def compute_smart_insights(
     projected_mo_spend = round(projected_fuel + other_this_mo, 2) if spent_this_mo > 0 else 0.0
     budget_pct = round((spent_this_mo / monthly_budget_inr) * 100.0, 1) if monthly_budget_inr > 0 else None
 
+    # 11. 12V Battery Self-Discharge Forecast (parked segments >= 6h, 0 extra wakes)
+    low_12v_thresh = int((dash.get("settings") or {}).get("low_12v_alert_pct") or 65)
+    sorted_snaps = sorted(
+        [s for s in snaps if s.get("battery_12v_pct") is not None and _parse_dt(s.get("vehicle_time"))],
+        key=lambda s: _parse_dt(s.get("vehicle_time")),
+    )
+    drain_rates: List[float] = []
+    seg_start = None
+    prev_s = None
+    for s in sorted_snaps:
+        parked = s.get("sleep_mode") == 1 or s.get("activity") in ("parked", "sleeping")
+        if parked:
+            if seg_start is None:
+                seg_start = s
+            prev_s = s
+        else:
+            if seg_start is not None and prev_s is not None and prev_s is not seg_start:
+                t0, t1 = _parse_dt(seg_start.get("vehicle_time")), _parse_dt(prev_s.get("vehicle_time"))
+                hours = (t1 - t0).total_seconds() / 3600.0 if (t0 and t1) else 0.0
+                drop = float(seg_start["battery_12v_pct"]) - float(prev_s["battery_12v_pct"])
+                if hours >= 6.0 and 0.0 <= drop <= 35.0:
+                    drain_rates.append((drop / hours) * 24.0)
+            seg_start = None
+            prev_s = None
+    if seg_start is not None and prev_s is not None and prev_s is not seg_start:
+        t0, t1 = _parse_dt(seg_start.get("vehicle_time")), _parse_dt(prev_s.get("vehicle_time"))
+        hours = (t1 - t0).total_seconds() / 3600.0 if (t0 and t1) else 0.0
+        drop = float(seg_start["battery_12v_pct"]) - float(prev_s["battery_12v_pct"])
+        if hours >= 6.0 and 0.0 <= drop <= 35.0:
+            drain_rates.append((drop / hours) * 24.0)
+
+    avg_drop_day = round(sum(drain_rates) / len(drain_rates), 2) if drain_rates else None
+    curr_batt = latest.get("battery_12v_pct") if latest else None
+    days_to_warn = None
+    if avg_drop_day is not None and avg_drop_day > 0.1 and curr_batt is not None:
+        days_to_warn = round(max(0.0, (float(curr_batt) - low_12v_thresh) / avg_drop_day), 1)
+    if avg_drop_day is None:
+        batt_health = "Need ≥6h parked span"
+    elif avg_drop_day <= 1.2:
+        batt_health = "Healthy"
+    elif avg_drop_day <= 2.8:
+        batt_health = "Elevated drain"
+    else:
+        batt_health = "Check battery / dashcam"
+
+    # 12. City vs Mixed vs Highway Auto-Tagging (from timed trips)
+    mode_buckets = {
+        "city": {"key": "city", "label": "City (<25 km/h)", "trips": 0, "distance_km": 0.0, "kml_sum": 0.0, "kml_n": 0},
+        "mixed": {"key": "mixed", "label": "Mixed (25–48)", "trips": 0, "distance_km": 0.0, "kml_sum": 0.0, "kml_n": 0},
+        "highway": {"key": "highway", "label": "Highway (≥48)", "trips": 0, "distance_km": 0.0, "kml_sum": 0.0, "kml_n": 0},
+    }
+    mode_total_km = 0.0
+    for t in trips:
+        sp = t.get("avg_speed_kmh")
+        dist = float(t.get("distance_km") or 0.0)
+        if sp is None or sp <= 0 or dist <= 0:
+            continue
+        k = "city" if sp < 25 else ("highway" if sp >= 48 else "mixed")
+        b = mode_buckets[k]
+        b["trips"] += 1
+        b["distance_km"] += dist
+        mode_total_km += dist
+        if t.get("trip_avg_kml") and float(t["trip_avg_kml"]) > 0:
+            b["kml_sum"] += float(t["trip_avg_kml"])
+            b["kml_n"] += 1
+    modes_list = []
+    for k in ("city", "mixed", "highway"):
+        b = mode_buckets[k]
+        modes_list.append({
+            "key": k,
+            "label": b["label"],
+            "trips": b["trips"],
+            "distance_km": round(b["distance_km"], 1),
+            "pct": round((b["distance_km"] / mode_total_km) * 100.0, 1) if mode_total_km > 0 else 0.0,
+            "avg_kml": round(b["kml_sum"] / b["kml_n"], 2) if b["kml_n"] > 0 else None,
+        })
+
     return {
         "avg_km_per_day": avg_km_per_day,
         "tracked_coverage_pct": tracked_coverage_pct,
+        "battery_forecast": {
+            "current_pct": curr_batt,
+            "warning_threshold_pct": low_12v_thresh,
+            "drop_pct_per_day": avg_drop_day,
+            "days_to_warning": days_to_warn,
+            "segments_analyzed": len(drain_rates),
+            "health_status": batt_health,
+        },
+        "city_highway_split": {
+            "total_classified_km": round(mode_total_km, 1),
+            "modes": modes_list,
+        },
         "range_comparison": {
             "mid_dte_km": dte_mid,
             "real_world_dte_km": dte_real,

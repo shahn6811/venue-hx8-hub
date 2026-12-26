@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import gzip
 import hashlib
 import hmac
@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import tempfile
 import time
@@ -32,12 +33,23 @@ from config import (
 )
 from db_manager import DatabaseManager, online_sqlite_backup
 from external_apis import fetch_nearby_stations, fetch_osrm_road_route, fetch_stations_on_route, fetch_weather
+from features import get_feature_flags, get_feature_registry_with_state, normalize_flags
 from fuelio_store import FuelioStore
 from logger_setup import setup_logger
 from notifier import CarAlertEvaluator, is_configured as notifier_configured, send_notification
 from poller import AdaptivePoller
 from smart_analytics import compute_smart_insights
+from smart_features import (
+    build_service_brief,
+    compute_trip_plan,
+    compute_trip_split,
+    evaluate_valet_rules,
+    parse_fastag_sms,
+    parse_receipt_text,
+    render_service_brief_html,
+)
 from telemetry_store import TelemetryStore
+from time_utils import IST
 from vault_store import CarSuperAppStore
 
 logger = setup_logger(LOGS_DIR)
@@ -69,10 +81,31 @@ alert_evaluator = CarAlertEvaluator(
 )
 
 
+_DEFAULT_EMERGENCY_CARD = {
+    "rsa_name": "Hyundai Road Side Assistance",
+    "rsa_phone": "1800-11-4645",
+    "insurer_name": "",
+    "insurer_phone": "",
+    "policy_number": "",
+    "towing_phone": "",
+    "ice_name": "",
+    "ice_phone": "",
+    "blood_group": "",
+    "notes": "",
+}
+
+
 def _evaluate_proactive_alerts() -> None:
+    dash = _build_dashboard(limit=30)
+    valet_raw = store.get_runtime_meta("valet_mode", {})
+    if isinstance(valet_raw, dict) and valet_raw.get("enabled"):
+        ev_res = evaluate_valet_rules(valet_raw, dash.get("latest"))
+        store.set_runtime_meta("valet_mode", ev_res["cfg"])
+        if notifier_configured():
+            for v in ev_res["violations"]:
+                send_notification(v["title"], v["body"], priority=v["priority"])
     if not notifier_configured():
         return
-    dash = _build_dashboard(limit=30)
     s = dash.get("settings") or {}
     alert_evaluator.evaluate(
         latest=dash.get("latest"),
@@ -89,7 +122,7 @@ poller.set_alert_callback(_evaluate_proactive_alerts)
 ALLOWED_UPLOAD_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".heic"}
 API_TOKEN = os.environ.get("VENUE_API_TOKEN", "").strip()
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-_PUBLIC_API_PATHS = {"/api/health", "/api/auth/login"}
+_PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/webhooks/fastag"}
 _MOBILE_TOKEN_TTL_S = 90 * 24 * 3600
 _PASSCODE_MAX_IP_FAILS = 8
 _PASSCODE_IP_LOCKOUT_S = 15 * 60
@@ -280,7 +313,7 @@ def _has_valid_api_token() -> bool:
 @app.before_request
 def _security_guard():
     path = request.path
-    if path.startswith("/static/") or path in ("/login", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login"):
+    if path.startswith("/static/") or path in ("/login", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login", "/api/webhooks/fastag"):
         return None
 
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
@@ -432,6 +465,18 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         monthly_budget_inr=float(s.get("monthly_budget_inr") or 0.0),
         reimburse_rate_per_km=float(s.get("reimburse_rate_per_km") or 12.0),
     )
+    payload["feature_flags"] = get_feature_flags(store.get_runtime_meta)
+    payload["feature_registry"] = get_feature_registry_with_state(store.get_runtime_meta)
+    payload["parking_note"] = store.get_runtime_meta("parking_note", None)
+    raw_em = store.get_runtime_meta("emergency_card", {})
+    payload["emergency_card"] = {**_DEFAULT_EMERGENCY_CARD, **(raw_em if isinstance(raw_em, dict) else {})}
+    raw_valet = store.get_runtime_meta("valet_mode", {})
+    payload["valet_mode"] = raw_valet if isinstance(raw_valet, dict) else {"enabled": False, "max_speed_kmh": 60, "radius_m": 500, "alerts": []}
+    fw_key = str(store.get_runtime_meta("fastag_webhook_key", "") or "")
+    payload["fastag_webhook"] = {
+        "configured": bool(fw_key),
+        "recent_count": sum(1 for c in (payload.get("fuelio", {}).get("costs") or []) if "fastag" in str(c.get("title", "")).lower()),
+    }
     return payload
 
 
@@ -1253,6 +1298,245 @@ def api_update_settings():
         return jsonify({"settings": settings, "dashboard": _build_dashboard()})
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+# -------------------- Feature Flags, Smart Tools & Automations --------------------
+@app.get("/api/features")
+def api_features_get():
+    return jsonify({
+        "flags": get_feature_flags(store.get_runtime_meta),
+        "registry": get_feature_registry_with_state(store.get_runtime_meta),
+    })
+
+
+@app.post("/api/features")
+def api_features_update():
+    body = request.get_json(silent=True) or {}
+    current = get_feature_flags(store.get_runtime_meta)
+    patch = body.get("flags") if isinstance(body.get("flags"), dict) else body
+    if "key" in body and "enabled" in body:
+        patch = {str(body["key"]): bool(body["enabled"])}
+    for k, v in patch.items():
+        if k in current:
+            current[k] = bool(v)
+    saved = normalize_flags(current)
+    store.set_runtime_meta("feature_flags", saved)
+    return jsonify({
+        "ok": True,
+        "flags": saved,
+        "registry": get_feature_registry_with_state(store.get_runtime_meta),
+        "dashboard": _build_dashboard(),
+    })
+
+
+@app.post("/api/receipt/parse")
+def api_receipt_parse():
+    body = request.get_json(silent=True) or {}
+    text = str(body.get("text") or "")
+    res = parse_receipt_text(text)
+    if not res.get("ok"):
+        return jsonify(res), 400
+    return jsonify(res)
+
+
+@app.get("/api/webhooks/fastag/config")
+def api_fastag_config():
+    key = str(store.get_runtime_meta("fastag_webhook_key", "") or "")
+    base = request.host_url.rstrip("/")
+    return jsonify({
+        "configured": bool(key),
+        "key": key,
+        "webhook_url": f"{base}/api/webhooks/fastag" + (f"?key={key}" if key else ""),
+    })
+
+
+@app.post("/api/webhooks/fastag/rotate-key")
+def api_fastag_rotate_key():
+    key = secrets.token_urlsafe(18)
+    store.set_runtime_meta("fastag_webhook_key", key)
+    base = request.host_url.rstrip("/")
+    return jsonify({
+        "ok": True,
+        "key": key,
+        "webhook_url": f"{base}/api/webhooks/fastag?key={key}",
+    })
+
+
+@app.post("/api/webhooks/fastag")
+def api_fastag_webhook():
+    stored_key = str(store.get_runtime_meta("fastag_webhook_key", "") or "").strip()
+    body = request.get_json(silent=True) or {}
+    provided_key = (
+        request.headers.get("X-Fastag-Key", "").strip()
+        or request.args.get("key", "").strip()
+        or str(body.get("key") or "").strip()
+    )
+    authorized = _has_valid_api_token() or bool(session.get("venue_auth")) or (
+        stored_key and provided_key and hmac.compare_digest(provided_key, stored_key)
+    )
+    if not authorized:
+        return jsonify({"ok": False, "error": "Unauthorized — provide valid Bearer token or FASTag webhook key."}), 401
+
+    raw_text = str(body.get("text") or body.get("sms") or body.get("message") or request.form.get("text") or "")
+    parsed = parse_fastag_sms(raw_text)
+    if not parsed.get("ok"):
+        return jsonify(parsed), 400
+    if not parsed.get("is_debit"):
+        return jsonify({**parsed, "saved": False})
+
+    # Deduplicate identical SMS hash inside runtime_meta
+    recent_hashes = store.get_runtime_meta("fastag_seen_hashes", [])
+    if not isinstance(recent_hashes, list):
+        recent_hashes = []
+    h = parsed["raw_hash"]
+    if h in recent_hashes:
+        return jsonify({"ok": True, "is_debit": True, "saved": False, "duplicate": True, "parsed": parsed})
+
+    cats = fuelio.get_fuelio_payload().get("cost_categories") or []
+    toll_cat = next((c for c in cats if any(k in str(c.get("name", "")).lower() for k in ("toll", "fastag"))), None)
+    cat_id = int(toll_cat["id"]) if toll_cat else (int(cats[0]["id"]) if cats else 1)
+    latest_odo = (store.get_dashboard_payload(limit_snapshots=1, include_raw=False).get("latest") or {}).get("odometer_km")
+    cost = fuelio.save_cost({
+        "title": parsed["title"],
+        "category_id": cat_id,
+        "amount": parsed["amount"],
+        "event_time": parsed["event_time"],
+        "odometer_km": latest_odo,
+        "is_income": False,
+        "notes": f"Auto-logged via FASTag webhook",
+    })
+    recent_hashes.insert(0, h)
+    store.set_runtime_meta("fastag_seen_hashes", recent_hashes[:100])
+    return jsonify({"ok": True, "is_debit": True, "saved": True, "cost": cost, "parsed": parsed}), 201
+
+
+@app.post("/api/parking-note")
+def api_parking_note_save():
+    body = request.get_json(silent=True) or {}
+    if body.get("clear"):
+        store.set_runtime_meta("parking_note", None)
+        return jsonify({"ok": True, "parking_note": None, "dashboard": _build_dashboard()})
+    note_txt = str(body.get("note") or "").strip()[:240]
+    pillar = str(body.get("pillar") or "").strip()[:60]
+    timer_min = int(body.get("timer_min") or 0) if str(body.get("timer_min") or "").strip().isdigit() else 0
+    timer_ends = str(body.get("timer_ends_at") or "").strip() or None
+    if timer_min > 0 and not timer_ends:
+        timer_ends = (datetime.now(IST) + timedelta(minutes=min(timer_min, 10080))).isoformat()
+    payload = {
+        "note": note_txt,
+        "pillar": pillar,
+        "timer_ends_at": timer_ends,
+        "updated_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
+    }
+    store.set_runtime_meta("parking_note", payload)
+    return jsonify({"ok": True, "parking_note": payload, "dashboard": _build_dashboard()})
+
+
+@app.post("/api/emergency-card")
+def api_emergency_card_save():
+    body = request.get_json(silent=True) or {}
+    card = {}
+    for k, default_v in _DEFAULT_EMERGENCY_CARD.items():
+        card[k] = str(body.get(k) if body.get(k) is not None else default_v).strip()[:160]
+    store.set_runtime_meta("emergency_card", card)
+    return jsonify({"ok": True, "emergency_card": card, "dashboard": _build_dashboard()})
+
+
+@app.post("/api/valet")
+def api_valet_toggle():
+    body = request.get_json(silent=True) or {}
+    enable = bool(body.get("enabled"))
+    dash = _build_dashboard(limit=5)
+    latest = dash.get("latest") or {}
+    if enable:
+        cfg = {
+            "enabled": True,
+            "max_speed_kmh": max(20, min(160, int(body.get("max_speed_kmh") or 60))),
+            "radius_m": max(100, min(10000, int(body.get("radius_m") or 500))),
+            "anchor_lat": latest.get("lat"),
+            "anchor_lon": latest.get("lon"),
+            "anchor_odo_km": latest.get("odometer_km"),
+            "started_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
+            "max_seen_speed": 0.0,
+            "distance_driven_km": 0.0,
+            "last_distance_m": 0,
+            "alerts": [],
+        }
+    else:
+        prev = store.get_runtime_meta("valet_mode", {})
+        cfg = {**(prev if isinstance(prev, dict) else {}), "enabled": False, "stopped_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST")}
+    store.set_runtime_meta("valet_mode", cfg)
+    return jsonify({"ok": True, "valet_mode": cfg, "dashboard": _build_dashboard()})
+
+
+@app.post("/api/trip-planner")
+def api_trip_planner():
+    body = request.get_json(silent=True) or {}
+    try:
+        dist = float(body.get("distance_km") or 0)
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid distance_km."}), 400
+    if dist <= 0:
+        return jsonify({"error": "Enter distance greater than 0 km."}), 400
+
+    dash = _build_dashboard(limit=5)
+    st = (dash.get("fuelio") or {}).get("stats") or {}
+    an = dash.get("analytics") or {}
+    s = dash.get("settings") or {}
+    plan = compute_trip_plan(
+        distance_km=dist,
+        round_trip=bool(body.get("round_trip")),
+        current_fuel_l=an.get("fuel_remaining_l_est"),
+        tank_capacity_l=float(s.get("tank_capacity_l") or 45.0),
+        real_avg_kml=st.get("weighted_avg_kml"),
+        last_price_l=st.get("last_fuel_price"),
+        buffer_pct=float(body.get("buffer_pct") or 15.0),
+    )
+    stations = []
+    if body.get("dest_lat") is not None and body.get("dest_lon") is not None:
+        latest = dash.get("latest") or {}
+        if latest.get("lat") is not None and latest.get("lon") is not None:
+            try:
+                pts = [
+                    (float(latest["lat"]), float(latest["lon"])),
+                    (float(body["dest_lat"]), float(body["dest_lon"])),
+                ]
+                stations = fetch_stations_on_route(pts, buffer_km=3.0)[:10]
+            except Exception:
+                stations = []
+    return jsonify({"ok": True, "plan": plan, "stations": stations})
+
+
+@app.post("/api/trips/split")
+def api_trips_split():
+    body = request.get_json(silent=True) or {}
+    dash = _build_dashboard(limit=5)
+    f = dash.get("fuelio") or {}
+    st = f.get("stats") or {}
+    res = compute_trip_split(
+        title=str(body.get("title") or "Road Trip"),
+        people=int(body.get("people") or 2),
+        start_date=str(body.get("start_date") or ""),
+        end_date=str(body.get("end_date") or ""),
+        distance_km=float(body.get("distance_km") or 0),
+        extra_tolls_inr=float(body.get("extra_tolls_inr") or 0),
+        fuel_mode=str(body.get("fuel_mode") or "auto"),
+        refuels=f.get("refuels") or [],
+        costs=f.get("costs") or [],
+        fuel_cost_per_km=st.get("fuel_cost_per_km"),
+        avg_kml=st.get("weighted_avg_kml"),
+        last_price_l=st.get("last_fuel_price"),
+    )
+    return jsonify({"ok": True, "split": res})
+
+
+@app.get("/api/reports/service-brief")
+def api_service_brief():
+    dash = _build_dashboard(limit=120)
+    brief = build_service_brief(dash)
+    if request.args.get("format") == "html":
+        return Response(render_service_brief_html(brief), mimetype="text/html; charset=utf-8")
+    return jsonify({"ok": True, "brief": brief})
 
 
 # -------------------- Exports & Verified Full ZIP Backup/Restore --------------------

@@ -823,3 +823,92 @@ def test_mobile_passcode_token_and_rate_limit():
     finally:
         os.environ.pop("VENUE_PASSCODE", None)
         os.environ.pop("VENUE_API_TOKEN", None)
+
+
+def test_feature_flags_and_smart_features_suite():
+    from datetime import datetime
+    from time_utils import IST
+    import smart_features as sf
+
+    # Receipt parser
+    rc = sf.parse_receipt_text("Paid Rs.2,550.00 at IndianOil XP95 25.01 L @ 101.95/L on 26/12/2026 14:20")
+    assert rc["ok"] is True
+    assert rc["parsed"]["cost_inr"] == 2550.0
+    assert rc["parsed"]["liters_actual"] == 25.01
+    assert rc["parsed"]["station"] == "IndianOil"
+    assert rc["parsed"]["fuel_type"] == "95 E20"
+    assert rc["parsed"]["event_time"].startswith("2026-12-26 14:20")
+
+    # FASTag SMS parser
+    ft = sf.parse_fastag_sms("Rs.85.00 debited from your FASTag at Khalapur Toll Plaza on 26-12-2026 09:15. Avl Bal Rs.620.")
+    assert ft["is_debit"] is True and ft["amount"] == 85.0 and "Khalapur" in ft["plaza"]
+    promo = sf.parse_fastag_sms("Your FASTag was recharged with Rs.500. Thank you!")
+    assert promo["is_debit"] is False
+
+    # Trip planner verdicts
+    p_go = sf.compute_trip_plan(distance_km=50, round_trip=True, current_fuel_l=30, tank_capacity_l=45, real_avg_kml=10, last_price_l=102)
+    assert p_go["verdict"] == "go" and p_go["liters_needed"] == 10.0
+    p_must = sf.compute_trip_plan(distance_km=250, round_trip=True, current_fuel_l=20, tank_capacity_l=45, real_avg_kml=10, last_price_l=102)
+    assert p_must["verdict"] == "must_refuel"
+
+    # Trip split math
+    sp = sf.compute_trip_split(
+        title="Lonavala", people=4, start_date="", end_date="", distance_km=200,
+        extra_tolls_inr=300, fuel_mode="auto", refuels=[], costs=[],
+        fuel_cost_per_km=10.0, avg_kml=10.0, last_price_l=100.0,
+    )
+    assert sp["total_inr"] == 2300.0 and sp["per_person_inr"] == 575.0
+    assert "Lonavala" in sp["share_text"]
+
+    # Valet violations
+    vres = sf.evaluate_valet_rules(
+        {"enabled": True, "max_speed_kmh": 60, "radius_m": 500, "anchor_lat": 19.0, "anchor_lon": 72.8, "anchor_odo_km": 3000},
+        {"lat": 19.01, "lon": 72.81, "wheel_speed_kmh": 78, "odometer_km": 3004.5, "activity": "driving", "vehicle_time": "2026-12-26 23:10:00"},
+        now=datetime(2026, 12, 26, 23, 10, 0, tzinfo=IST),
+    )
+    keys = {v["key"] for v in vres["violations"]}
+    assert {"valet_speed", "valet_geofence", "valet_afterhours"} <= keys
+    assert vres["cfg"]["distance_driven_km"] == 4.5
+
+    # Flask end-to-end tests for feature flags, webhook auth + dedup, parking note, emergency card, service brief
+    os.environ["VENUE_DISABLE_POLLER"] = "1"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        os.environ["TELEMETRY_DATA_DIR"] = td
+        shutil.copy2(ROOT / "data" / "fuelio_import_seed.csv", Path(td) / "fuelio_import_seed.csv")
+        import importlib
+        import config
+        import app as app_mod
+        importlib.reload(config)
+        importlib.reload(app_mod)
+        client = app_mod.app.test_client()
+
+        # Feature flags toggle round-trip
+        assert client.get("/api/features").get_json()["flags"]["trip_split"] is True
+        r_f = client.post("/api/features", json={"key": "trip_split", "enabled": False})
+        assert r_f.status_code == 200 and r_f.get_json()["flags"]["trip_split"] is False
+        assert client.get("/api/dashboard").get_json()["feature_flags"]["trip_split"] is False
+
+        # FASTag webhook requires key
+        rot = client.post("/api/webhooks/fastag/rotate-key").get_json()
+        key = rot["key"]
+        assert client.post("/api/webhooks/fastag", json={"text": "Rs.85 debited from FASTag at Khalapur Toll"}).status_code == 401
+        ok1 = client.post(f"/api/webhooks/fastag?key={key}", json={"text": "Rs.85 debited from FASTag at Khalapur Toll on 26-12-2026"})
+        assert ok1.status_code == 201 and ok1.get_json()["saved"] is True
+        ok2 = client.post(f"/api/webhooks/fastag?key={key}", json={"text": "Rs.85 debited from FASTag at Khalapur Toll on 26-12-2026"})
+        assert ok2.status_code == 200 and ok2.get_json()["duplicate"] is True
+
+        # Parking note + emergency card + service brief HTML
+        pn = client.post("/api/parking-note", json={"pillar": "B2 · Pillar 14", "note": "Near lift", "timer_min": 120})
+        assert pn.status_code == 200 and pn.get_json()["parking_note"]["pillar"] == "B2 · Pillar 14"
+        ec = client.post("/api/emergency-card", json={"rsa_phone": "1800-11-4645", "blood_group": "O+"})
+        assert ec.status_code == 200 and ec.get_json()["emergency_card"]["blood_group"] == "O+"
+        sb_json = client.get("/api/reports/service-brief")
+        assert sb_json.status_code == 200 and "brief" in sb_json.get_json()
+        sb_html = client.get("/api/reports/service-brief?format=html")
+        assert sb_html.status_code == 200 and "Hyundai Service Visit Brief" in sb_html.get_data(as_text=True)
+
+        # Trip planner & split API
+        tp = client.post("/api/trip-planner", json={"distance_km": 120, "round_trip": True})
+        assert tp.status_code == 200 and "plan" in tp.get_json()
+        ts = client.post("/api/trips/split", json={"title": "Goa", "people": 3, "distance_km": 300})
+        assert ts.status_code == 200 and ts.get_json()["split"]["people"] == 3

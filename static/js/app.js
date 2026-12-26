@@ -7,6 +7,7 @@ import { invalidateMap, renderFuelMap, renderJourneyPlaybackMap, renderOverviewM
 import { loadAndRenderTimeline } from "./timeline.js";
 import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
+import { renderFeaturesPanel, wireFeaturesEvents } from "./features.js";
 
 let currentRoutePoints = [];
 let currentTripSnaps = [];
@@ -100,7 +101,7 @@ function exitDemoMode() {
 function switchTab(tab) {
   state.activeTab = tab;
   document.querySelectorAll("[data-tab]").forEach((el) => el.classList.toggle("active", el.dataset.tab === tab));
-  ["overview", "timeline", "smart", "fuel", "costs", "stations", "journeys", "vault", "health", "reports"].forEach((t) => {
+  ["overview", "timeline", "smart", "fuel", "costs", "stations", "journeys", "vault", "health", "reports", "features"].forEach((t) => {
     $(`tab-${t}`)?.classList.toggle("hidden", t !== tab);
   });
   $("moreDrawer")?.classList.add("hidden");
@@ -1170,7 +1171,7 @@ function applyDashboard(payload) {
     if (payload.fuelio.stats.last_fuel_price) $("calcPrice").value = payload.fuelio.stats.last_fuel_price;
     state.calcSeeded = true;
   }
-  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports();
+  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports(); renderFeaturesPanel(payload, applyDashboard, showToast);
   if (state.activeTab === "smart") renderSmart();
   if (state.activeTab === "timeline") refreshTimeline();
   applyPrivacyMaskToDom();
@@ -1645,6 +1646,7 @@ if ("serviceWorker" in navigator) {
 }
 onThemeChange(() => { if (state.data) { renderOverview(); if (state.activeTab === "smart") renderSmart(); if (state.activeTab === "costs") renderCosts(); if (state.activeTab === "fuel" && state.activeFuelSub === "charts") renderFuelCharts(); } });
 wireEvents();
+wireFeaturesEvents(applyDashboard, showToast);
 initPWA(fetchDashboard);
 const initTab = new URLSearchParams(window.location.search).get("tab");
 if (initTab) switchTab(initTab);

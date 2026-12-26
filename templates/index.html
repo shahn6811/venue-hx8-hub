@@ -89,6 +89,10 @@
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-4"/><path d="M12 16V8"/><path d="M17 16v-6"/></svg>
         <span class="nav-text">Reports &amp; Backups</span>
       </button>
+      <button class="nav-item" data-tab="features" title="Feature Flags & Tools">
+        <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <span class="nav-text">Feature Flags</span>
+      </button>
 
       <div class="mt-auto pt-3 border-t space-y-1" style="border-color:var(--border)">
         <button id="openCmdBtn" type="button" class="nav-item" title="Command Search (Ctrl+K)">
@@ -211,6 +215,9 @@
 
         <!-- Active Vehicle Alerts -->
         <div id="alertsStrip" class="hidden space-y-2"></div>
+
+        <!-- Compact Smart Strip: Valet Guard / Parking Pillar / 12V Forecast -->
+        <div id="homeSmartStrip" class="hidden space-y-2 no-print"></div>
 
         <!-- ==================== TAB: HOME (BENTO AUTOMOTIVE COCKPIT) ==================== -->
         <section id="tab-overview" class="space-y-4">
@@ -591,6 +598,17 @@
             </summary>
             <div class="overflow-x-auto border-t" style="border-color:var(--border)"><table class="data-table"><thead><tr><th>Metric</th><th>Source</th><th>Details</th></tr></thead><tbody id="smTruthBody"></tbody></table></div>
           </details>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div data-flag="battery_forecast" class="card p-5 space-y-2.5">
+              <h3 class="text-sm font-semibold text-primary">12V Self-Discharge Forecast</h3>
+              <div id="smBatteryForecastBody" class="text-xs text-muted">Loading…</div>
+            </div>
+            <div data-flag="city_highway_split" class="card p-5 space-y-2.5">
+              <h3 class="text-sm font-semibold text-primary">City vs Mixed vs Highway Mix</h3>
+              <div id="smCityHighwayBody" class="space-y-2.5 text-xs text-muted">Loading…</div>
+            </div>
+          </div>
         </section>
 
         <!-- ==================== TAB: FUEL LOG ==================== -->
@@ -954,6 +972,120 @@
             <div class="card p-5 space-y-2.5"><h3 class="text-sm font-semibold text-primary">Events &amp; Alerts</h3><div id="eventsTimeline" class="space-y-2 max-h-[410px] overflow-y-auto text-xs"></div></div>
           </div>
         </section>
+        <!-- ==================== TAB: FEATURE FLAGS, SMART TOOLS & AUTOMATIONS ==================== -->
+        <section id="tab-features" class="hidden space-y-4">
+          <div class="card p-5 flex flex-wrap justify-between items-center gap-3">
+            <div>
+              <h2 class="text-base font-semibold text-primary">Feature Flags &amp; Smart Tools</h2>
+              <p class="text-xs text-muted mt-0.5">Toggle any feature ON/OFF — changes sync to both Web and React Native (iOS / Android) automatically.</p>
+            </div>
+            <a data-flag="service_brief" href="/api/reports/service-brief?format=html" target="_blank" class="btn btn-primary btn-sm">Open Service Visit Brief (PDF)</a>
+          </div>
+
+          <!-- Toggle Grid -->
+          <div id="featureFlagsList" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+
+          <!-- Valet Guard + Offline Parking Note -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div data-flag="valet_guard" class="card p-5 space-y-3">
+              <div class="flex justify-between items-center">
+                <h3 class="text-sm font-semibold text-primary">Valet / Service Center Guard</h3>
+                <span id="valetStatusBadge" class="badge">OFF</span>
+              </div>
+              <p id="valetMeta" class="text-xs text-muted">Turn ON before handing keys to a valet or Hyundai service center (0 extra car wakes).</p>
+              <div class="grid grid-cols-2 gap-2 text-xs">
+                <div><label class="text-[10.5px] text-muted">Speed Cap (km/h)</label><input id="valetSpeedCap" type="number" value="60" class="app-input" /></div>
+                <div><label class="text-[10.5px] text-muted">Radius (m)</label><input id="valetRadiusM" type="number" value="500" class="app-input" /></div>
+              </div>
+              <button id="valetToggleBtn" type="button" class="btn btn-warn w-full">Enable Valet Guard</button>
+            </div>
+
+            <div data-flag="parking_note" class="card p-5 space-y-3">
+              <div class="flex justify-between items-center">
+                <h3 class="text-sm font-semibold text-primary">Offline Parking Pillar &amp; Timer</h3>
+                <span id="parkTimerMeta" class="badge tabular-nums">No active meter timer</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <input id="parkPillarInput" placeholder="e.g. B2 · Pillar 14" class="app-input" />
+                <input id="parkNoteInput" placeholder="Near lift / mall wing…" class="app-input" />
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <button id="saveParkNoteBtn" type="button" class="btn btn-primary btn-sm">Save Spot</button>
+                <button type="button" class="btn btn-sm" data-park-timer="60">+1h</button>
+                <button type="button" class="btn btn-sm" data-park-timer="120">+2h</button>
+                <button type="button" class="btn btn-sm" data-park-timer="240">+4h</button>
+                <button id="clearParkNoteBtn" type="button" class="btn btn-sm btn-ghost btn-ghost-danger">Clear</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pre-Trip Planner + Road-Trip Cost Split -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div data-flag="trip_planner" class="card p-5 space-y-3">
+              <h3 class="text-sm font-semibold text-primary">Pre-Trip "Can I Make It?" Planner</h3>
+              <div class="grid grid-cols-3 gap-2 text-xs items-end">
+                <div><label class="text-[10.5px] text-muted">Distance (km)</label><input id="planDistKm" type="number" value="180" class="app-input" /></div>
+                <div><label class="text-[10.5px] text-muted">Buffer %</label><input id="planBufferPct" type="number" value="15" class="app-input" /></div>
+                <label class="flex items-center gap-1.5 text-primary pb-2 cursor-pointer"><input id="planRoundTrip" type="checkbox" checked /><span>Round trip</span></label>
+              </div>
+              <button id="runTripPlanBtn" type="button" class="btn btn-primary btn-sm">Check Range &amp; Cost</button>
+              <div id="tripPlanResult"></div>
+            </div>
+
+            <div data-flag="trip_split" class="card p-5 space-y-3">
+              <h3 class="text-sm font-semibold text-primary">Road-Trip Cost Split (WhatsApp)</h3>
+              <div class="grid grid-cols-2 gap-2 text-xs">
+                <input id="splitTitle" placeholder="Trip name (e.g. Lonavala)" class="app-input" />
+                <input id="splitPeople" type="number" min="1" value="4" placeholder="People" class="app-input" />
+                <input id="splitStart" type="date" class="app-input" />
+                <input id="splitEnd" type="date" class="app-input" />
+                <input id="splitDistKm" type="number" placeholder="Est. km (optional)" class="app-input" />
+                <input id="splitTolls" type="number" placeholder="Extra tolls ₹" class="app-input" />
+              </div>
+              <div class="flex flex-wrap gap-2 items-center text-xs">
+                <select id="splitMode" class="app-input" style="width:auto"><option value="auto">Auto (distance or fills)</option><option value="actual_refuels">Actual fill-ups in dates</option></select>
+                <button id="runSplitBtn" type="button" class="btn btn-primary btn-sm">Calculate Split</button>
+              </div>
+              <div id="splitResult"></div>
+            </div>
+          </div>
+
+          <!-- Emergency Card + FASTag Webhook -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div data-flag="emergency_card" class="card p-5 space-y-3">
+              <h3 class="text-sm font-semibold text-primary">Offline Glovebox &amp; Emergency Card</h3>
+              <form id="emergencyCardForm" class="grid grid-cols-2 gap-2 text-xs">
+                <input id="emRsaPhone" placeholder="Hyundai RSA (1800-11-4645)" class="app-input" />
+                <input id="emBloodGroup" placeholder="Blood Group (e.g. O+)" class="app-input" />
+                <input id="emInsurerName" placeholder="Insurer Name" class="app-input" />
+                <input id="emInsurerPhone" placeholder="Insurer Helpline" class="app-input" />
+                <input id="emPolicyNo" placeholder="Policy Number" class="app-input col-span-2" />
+                <input id="emTowingPhone" placeholder="Towing Helpline" class="app-input" />
+                <input id="emIceName" placeholder="ICE Contact Name" class="app-input" />
+                <input id="emIcePhone" placeholder="ICE Phone Number" class="app-input col-span-2" />
+                <button type="submit" class="btn btn-primary btn-sm col-span-2">Save Emergency Card</button>
+              </form>
+            </div>
+
+            <div data-flag="fastag_webhook" class="card p-5 space-y-3">
+              <div class="flex justify-between items-center">
+                <h3 class="text-sm font-semibold text-primary">FASTag Toll Auto-Logger Webhook</h3>
+                <span id="fastagStatusBadge" class="badge">NOT SET</span>
+              </div>
+              <p class="text-xs text-muted">Forward bank/FASTag debit SMS via iOS Shortcuts or Android MacroDroid as JSON <code>{"text": "..."}</code> (POST).</p>
+              <div class="flex gap-2">
+                <input id="fastagUrlOut" readonly placeholder="Click Generate Key to create webhook URL" class="app-input text-[11px]" />
+                <button id="fastagRotateKeyBtn" type="button" class="btn btn-sm shrink-0">Generate Key</button>
+              </div>
+              <textarea id="fastagSampleSms" rows="2" placeholder="Test SMS: Rs.85 debited from FASTag at Khalapur Toll Plaza on 26-12-2026" class="app-input text-xs"></textarea>
+              <button id="fastagTestBtn" type="button" class="btn btn-sm">Test Parse &amp; Log Toll</button>
+            </div>
+          </div>
+
+          <div data-flag="offsite_backups" class="card p-4 text-xs text-muted">
+            <strong class="text-primary">Automated Off-Site Backups:</strong> GitHub Actions workflow <code>.github/workflows/weekly_backup.yml</code> exports a verified JSON snapshot from <code>/api/export/json</code> every Sunday at 03:00 IST and stores it for 90 days as a private Actions artifact.
+          </div>
+        </section>
       </div>
     </main>
   </div>
@@ -996,6 +1128,7 @@
         <button type="button" class="btn justify-start" data-drawer-tab="vault">Glovebox &amp; Tyres</button>
         <button type="button" class="btn justify-start" data-drawer-tab="health">Health &amp; Reminders</button>
         <button type="button" class="btn justify-start" data-drawer-tab="reports">Reports &amp; Backups</button>
+        <button type="button" class="btn justify-start col-span-2" data-drawer-tab="features">Feature Flags &amp; Smart Tools</button>
         <button id="drawerWakeBtn" type="button" class="btn btn-wake justify-start col-span-2">Wake Car (12V Warning)</button>
         <button id="drawerSetupBtn" type="button" class="btn justify-start">Setup &amp; Demo</button>
         <button id="drawerTrashBtn" type="button" class="btn justify-start">Trash / Undo</button>
@@ -1036,6 +1169,13 @@
         <input type="hidden" id="refuelEditId" />
         <input type="hidden" id="refuelIsDraft" value="0" />
         <div id="refuelPrefillHint" class="hidden card-subtle px-3 py-2 text-[11.5px] text-secondary tabular-nums"></div>
+        <details data-flag="receipt_parser" class="card-subtle p-2.5 text-[11.5px]">
+          <summary class="font-medium text-accent cursor-pointer">Paste Fuel SMS / UPI Receipt to auto-fill</summary>
+          <div class="pt-2 space-y-2">
+            <textarea id="receiptTextInput" rows="2" placeholder="e.g. Paid Rs 2550.00 at IndianOil XP95, 25.01 L @ 101.95/L" class="app-input text-xs"></textarea>
+            <button id="parseReceiptBtn" type="button" class="btn btn-sm">Auto-Fill Fields</button>
+          </div>
+        </details>
         <!-- 3 Core Fields (10-second flow) -->
         <div class="grid grid-cols-2 gap-2.5">
           <div><label class="text-muted font-medium">Total Cost (₹)</label><input id="refuelCost" type="number" step="0.01" placeholder="2500" class="app-input text-base font-semibold tabular-nums" /></div>
