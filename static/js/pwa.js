@@ -58,5 +58,6 @@ export function initPWA(onSyncComplete) {
 
   window.addEventListener("online", updateNet);
   window.addEventListener("offline", updateNet);
+  window.addEventListener("venue-queue-changed", updateNet);
   updateNet();
 }

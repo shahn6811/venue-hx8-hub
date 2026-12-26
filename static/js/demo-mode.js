@@ -16,7 +16,7 @@ export function maskText(str) {
   if (!isPrivacyMode() || !str) return str;
   return String(str)
     .replace(/\b[A-Z]{2}\s*\d{2}\s*[A-Z]{1,2}\s*\d{4}\b/gi, "•• •• ••••")
-    .replace(/\b\d{2}\s*BH\s*\d{4}\s*[A-Z]\b/gi, "•• BH ••••")
+    .replace(/\b\d{2}\s*BH\s*\d{4}\s*[A-Z]{1,2}\b/gi, "•• BH ••••")
     .replace(/\bMAL[A-Z0-9]{14}\b/g, "MAL••••••••••••••")
     .replace(/(-?\d{1,2}\.\d{4,})\s*,\s*(-?\d{1,3}\.\d{4,})/g, "XX.XXXX, XX.XXXX")
     .replace(/Dec-\d+-[A-Z]+/gi, "BILL-XXXXXX");
