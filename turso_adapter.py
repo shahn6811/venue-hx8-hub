@@ -11,6 +11,7 @@ import base64
 import re
 import sqlite3
 import threading
+import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import requests
 
@@ -233,7 +234,14 @@ class TursoConnection:
 
     def _pipeline(self, requests_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         payload = {"baton": None, "requests": [*requests_list, {"type": "close"}]}
-        resp = self._session.post(self.endpoint, json=payload, timeout=self.timeout)
+        resp = None
+        for attempt in range(2):
+            resp = self._session.post(self.endpoint, json=payload, timeout=self.timeout)
+            if resp.status_code in (502, 503, 504) and attempt == 0:
+                time.sleep(0.35)
+                continue
+            break
+        assert resp is not None
         if resp.status_code in (401, 403):
             raise sqlite3.OperationalError(f"Turso auth failed (HTTP {resp.status_code}) — check TURSO_AUTH_TOKEN.")
         if not resp.ok:

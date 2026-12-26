@@ -39,6 +39,13 @@ def _http_get_json(url: str, timeout: float = 10.0, cache_ttl_s: int = 0) -> Dic
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if cache_ttl_s > 0:
+                if len(_EXT_CACHE) >= 200:
+                    expired = [k for k, (exp, _) in _EXT_CACHE.items() if exp <= now]
+                    for k in expired:
+                        _EXT_CACHE.pop(k, None)
+                    if len(_EXT_CACHE) >= 200:
+                        oldest_k = min(_EXT_CACHE, key=lambda k: _EXT_CACHE[k][0])
+                        _EXT_CACHE.pop(oldest_k, None)
                 _EXT_CACHE[url] = (now + cache_ttl_s, data)
             return data
         except Exception as exc:

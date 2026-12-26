@@ -59,13 +59,19 @@ STARTED_AT = time.time()
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB for PDFs / receipt photos / backups
 _passcode_cfg = os.environ.get("VENUE_PASSCODE", "").strip()
+_flask_secret_env = os.environ.get("FLASK_SECRET_KEY", "").strip()
+if _passcode_cfg and not _flask_secret_env:
+    logger.warning(
+        "FLASK_SECRET_KEY is not set; using derived fallback. Set a strong random FLASK_SECRET_KEY in production env vars."
+    )
 app.secret_key = (
-    os.environ.get("FLASK_SECRET_KEY", "").strip()
+    _flask_secret_env
     or hashlib.sha256(f"venue-hx8-session:{_passcode_cfg or 'local'}".encode("utf-8")).hexdigest()
 )
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=bool(os.environ.get("VERCEL") or os.environ.get("VENUE_FORCE_SECURE_COOKIE") == "1"),
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),
 )
 
@@ -201,8 +207,17 @@ def _serve_safe_file(directory: Path, filename: str) -> Response:
 
 
 def _get_client_ip() -> str:
-    fwd = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-    return fwd or (request.remote_addr or "unknown")
+    # Prefer proxy-injected X-Real-IP (not spoofable by appending X-Forwarded-For);
+    # otherwise use the rightmost hop added by the trusted reverse proxy.
+    real_ip = (request.headers.get("X-Real-IP") or "").strip()
+    if real_ip:
+        return real_ip
+    fwd = (request.headers.get("X-Forwarded-For") or "").strip()
+    if fwd:
+        parts = [p.strip() for p in fwd.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
+    return request.remote_addr or "unknown"
 
 
 def _mobile_token_key(passcode: str) -> bytes:
@@ -356,7 +371,9 @@ def _security_guard():
 def _optimize_response(resp: Response) -> Response:
     # Security & PWA hygiene headers
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()")
 
     if request.path.startswith("/static/vendor/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=86400")

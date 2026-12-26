@@ -541,6 +541,33 @@ class TelemetryStore:
                 )
                 loc_inserted = lcur.rowcount > 0
 
+                # If vehicle_time was already stored (Hyundai updated GPS independently of CCU Date),
+                # refresh the snapshot's coordinates when the incoming location_time is newer.
+                if not inserted:
+                    existing_lt_row = conn.execute(
+                        "SELECT location_time FROM telemetry_snapshots WHERE vehicle_time = ?",
+                        (snap["vehicle_time"],),
+                    ).fetchone()
+                    existing_lt = existing_lt_row["location_time"] if existing_lt_row else None
+                    if not existing_lt or str(loc["location_time"]) > str(existing_lt):
+                        conn.execute(
+                            """
+                            UPDATE telemetry_snapshots
+                            SET lat = ?, lon = ?, alt_m = ?, heading_deg = ?, gps_speed_kmh = ?, location_time = ?
+                            WHERE vehicle_time = ?
+                            """,
+                            (
+                                loc["lat"],
+                                loc["lon"],
+                                loc.get("alt_m"),
+                                loc.get("heading_deg"),
+                                loc.get("gps_speed_kmh"),
+                                loc["location_time"],
+                                snap["vehicle_time"],
+                            ),
+                        )
+                        loc_inserted = True
+
             if maintenance:
                 now_str = _now_ist_str()
                 for m in maintenance:
@@ -1423,6 +1450,26 @@ class TelemetryStore:
                 ).fetchall()
             ]
             recent_points.reverse()
+
+            # Ensure latest (and therefore Find Car / smart.parking) always reflects the freshest
+            # GPS point from location_points (covers independent CCU GPS updates & phone GPS pushes).
+            latest_snap = all_snaps[-1] if all_snaps else None
+            if latest_snap is not None and recent_points:
+                newest_pt = recent_points[-1]
+                snap_lt = latest_snap.get("location_time")
+                pt_lt = newest_pt.get("location_time")
+                if (
+                    newest_pt.get("lat") is not None
+                    and newest_pt.get("lon") is not None
+                    and pt_lt
+                    and (not snap_lt or str(pt_lt) > str(snap_lt))
+                ):
+                    latest_snap["lat"] = newest_pt["lat"]
+                    latest_snap["lon"] = newest_pt["lon"]
+                    latest_snap["alt_m"] = newest_pt.get("alt_m")
+                    latest_snap["heading_deg"] = newest_pt.get("heading_deg")
+                    latest_snap["gps_speed_kmh"] = newest_pt.get("gps_speed_kmh")
+                    latest_snap["location_time"] = pt_lt
 
             analytics = self._compute_analytics(conn, all_snaps, journeys, refuels, settings, tank_capacity_override=tank_capacity_override)
             vehicle_meta = self._get_meta(conn, "vehicle_meta", {
