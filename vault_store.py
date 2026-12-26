@@ -134,8 +134,8 @@ class CarSuperAppStore:
                 raise ValueError(f"{k} must be <= {hi}.")
             return f
         ev_type = str(payload.get("event_type") or "inspection").strip().lower()
-        if ev_type not in ("inspection", "rotation", "alignment", "replacement"):
-            raise ValueError("event_type must be inspection, rotation, alignment, or replacement.")
+        if ev_type not in ("inspection", "air_check", "rotation", "alignment", "balancing", "puncture", "replacement"):
+            raise ValueError("Invalid tyre event_type.")
         ev_time = str(payload.get("event_time") or _now_str()).strip()
         if len(ev_time) == 16:
             ev_time += ":00"

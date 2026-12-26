@@ -24,6 +24,9 @@ def test_f12_tyre_validation_vehicle_filter_and_delete(tmp_path, monkeypatch):
 
     # Bounds and enum guards
     assert client.post("/api/tyres", json={"event_type": "bogus"}).status_code == 400
+    assert client.post("/api/tyres", json={"event_type": "air_check", "fl_psi": 33}).status_code == 201
+    assert client.post("/api/tyres", json={"event_type": "balancing"}).status_code == 201
+    assert client.post("/api/tyres", json={"event_type": "puncture"}).status_code == 201
     assert client.post("/api/tyres", json={"event_type": "inspection", "event_time": "nope"}).status_code == 400
     assert client.post("/api/tyres", json={"event_type": "inspection", "fl_psi": 120}).status_code == 400
     assert client.post("/api/tyres", json={"event_type": "inspection", "fl_tread_mm": 35}).status_code == 400
@@ -44,6 +47,6 @@ def test_f12_tyre_validation_vehicle_filter_and_delete(tmp_path, monkeypatch):
     assert r1.get_json()["tyre_log"]["fl_psi"] == 0.0
     assert r1.get_json()["tyre_log"]["spare_psi"] == 35.0
     assert len(client.get("/api/tyres?vehicle_id=2").get_json()["tyre_logs"]) == 1
-    assert len(client.get("/api/tyres?vehicle_id=1").get_json()["tyre_logs"]) == 0
+    assert len(client.get("/api/tyres?vehicle_id=1").get_json()["tyre_logs"]) == 3
     assert client.delete(f"/api/tyres/{tid}").status_code == 200
     assert client.delete(f"/api/tyres/{tid}").status_code == 404
