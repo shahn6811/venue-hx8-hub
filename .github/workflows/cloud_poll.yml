@@ -1,4 +1,4 @@
-name: Cloud Cached Poll (Render Keep-Alive)
+name: Cloud Cached Poll (Vercel)
 
 on:
   schedule:
@@ -9,16 +9,18 @@ jobs:
   poll-cached:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger cached Bluelink poll on Render
+      - name: Trigger cached Bluelink poll on Vercel
         env:
+          APP_URL: ${{ secrets.APP_URL }}
           RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
           VENUE_API_TOKEN: ${{ secrets.VENUE_API_TOKEN }}
         run: |
-          if [ -z "$RENDER_APP_URL" ] || [ -z "$VENUE_API_TOKEN" ]; then
-            echo "Set RENDER_APP_URL and VENUE_API_TOKEN repo secrets first."
+          TARGET_URL="${APP_URL:-$RENDER_APP_URL}"
+          if [ -z "$TARGET_URL" ] || [ -z "$VENUE_API_TOKEN" ]; then
+            echo "Set APP_URL (or RENDER_APP_URL) and VENUE_API_TOKEN repo secrets first."
             exit 1
           fi
-          curl -fsSL -X POST "${RENDER_APP_URL%/}/api/poll" \
+          curl -fsSL -X POST "${TARGET_URL%/}/api/poll" \
             -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
             -H "Content-Type: application/json" \
             -d '{"force":false}' \
