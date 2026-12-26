@@ -119,7 +119,7 @@ function buildTopics(data) {
       badge: "EST",
       badgeCls: "badge-accent",
       live: rc.real_world_dte_km != null
-        ? `Right now: Real ${fmtDist(rc.real_world_dte_km, 0)} vs MID ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : ""}${rc.delta_km ?? 0} km) · Refuel in ~${rc.days_to_refuel ?? "?"}d`
+        ? `Right now: Real ${fmtDist(rc.real_world_dte_km, 0)} vs MID ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : ""}${rc.delta_km ?? 0} km) · Refuel in ~${rc.days_to_refuel ?? "—"}d`
         : "Needs weighted tank average to compare against Hyundai MID.",
       how: [
         "Hyundai's MID Distance-to-Empty (DTE) uses rolling internal estimates that often overshoot real city traffic mileage.",
