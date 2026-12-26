@@ -1397,27 +1397,57 @@ function openRefuelModal(row = null, isDraft = false) {
 }
 
 async function openTrash() {
-  const r = await fetch("/api/trash");
-  const j = await r.json();
+  if (demoMode) return showToast("Exit Demo Mode to inspect Trash.", "info");
+  let j;
+  try {
+    const r = await fetch("/api/trash");
+    if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+    if (!r.ok) { showToast(`Could not load Trash (HTTP ${r.status}).`, "warning"); return; }
+    j = await r.json();
+  } catch {
+    showToast("Network error while loading Trash.", "danger");
+    return;
+  }
   $("trashList").innerHTML = (j.items || []).length ? j.items.map((it) => `
     <div class="card-subtle px-3 py-2.5 flex justify-between items-center gap-2">
       <div class="min-w-0"><div class="font-medium text-primary truncate">${esc(it.label)}</div><div class="text-[11px] text-muted tabular-nums">${esc(it.table)} · deleted ${esc(it.deleted_at)}</div></div>
       <div class="flex items-center gap-1 shrink-0">
-        <button data-restore="${esc(it.table)}:${it.id}" class="btn btn-ok btn-sm">Restore</button>
-        <button data-purge="${esc(it.table)}:${it.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Purge</button>
+        <button type="button" data-restore="${esc(it.table)}:${it.id}" class="btn btn-ok btn-sm">Restore</button>
+        <button type="button" data-purge="${esc(it.table)}:${it.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Purge</button>
       </div>
     </div>`).join("") : '<div class="text-muted text-center py-8">Trash is empty.</div>';
   $("trashList").querySelectorAll("[data-restore]").forEach((b) => b.onclick = async () => {
+    if (b.disabled) return;
+    b.disabled = true;
     const [table, id] = b.dataset.restore.split(":");
-    const rr = await fetch("/api/trash/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table, id: Number(id) }) });
-    if (rr.ok) { applyDashboard((await rr.json()).dashboard); openTrash(); showToast("Item restored.", "success"); }
+    try {
+      const rr = await fetch("/api/trash/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table, id: Number(id) }) });
+      if (rr.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const rj = await rr.json().catch(() => ({}));
+      if (rr.ok && rj.dashboard) { applyDashboard(rj.dashboard); openTrash(); showToast("Item restored.", "success"); }
+      else showToast(rj.error || `Restore failed (HTTP ${rr.status}).`, "warning");
+    } catch {
+      showToast("Network error while restoring item.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
   $("trashList").querySelectorAll("[data-purge]").forEach((b) => b.onclick = async () => {
     if (!confirm("Permanently delete this item? This cannot be undone.")) return;
+    if (b.disabled) return;
+    b.disabled = true;
     const [table, id] = b.dataset.purge.split(":");
-    const rr = await fetch("/api/trash/purge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table, id: Number(id) }) });
-    if (rr.ok) { fetchDashboard(); openTrash(); showToast("Item permanently deleted.", "info"); }
-    else { const err = await rr.json().catch(() => ({})); showToast(err.error || "Purge failed.", "danger"); }
+    try {
+      const rr = await fetch("/api/trash/purge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table, id: Number(id) }) });
+      if (rr.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const err = await rr.json().catch(() => ({}));
+      if (rr.ok) { fetchDashboard(); openTrash(); showToast("Item permanently deleted.", "info"); }
+      else showToast(err.error || "Purge failed.", "danger");
+    } catch {
+      showToast("Network error while purging item.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
   $("trashModal").classList.remove("hidden");
 }
@@ -2271,18 +2301,23 @@ function wireEvents() {
   };
 
   $("importFuelioBtn").onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to import CSV data.", "info");
     const f = $("fuelioCsvFile").files[0];
     if (!f) return showToast("Choose a CSV backup file first.", "warning");
     const btn = $("importFuelioBtn"); btn.disabled = true;
     try {
       const fd = new FormData(); fd.append("file", f);
       const r = await fetch("/api/fuelio/import", { method: "POST", body: fd });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok) { applyDashboard(j.dashboard); showToast(`Imported ${j.counts.refuels_imported} fill-ups, ${j.counts.trips_imported} trips.`, "success"); }
-      else showToast(j.error || "Import failed.", "danger");
+      if (r.ok && j.dashboard) { $("fuelioCsvFile").value = ""; applyDashboard(j.dashboard); showToast(`Imported ${j.counts.refuels_imported} fill-ups, ${j.counts.trips_imported} trips.`, "success"); }
+      else showToast(j.error || `Import failed (HTTP ${r.status}).`, "danger");
+    } catch {
+      showToast("Network error while importing CSV.", "danger");
     } finally { btn.disabled = false; }
   };
   $("restoreZipBtn").onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to restore a backup.", "info");
     const f = $("restoreZipFile").files[0];
     if (!f) return showToast("Choose a .zip backup archive first.", "warning");
     if (!confirm("Restore from this ZIP backup? Current DB will be backed up safely first.")) return;
@@ -2290,9 +2325,12 @@ function wireEvents() {
     try {
       const fd = new FormData(); fd.append("file", f);
       const r = await fetch("/api/backup/restore", { method: "POST", body: fd });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok) { applyDashboard(j.dashboard); showToast(`Restored! Safety backup: ${j.safety_backup}`, "success"); }
-      else showToast(j.error || "Restore failed.", "danger");
+      if (r.ok && j.dashboard) { $("restoreZipFile").value = ""; applyDashboard(j.dashboard); showToast(`Restored! Safety backup: ${j.safety_backup}`, "success"); }
+      else showToast(j.error || `Restore failed (HTTP ${r.status}).`, "danger");
+    } catch {
+      showToast("Network error while restoring backup.", "danger");
     } finally { btn.disabled = false; }
   };
 

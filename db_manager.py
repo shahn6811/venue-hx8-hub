@@ -303,7 +303,7 @@ class DatabaseManager:
         if table not in SOFT_DELETE_TABLES:
             raise ValueError("Invalid table.")
         with self._lock, self.connect() as conn:
-            cur = conn.execute(f"UPDATE {table} SET deleted_at = NULL WHERE id = ?", (item_id,))
+            cur = conn.execute(f"UPDATE {table} SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
             return cur.rowcount > 0
 
     def purge_trash_item(self, table: str, item_id: int) -> bool:
@@ -398,9 +398,13 @@ class DatabaseManager:
         with tempfile.TemporaryDirectory() as tmpdir:
             extract_dir = Path(tmpdir).resolve()
             with zipfile.ZipFile(zip_path, "r") as zf:
+                total_size = 0
                 for info in zf.infolist():
                     if info.file_size > 200 * 1024 * 1024:
                         raise ValueError(f"Archive member too large: {info.filename}")
+                    total_size += max(0, info.file_size)
+                    if total_size > 500 * 1024 * 1024:
+                        raise ValueError("Archive exceeds maximum uncompressed size (500 MB).")
                     target_p = (extract_dir / info.filename).resolve()
                     if not target_p.is_relative_to(extract_dir):
                         raise ValueError("Unsafe archive path detected.")
@@ -437,6 +441,7 @@ class DatabaseManager:
                 chk_conn.close()
 
             # Back up current live DB safely first and restore under shared DB lock
+            self.backups_premig_dir.mkdir(parents=True, exist_ok=True)
             ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
             safety = self.backups_premig_dir / f"telemetry_before_restore_{ts}.db"
             with self._lock:

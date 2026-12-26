@@ -1343,7 +1343,8 @@ def api_fuelio_import():
     if "file" in request.files:
         text = request.files["file"].read().decode("utf-8", errors="replace")
     else:
-        text = str((request.get_json(silent=True) or {}).get("csv_text") or "")
+        raw_json = request.get_json(silent=True)
+        text = str((raw_json if isinstance(raw_json, dict) else {}).get("csv_text") or "")
     if not text.strip():
         return jsonify({"error": "Empty CSV file."}), 400
     try:
