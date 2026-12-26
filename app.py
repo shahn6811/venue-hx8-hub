@@ -1257,7 +1257,7 @@ def api_fuelio_import():
     else:
         text = str((request.get_json(silent=True) or {}).get("csv_text") or "")
     if not text.strip():
-        return jsonify({"error": "Empty Fuelio CSV."}), 400
+        return jsonify({"error": "Empty CSV file."}), 400
     try:
         counts = fuelio.import_fuelio_csv(text)
         return jsonify({"ok": True, "counts": counts, "dashboard": _build_dashboard()})

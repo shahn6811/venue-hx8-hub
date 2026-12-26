@@ -292,7 +292,7 @@
               </div>
               <div class="pt-3 border-t flex items-end justify-between gap-3" style="border-color:var(--border)">
                 <div>
-                  <div class="micro-label">Fuelio True Avg</div>
+                  <div class="micro-label">True Tank Avg</div>
                   <div id="kpiEcon" class="kpi-num text-[24px] text-accent mt-1">—</div>
                 </div>
                 <div id="kpiEconSub" class="text-[11.5px] text-muted text-right tabular-nums">—</div>
@@ -941,7 +941,7 @@
             </div>
 
             <div class="card p-5 space-y-3">
-              <h3 class="text-sm font-semibold text-primary">Lifetime Backups, Restore &amp; Fuelio Import</h3>
+              <h3 class="text-sm font-semibold text-primary">Lifetime Backups, Restore &amp; CSV Import</h3>
               <div id="backupStatusSummary" class="text-xs text-muted tabular-nums">—</div>
               <div class="flex flex-wrap gap-2 text-xs">
                 <a href="/api/backup/zip" class="btn btn-primary btn-sm">Full Backup (.zip)</a>
@@ -954,7 +954,7 @@
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t text-xs" style="border-color:var(--border)">
                 <div class="file-drop-row">
-                  <div class="font-semibold text-primary">Import Fuelio CSV Backup</div>
+                  <div class="font-semibold text-primary">Import Fuel Log CSV Backup</div>
                   <input id="fuelioCsvFile" type="file" accept=".csv,.txt" class="text-[11px] text-muted w-full" />
                   <button id="importFuelioBtn" type="button" class="btn btn-sm w-full">Import CSV</button>
                 </div>
@@ -1222,7 +1222,7 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
               <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 1</div><strong class="text-primary block">Unlock Once</strong><span class="text-muted">Sign in with your Passcode on Web or the React Native app (90-day revocable token).</span></div>
               <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 2</div><strong class="text-primary block">Check Cached Live</strong><span class="text-muted">Tap Refresh anytime—reads Hyundai's cloud cache with zero 12V battery impact.</span></div>
-              <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 3</div><strong class="text-primary block">Add Fuel Logs</strong><span class="text-muted">Import Fuelio CSV or log a 10-second fill-up (or paste SMS/UPI text to auto-fill).</span></div>
+              <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 3</div><strong class="text-primary block">Add Fuel Logs</strong><span class="text-muted">Import a Fuel Log CSV or log a 10-second fill-up (or paste SMS/UPI text to auto-fill).</span></div>
               <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 4</div><strong class="text-primary block">Tailor Features</strong><span class="text-muted">Open Feature Flags to hide anything you don't need on both Web and mobile.</span></div>
               <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 5</div><strong class="text-primary block">Offline Safety</strong><span class="text-muted">Fill your Emergency Card &amp; Glovebox docs so they work with zero signal.</span></div>
             </div>
@@ -1234,7 +1234,7 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-ok shrink-0">LIVE</span><span class="text-muted">Direct Bluelink India sensor value (odometer, fuel %, 12V %, locks, HVAC).</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-warn shrink-0">LAGGED</span><span class="text-muted">Real GPS coordinates, though Hyundai often only updates location when parked.</span></div>
-              <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-ok shrink-0">REAL IMPORT</span><span class="text-muted">Verbatim fill-ups, prices, notes &amp; trips from Fuelio CSV or manual entries.</span></div>
+              <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-ok shrink-0">REAL IMPORT</span><span class="text-muted">Verbatim fill-ups, prices, notes &amp; trips from imported CSV or manual entries.</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-accent shrink-0">EST</span><span class="text-muted">Calculated honestly from real inputs (liters left, real DTE, trip cost ₹).</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-accent shrink-0">EXT</span><span class="text-muted">Free Open-Meteo weather &amp; OpenStreetMap Overpass petrol station lookups.</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-warn shrink-0">PC OFF</span><span class="text-muted">Odometer increased while poller wasn't running—logged as a gap trip.</span></div>
@@ -1444,7 +1444,7 @@
       <div class="px-5 py-4 border-b flex justify-between items-center" style="border-color:var(--border)">
         <div>
           <h3 class="text-base font-semibold text-primary">Welcome to Venue HX8 Hub</h3>
-          <p class="text-xs text-muted mt-0.5">Use standalone, import Fuelio backups, connect Bluelink, or preview Demo Mode.</p>
+          <p class="text-xs text-muted mt-0.5">Use standalone, import CSV backups, connect Bluelink, or preview Demo Mode.</p>
         </div>
         <button id="closeOnboardingBtn" type="button" class="btn btn-sm">Close</button>
       </div>
@@ -1458,7 +1458,7 @@
           <div class="text-muted leading-relaxed">Works standalone for any make or model — no Bluelink subscription required.</div>
         </button>
         <button id="onboardFuelioBtn" type="button" class="onboard-card">
-          <div class="text-sm font-semibold text-primary mb-1">Import Fuelio CSV</div>
+          <div class="text-sm font-semibold text-primary mb-1">Import Fuel Log CSV</div>
           <div class="text-muted leading-relaxed">Bring fill-ups, costs, and trips with exact tank-to-tank efficiency calculations.</div>
         </button>
         <button id="onboardBluelinkBtn" type="button" class="onboard-card">

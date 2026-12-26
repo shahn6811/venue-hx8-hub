@@ -92,7 +92,7 @@ def _page_shell(title: str, subtitle: str, body_html: str, veh_label: str) -> st
     <button class="btn no-print" onclick="window.print()">Print / Save PDF</button>
   </div>
   {body_html}
-  <div class="foot">Source: Venue HX8 Hub (verified Fuelio records + cloud-cached Hyundai Bluelink telemetry). Zero estimated numbers are disguised as sensor values.</div>
+  <div class="foot">Source: Venue HX8 Hub (verified fuel log records + cloud-cached Hyundai Bluelink telemetry). Zero estimated numbers are disguised as sensor values.</div>
 </body>
 </html>"""
 

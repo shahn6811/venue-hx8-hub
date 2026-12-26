@@ -1,6 +1,6 @@
 """
 Smart Intelligence, Forecasting, Data-Truth Audit & TeslaMate/Drivvo/Fuelly-style
-analytics computed purely from real Venue HX8 Bluelink snapshots + real Fuelio records.
+analytics computed purely from real Venue HX8 Bluelink snapshots + real fuel log records.
 """
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ def compute_smart_insights(
     )
     real_avg_kml = f_stats.get("weighted_avg_kml")
 
-    # 1. Average km/day usage velocity (from real Fuelio + Bluelink odometer history)
+    # 1. Average km/day usage velocity (from real fuel log + Bluelink odometer history)
     odo_points = []
     for r in refuels:
         dt = _parse_dt(r.get("event_time"))
@@ -497,8 +497,8 @@ def compute_smart_insights(
             "truth_matrix": [
                 {"metric": "Odometer, Fuel %, DTE, MID Avg, 12V %, Doors, Windows, HVAC, Fine Dust, Wheel Speed", "source": "LIVE", "detail": "Real Hyundai Bluelink India CCU telemetry (cached cloud push; no car wake-up)."},
                 {"metric": "GPS Coordinates & Speed", "source": "LIVE (LAGGED)", "detail": "Real GPS, but Hyundai CCU often only refreshes location on park/key-off (may lag while driving)."},
-                {"metric": f"{int(f_stats.get('fill_count') or len(refuels))} Fill-Ups, {sum(1 for t in trips if t.get('source') != 'bluelink')} Imported/Manual Trips, Prices & Notes", "source": "REAL IMPORT", "detail": "Stored verbatim from your Fuelio CSV backup and manual entries."},
-                {"metric": "Remaining Liters, Real-World DTE, Trip Cost ₹", "source": "EST", "detail": f"Derived from smoothed Tank % × {tank_l:g} L and weighted Fuelio {f'{real_avg_kml:.2f} km/L' if real_avg_kml else 'pending 2 full fills'}."},
+                {"metric": f"{int(f_stats.get('fill_count') or len(refuels))} Fill-Ups, {sum(1 for t in trips if t.get('source') != 'bluelink')} Imported/Manual Trips, Prices & Notes", "source": "REAL IMPORT", "detail": "Stored verbatim from your imported CSV backup and manual entries."},
+                {"metric": "Remaining Liters, Real-World DTE, Trip Cost ₹", "source": "EST", "detail": f"Derived from smoothed Tank % × {tank_l:g} L and weighted tank avg {f'{real_avg_kml:.2f} km/L' if real_avg_kml else 'pending 2 full fills'}."},
                 {"metric": "Weather & Nearby / On-Route Pumps", "source": "EXT", "detail": "Free Open-Meteo & OpenStreetMap Overpass APIs (no API key)."},
                 {"metric": "Exact Tire PSI, RPM, Coolant Temp, 12V Voltage", "source": "N/A", "detail": "Not exposed by Venue HX8 CCU (Tire Pressure reports 255 placeholder; needs OBD-II)."},
                 {"metric": "Hyundai /tripinfo History", "source": "N/A", "detail": "Empty from Hyundai India servers; local tracker captures drives while PC is on."},

@@ -424,7 +424,7 @@ def build_service_brief(dash: Dict[str, Any]) -> Dict[str, Any]:
         f"Service Visit Brief — {veh.get('make', 'Hyundai')} {veh.get('name', 'Venue HX8')}",
         f"Generated: {datetime.now(IST).strftime('%Y-%m-%d %H:%M IST')}",
         f"Odometer: {latest.get('odometer_km', '—')} km · Fuel: {latest.get('fuel_pct_smoothed') or latest.get('fuel_pct') or '—'}% · 12V: {latest.get('battery_12v_pct', '—')}%",
-        f"Avg Economy (Fuelio): {st.get('weighted_avg_kml', '—')} km/L (Best {st.get('best_kml', '—')}, Worst {st.get('worst_kml', '—')})",
+        f"Avg Economy (True Tank): {st.get('weighted_avg_kml', '—')} km/L (Best {st.get('best_kml', '—')}, Worst {st.get('worst_kml', '—')})",
     ]
     if dr:
         lines.append(f"Recent 3-Cycle Trend: {dr.get('recent_3_avg_kml')} km/L ({dr.get('delta_pct'):+}%, {dr.get('speed_context', 'mixed')})")
@@ -520,7 +520,7 @@ def render_service_brief_html(brief: Dict[str, Any]) -> str:
   </div>
   <div class="grid">
     <div class="box"><div class="lbl">Odometer</div><div class="val">{e(str(brief.get('odometer_km') or '—'))} km</div></div>
-    <div class="box"><div class="lbl">Fuelio True Avg</div><div class="val">{e(str(brief.get('weighted_avg_kml') or '—'))} km/L</div></div>
+    <div class="box"><div class="lbl">True Tank Avg</div><div class="val">{e(str(brief.get('weighted_avg_kml') or '—'))} km/L</div></div>
     <div class="box"><div class="lbl">12V Battery</div><div class="val">{e(str(brief.get('battery_12v_pct') or '—'))}%</div></div>
     <div class="box"><div class="lbl">Parked Drain</div><div class="val" style="font-size:13px">{e(drain_txt)}</div></div>
   </div>
@@ -532,6 +532,6 @@ def render_service_brief_html(brief: Dict[str, Any]) -> str:
   <table><thead><tr><th>Date</th><th>Event</th><th>Odo (km)</th><th>Pressure</th></tr></thead><tbody>{tyre_html}</tbody></table>
   <h2>Recent Costs &amp; Services</h2>
   <table><thead><tr><th>Date</th><th>Title</th><th>Category</th><th style="text-align:right">Amount</th></tr></thead><tbody>{cost_html}</tbody></table>
-  <p style="font-size:10.5px;color:#94a3b8;margin-top:20px">Source: Venue HX8 Hub (cloud-cached Bluelink telemetry + verified Fuelio logs). License plate omitted for privacy.</p>
+  <p style="font-size:10.5px;color:#94a3b8;margin-top:20px">Source: Venue HX8 Hub (cloud-cached Bluelink telemetry + verified fuel logs). License plate omitted for privacy.</p>
 </body>
 </html>"""

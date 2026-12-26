@@ -264,7 +264,7 @@ export function buildDemoDashboard() {
         gps_lag_vs_vehicle_min: 4,
         truth_matrix: [
           { metric: "Live Odometer, Fuel %, 12V, Doors, HVAC", source: "LIVE", detail: "Synthetic demo telemetry for buyer preview." },
-          { metric: "Fuelio Pro Math & Grade Comparison", source: "REAL IMPORT", detail: "Sample multi-fill economy dataset." },
+          { metric: "Tank-to-Tank Math & Grade Comparison", source: "REAL IMPORT", detail: "Sample multi-fill economy dataset." },
         ],
       },
       heatmap: {

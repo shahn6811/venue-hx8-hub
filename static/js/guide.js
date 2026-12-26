@@ -79,7 +79,7 @@ function buildTopics(data) {
     },
     {
       cat: "Fuel & Math",
-      title: "Fuelio Exact Tank-to-Tank Efficiency Math",
+      title: "Exact Tank-to-Tank Efficiency Math",
       summary: "How Full, Partial, Missed prev, and First full after missed chains are calculated accurately.",
       badge: "REAL IMPORT",
       badgeCls: "badge-ok",
@@ -93,7 +93,7 @@ function buildTopics(data) {
         "Weighted Average divides TOTAL valid cycle km by TOTAL valid cycle liters—NOT a naive average of averages, which would overweight tiny top-ups.",
       ],
       formula: "cycle_kml = (odo_full_end - odo_full_start) / sum(liters in cycle)\nweighted_avg_kml = sum(all valid cycle km) / sum(all valid cycle liters)",
-      note: "Same exact formula matches Fuelio CSV backups and passes idempotent re-import checks with zero duplicates.",
+      note: "Same exact formula works on imported CSV backups and passes duplicate-free re-import checks.",
     },
     {
       cat: "Fuel & Math",
@@ -120,10 +120,10 @@ function buildTopics(data) {
       badgeCls: "badge-accent",
       live: rc.real_world_dte_km != null
         ? `Right now: Real ${fmtDist(rc.real_world_dte_km, 0)} vs MID ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : ""}${rc.delta_km ?? 0} km) · Refuel in ~${rc.days_to_refuel ?? "?"}d`
-        : "Needs Fuelio weighted average to compare against Hyundai MID.",
+        : "Needs weighted tank average to compare against Hyundai MID.",
       how: [
         "Hyundai's MID Distance-to-Empty (DTE) uses rolling internal estimates that often overshoot real city traffic mileage.",
-        "Real-World Range multiplies your smoothed estimated remaining liters by your actual Fuelio weighted average economy.",
+        "Real-World Range multiplies your smoothed estimated remaining liters by your actual weighted average economy.",
         "Next Refuel Predictor assumes a 15% reserve buffer (so you don't run dry!) and divides km-to-reserve by your observed average km/day velocity.",
       ],
       formula: "real_dte_km = remaining_liters_est × weighted_avg_kml\nreserve_l = 0.15 × tank_capacity_l\ndays_to_refuel = max(0, (remaining_liters_est - reserve_l) × weighted_avg_kml) / avg_km_per_day",
@@ -265,7 +265,7 @@ function buildTopics(data) {
         ? `Current state: ${latest.activity || "unknown"} · Odometer ${fmtDist(latest.odometer_km, 1)} · ${data?.analytics?.total_snapshots ?? 0} total readings`
         : "Shows live Bento cards once telemetry loads.",
       how: [
-        "Tier 1 shows 3 focused hero cards: Fuel & Real Range (10-segment tank bar + MID vs Real), Odometer & Fuelio True Avg, and 12V Battery Arc with warning tick.",
+        "Tier 1 shows 3 focused hero cards: Fuel & Real Range (10-segment tank bar + MID vs Real), Odometer & True Tank Avg, and 12V Battery Arc with warning tick.",
         "When Parked or Sleeping, the two compact context tiles inside the 12V card switch from dead zeros (0.0 km/h, HVAC Off) to high-utility Security (Locked/Unlocked/Panel open) and Location (Geofence / Last GPS age).",
         "Tier 2 displays the editorial Annual Snapshot strip (links straight to Year in Review); Tier 3 splits Fuel Summary and Trip Log (with '% of odo tracked'), followed by trend charts, the Live Telemetry Chart (6h/24h/7d/All), and the mini Live Location map.",
       ],
@@ -280,7 +280,7 @@ function buildTopics(data) {
       badgeCls: "badge-ok",
       live: "Groups events by Day, Week, Month, or Year with instant kind filtering and search.",
       how: [
-        "Merges Fuelio/manual/Bluelink trips, parked dwell intervals (with 12V drain), refuels, non-fuel costs, tyre events, Glovebox documents, and alerts chronologically.",
+        "Merges imported/manual/Bluelink trips, parked dwell intervals (with 12V drain), refuels, non-fuel costs, tyre events, Glovebox documents, and alerts chronologically.",
         "Filter pills narrow down to Drives, Parked Dwell, Refuels, Costs, Tyres, Docs, or Alerts; typing in Search queries across titles, notes, and dates.",
         "Clicking any trip row jumps straight to the Trip Log detail view with its map and stats.",
       ],
@@ -291,7 +291,7 @@ function buildTopics(data) {
       cat: "Core Views",
       title: "Fuel Log Views (Log, Stats, Charts, Map), Weather & Receipts",
       summary: "Everything inside the Fuel Log tab beyond tank-to-tank efficiency.",
-      badge: "FUELIO PRO",
+      badge: "FUEL HUB",
       badgeCls: "badge-accent",
       live: `Stored fill-ups: ${st.fill_count ?? 0} · Total volume: ${fmtVol(st.total_fuel_liters, 2)} · Total spend: ${fmtINR(st.total_fuel_spend)}`,
       how: [
@@ -300,7 +300,7 @@ function buildTopics(data) {
         "Inside Edit / Receipt, Auto-Fetch Weather calls free Open-Meteo (live forecast for recent fills or historical archive for fills ≥ 2 days old). Receipt photos/PDFs upload atomically alongside new or confirmed fill-ups.",
       ],
       formula: "Open-Meteo: age ≥ 2 days → archive-api.open-meteo.com | recent → api.open-meteo.com",
-      note: "Duplicate station names inside Fuelio notes are automatically stripped so cards never repeat the pump name twice.",
+      note: "Duplicate station names inside imported notes are automatically stripped so cards never repeat the pump name twice.",
     },
     {
       cat: "Core Views",
@@ -345,7 +345,7 @@ function buildTopics(data) {
         "Selecting a Bluelink trip with GPS points activates the Play / Slider replay marker stepping through time, speed, and position.",
         "Compare (GET /api/trips/compare?a=...&b=...) puts distance, duration, avg/max speed, and MID economy of any two trips side by side.",
       ],
-      formula: "Compare accepts uid pairs from Bluelink, manual, or Fuelio trips (e.g. fuelio:12 vs bluelink:4).",
+      formula: "Compare accepts uid pairs from Bluelink, manual, or imported trips (e.g. import:12 vs bluelink:4).",
       note: "Manual trips can be added and edited anytime with custom titles, start/end labels, cost ₹, and categories.",
     },
     {
@@ -356,7 +356,7 @@ function buildTopics(data) {
       badgeCls: "badge-ok",
       live: `Uses real ${fmtEcon(st.weighted_avg_kml)} economy (falls back to 10 km/L only if unlogged) and latest pump price.`,
       how: [
-        "Pre-Trip Planner doubles one-way km when Round Trip is checked, calculates liters needed using your true Fuelio weighted average, and checks arrival liters against your buffer % (default 15%).",
+        "Pre-Trip Planner doubles one-way km when Round Trip is checked, calculates liters needed using your true weighted average, and checks arrival liters against your buffer % (default 15%).",
         "Verdicts: 'Good to go' (above reserve), 'Top up recommended' (below buffer), or 'Must refuel' (not enough fuel to arrive).",
         "Road-Trip Split totals either actual fill-ups inside a date range OR distance × ₹/km, adds logged tolls/costs + any extra manual tolls, divides by passenger count (1–20), and formats clean WhatsApp-ready share text.",
       ],
