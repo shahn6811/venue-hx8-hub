@@ -53,7 +53,6 @@ class _SecretRedactionFilter(logging.Filter):
 
 
 def setup_logger(logs_dir: Path, name: str = "venue_hub") -> logging.Logger:
-    logs_dir.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(name)
     if logger.handlers:
         return logger
@@ -62,7 +61,11 @@ def setup_logger(logs_dir: Path, name: str = "venue_hub") -> logging.Logger:
     fmt = logging.Formatter("%(asctime)s | %(levelname)-7s | %(name)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     redactor = _SecretRedactionFilter()
 
-    fh = RotatingFileHandler(logs_dir / "app.log", maxBytes=2 * 1024 * 1024, backupCount=5, encoding="utf-8")
+    try:
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        fh: logging.Handler = RotatingFileHandler(logs_dir / "app.log", maxBytes=2 * 1024 * 1024, backupCount=5, encoding="utf-8")
+    except OSError:
+        fh = logging.StreamHandler()
     fh.setFormatter(fmt)
     fh.addFilter(redactor)
     logger.addHandler(fh)

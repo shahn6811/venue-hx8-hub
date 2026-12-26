@@ -103,7 +103,11 @@ _MAGIC_SIGNATURES = {
 def start_background_services() -> None:
     db_mgr.maybe_daily_backup(keep_days=30)
     db_mgr.maybe_weekly_zip_backup(keep_weeks=12)
-    if os.environ.get("VENUE_DISABLE_POLLER") != "1" and (not DEBUG or os.environ.get("WERKZEUG_RUN_MAIN") == "true"):
+    if (
+        not os.environ.get("VERCEL")
+        and os.environ.get("VENUE_DISABLE_POLLER") != "1"
+        and (not DEBUG or os.environ.get("WERKZEUG_RUN_MAIN") == "true")
+    ):
         poller.start()
 
 

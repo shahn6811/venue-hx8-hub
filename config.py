@@ -6,7 +6,8 @@ APP_VERSION = "3.3.0"
 SCHEMA_VERSION = 3
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("TELEMETRY_DATA_DIR", BASE_DIR / "data"))
+_DEFAULT_DATA_DIR = Path("/tmp/venue_data") if os.environ.get("VERCEL") else (BASE_DIR / "data")
+DATA_DIR = Path(os.environ.get("TELEMETRY_DATA_DIR") or _DEFAULT_DATA_DIR)
 TELEMETRY_DB_FILE = DATA_DIR / "telemetry.db"
 TELEMETRY_LOG_FILE = DATA_DIR / "telemetry_export.json"
 FUELIO_SEED_CSV = DATA_DIR / "fuelio_import_seed.csv"
