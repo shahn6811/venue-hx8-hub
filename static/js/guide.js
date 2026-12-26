@@ -1,0 +1,341 @@
+import { $, esc, fmtCostPerDist, fmtDist, fmtEcon, fmtINR, fmtVol } from "./core.js";
+
+const CATEGORIES = [
+  "All",
+  "Telemetry & Battery",
+  "Fuel & Math",
+  "Smart Insights",
+  "Automation & Tools",
+  "Safety & Security",
+  "Mobile & Car",
+];
+
+function buildTopics(data) {
+  const latest = data?.latest || null;
+  const st = data?.fuelio?.stats || {};
+  const sm = data?.smart || {};
+  const rc = sm.range_comparison || {};
+  const fa = sm.fetch_audit || {};
+  const bf = sm.battery_forecast || {};
+  const bg = sm.budget || {};
+  const s = data?.settings || {};
+  const tankL = Number(s.tank_capacity_l || 45);
+  const low12v = Number(s.low_12v_alert_pct || 65);
+  const wakeCap = Number(fa.modem_wake_calls_24h ?? 0);
+
+  return [
+    {
+      cat: "Telemetry & Battery",
+      title: "Cached Cloud Polling vs. Wake Car (12V Battery Safety)",
+      summary: "Why opening the dashboard, Auto-Poll, and clicking Refresh do NOT drain your car battery.",
+      badge: "0 WAKES",
+      badgeCls: "badge-ok",
+      live: latest
+        ? `Live status: ${fa.cached_polls ?? 0} cached polls · ${wakeCap} modem wake(s) in last 24h · ${fa.battery_drain_risk || "Safe"}`
+        : "Open live data to see your 24h wake count.",
+      how: [
+        "Every normal Refresh, Auto: ON cycle, browser tab load, Android Auto open, and GitHub Actions 15-min poll sends {\"force\": false} to POST /api/poll.",
+        "That asks Hyundai India's cloud server for the LAST snapshot your car already uploaded (usually when parked, locked, or driven). Your car's cellular modem is NOT woken up.",
+        "Only clicking the amber Wake Car button (after the confirmation dialog) sends {\"force\": true}, which wakes the car's modem over cellular and pulls fresh status directly—using a small amount of 12V battery power.",
+        "A cooldown timer + no-auto-retry circuit breaker guarantee a timeout or Hyundai async ack error can never double-wake the car.",
+      ],
+      formula: "Auto-poll / Refresh / GitHub Cron → POST /api/poll {force: false} (cloud cache only, 0 wakes)\nWake Car button → Confirm Modal → POST /api/poll {force: true} (1 modem wake, never retried)",
+      note: "Leaving Auto: ON is safe while parked for days. You can also pause polling completely via Settings → Auto-poll enabled.",
+    },
+    {
+      cat: "Telemetry & Battery",
+      title: "Fuel % Smoothing (Slosh Filter) & Estimated Liters",
+      summary: "Why raw tank % can differ by 1% from the hero fuel gauge.",
+      badge: "EST",
+      badgeCls: "badge-accent",
+      live: latest
+        ? `Right now: displayed ${latest.fuel_pct_smoothed ?? latest.fuel_pct ?? "—"}% (raw ${latest.fuel_pct ?? "—"}%) · ~${fmtVol(data?.analytics?.fuel_remaining_l_est, 1)} on a ${tankL} L tank`
+        : `Uses tank capacity (${tankL} L configured).`,
+      how: [
+        "Physical fuel sloshes uphill, downhill, and in tight corners, causing single-reading spikes (e.g., 84% → 85% → 84%).",
+        "The backend runs a 3-sample rolling median across sequential snapshots to compute fuel_pct_smoothed—your raw fuel_pct is always preserved untouched in the DB and shown as a dashed line on the telemetry chart.",
+        "Remaining liters are derived by multiplying the smoothed percentage by your configured tank capacity.",
+      ],
+      formula: "fuel_pct_smoothed[i] = median(fuel_pct[i-1], fuel_pct[i], fuel_pct[i+1])\nfuel_remaining_l_est = (fuel_pct_smoothed / 100) × tank_capacity_l",
+      note: "Hyundai's Venue CCU exposes integer tank % (not exact liters), so liters remain an honest EST badge.",
+    },
+    {
+      cat: "Telemetry & Battery",
+      title: "12V Self-Discharge Forecast",
+      summary: "Predicts battery drop per day while parked before you leave for a trip.",
+      badge: "FORECAST",
+      badgeCls: "badge-ok",
+      live: bf.drop_pct_per_day != null
+        ? `Right now: -${bf.drop_pct_per_day}%/day (${bf.health_status}) · ${bf.days_to_warning != null ? `~${bf.days_to_warning}d to ${bf.warning_threshold_pct}%` : "safe"}`
+        : "Needs at least one continuous parked span ≥ 6 hours.",
+      how: [
+        "Scans historical snapshots in chronological order and groups continuous parked/sleeping segments lasting at least 6 hours.",
+        "Ignores driving/charging bumps and filters impossible sensor jumps (>35% drop in one segment).",
+        "Averages the normalized daily drop across valid parked segments and estimates days remaining until your low-12V warning threshold.",
+      ],
+      formula: "segment_drop_per_day = ((start_12v% - end_12v%) / parked_hours) × 24\ndays_to_warning = (current_12v% - warning_threshold%) / avg_drop_per_day",
+      note: "Healthy: ≤ 1.2%/day · Elevated drain: 1.2–2.8%/day · Check battery/dashcam: > 2.8%/day. Threshold configured in Settings (currently " + low12v + "%).",
+    },
+    {
+      cat: "Fuel & Math",
+      title: "Fuelio Exact Tank-to-Tank Efficiency Math",
+      summary: "How Full, Partial, Missed prev, and First full after missed chains are calculated accurately.",
+      badge: "REAL IMPORT",
+      badgeCls: "badge-ok",
+      live: st.weighted_avg_kml
+        ? `Your weighted average: ${fmtEcon(st.weighted_avg_kml)} across ${st.fill_count ?? 0} fills (Best ${fmtEcon(st.best_kml)}, Worst ${fmtEcon(st.worst_kml)})`
+        : "Log at least 2 full tank fill-ups to compute exact tank-to-tank efficiency.",
+      how: [
+        "Fuel efficiency is only truly accurate between two FULL tanks: distance driven divided by the exact liters pumped to refill back to full.",
+        "Partial fill-ups accumulate liters into the pending cycle without dividing prematurely—so their fuel is counted properly when the next full tank closes the cycle.",
+        "If you tick 'Missed previous fill-up' (missed_prev), the broken chain resets cleanly so missing data never produces fake 30 km/L or 3 km/L numbers. The next full tank is tagged 'First full after missed' and starts a clean new cycle.",
+        "Weighted Average divides TOTAL valid cycle km by TOTAL valid cycle liters—NOT a naive average of averages, which would overweight tiny top-ups.",
+      ],
+      formula: "cycle_kml = (odo_full_end - odo_full_start) / sum(liters in cycle)\nweighted_avg_kml = sum(all valid cycle km) / sum(all valid cycle liters)",
+      note: "Same exact formula matches Fuelio CSV backups and passes idempotent re-import checks with zero duplicates.",
+    },
+    {
+      cat: "Fuel & Math",
+      title: "Monthly Budget Projection & All-In TCO (₹/km)",
+      summary: "Why lump-sum expenses (like insurance) aren't multiplied by 30 on day 1 of the month.",
+      badge: "TCO",
+      badgeCls: "badge-accent",
+      live: bg.budget_inr
+        ? `Current month: ${fmtINR(bg.spent_inr)} / ${fmtINR(bg.budget_inr)} (${bg.used_pct ?? 0}%) · Projected ${fmtINR(bg.projected_inr)} · TCO ${st.tco_per_km ? fmtCostPerDist(st.tco_per_km) : "—"}`
+        : `Fuel cost/km: ${st.fuel_cost_per_km ? fmtCostPerDist(st.fuel_cost_per_km) : "—"}`,
+      how: [
+        "Recurring fuel spend is projected linearly based on the current day of the month (using the exact calendar month length—including leap-year Februaries!).",
+        "One-time/other costs (Insurance, Service, FASTag bulk recharge) are added ONCE instead of being falsely multiplied by 30.",
+        "When you have ₹0 in other expenses, All-In TCO equals Fuel ₹/km honestly so numbers never contradict each other.",
+      ],
+      formula: "projected_month_end = (fuel_spend_this_mo / day_of_month) × days_in_month + other_cost_this_mo\ntco_per_km = (fuel_spend + other_expenses) / odometer_span_km",
+      note: "Income / reimbursements logged in Costs are tracked separately and shown cleanly on the Costs tab.",
+    },
+    {
+      cat: "Smart Insights",
+      title: "Real-World Range vs. Hyundai MID & Refuel Predictor",
+      summary: "Why the car dashboard's DTE is often optimistic—and how we compute honest range.",
+      badge: "EST",
+      badgeCls: "badge-accent",
+      live: rc.real_world_dte_km != null
+        ? `Right now: Real ${fmtDist(rc.real_world_dte_km, 0)} vs MID ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : ""}${rc.delta_km ?? 0} km) · Refuel in ~${rc.days_to_refuel ?? "?"}d`
+        : "Needs Fuelio weighted average to compare against Hyundai MID.",
+      how: [
+        "Hyundai's MID Distance-to-Empty (DTE) uses rolling internal estimates that often overshoot real city traffic mileage.",
+        "Real-World Range multiplies your smoothed estimated remaining liters by your actual Fuelio weighted average economy.",
+        "Next Refuel Predictor assumes a 15% reserve buffer (so you don't run dry!) and divides km-to-reserve by your observed average km/day velocity.",
+      ],
+      formula: "real_dte_km = remaining_liters_est × weighted_avg_kml\nreserve_l = 0.15 × tank_capacity_l\ndays_to_refuel = max(0, (remaining_liters_est - reserve_l) × weighted_avg_kml) / avg_km_per_day",
+      note: "The amber tick mark on the Monthly Budget bar shows projected month-end spend alongside current spend.",
+    },
+    {
+      cat: "Smart Insights",
+      title: "Efficiency Drift, Driving Score & City/Highway Mix",
+      summary: "Separates normal heavy city traffic from genuine mechanical or driving-style drops.",
+      badge: "SMART",
+      badgeCls: "badge-ok",
+      live: sm.efficiency_drift
+        ? `Recent 3 cycles: ${fmtEcon(sm.efficiency_drift.recent_3_avg_kml)} (${sm.efficiency_drift.delta_pct > 0 ? "+" : ""}${sm.efficiency_drift.delta_pct}%) · Status: ${sm.efficiency_drift.status} · Score ${sm.driving_score_avg ?? "—"}/100`
+        : "Needs ≥ 3 completed full-tank cycles for drift detection.",
+      how: [
+        "Compares the average of your last 3 valid full-tank cycles against your lifetime weighted average.",
+        "A drop ≥ 3% with recent trip average speed < 25 km/h is labeled 'city_traffic_drag' instead of a scary mechanical warning.",
+        "Trips are auto-tagged City (<25 km/h), Mixed (25–48 km/h), or Highway (≥48 km/h) to reveal why mileage shifts week to week.",
+        "Driving Score (0–100) starts at 80 and adjusts using real trip signals: top speed, average speed band, economy vs. baseline, and cabin fine dust PM.",
+      ],
+      formula: "delta_pct = ((avg_last_3_cycles - weighted_avg_kml) / weighted_avg_kml) × 100\nCity: < 25 km/h · Mixed: 25–48 km/h · Highway: ≥ 48 km/h",
+      note: "Disable City vs Highway Context anytime from Feature Flags if you prefer a simpler view.",
+    },
+    {
+      cat: "Smart Insights",
+      title: "Fuel Grade Comparison (91 vs. 95 vs. E20 Tie Guard)",
+      summary: "Prevents a single lucky highway fill from declaring a fake 'winning' petrol grade.",
+      badge: "NOISE GUARD",
+      badgeCls: "badge-accent",
+      live: "Compares actual ₹/km (Avg ₹/L ÷ Avg km/L), not just sticker pump price.",
+      how: [
+        "Groups every fill-up by fuel grade (Petrol 91, Petrol 95, 95 E20, etc.) and calculates true ₹/km from measured full-tank cycles.",
+        "Requires at least 2 measured cycles per grade before declaring a grade competitive ('Need ≥2' otherwise).",
+        "If two measured grades sit within ±3% (or ≤ ₹0.35/km) of each other, both are marked 'Tie (±3%)' because normal traffic variance is larger than that gap.",
+      ],
+      formula: "grade_cost_per_km = avg_price_per_l / (sum(cycle_km) / sum(cycle_l))\nTie band = max(₹0.35/km, min_cost_per_km × 3%)",
+      note: "Sticker price alone misleads—a pricier fuel only costs more per km if mileage stays flat.",
+    },
+    {
+      cat: "Automation & Tools",
+      title: "Auto-Refuel Detection & Draft Isolation",
+      summary: "How the app detects a pump visit automatically without corrupting your confirmed stats.",
+      badge: "AUTO",
+      badgeCls: "badge-accent",
+      live: `Current jump threshold: +${s.refuel_jump_pct || 12}% between sequential snapshots.`,
+      how: [
+        "Whenever fuel % jumps by at least your configured refuel_jump_pct threshold between snapshots, the backend creates a draft fill-up pre-filled with odometer, DTE before/after, timestamp, and nearest known station.",
+        "Drafts are completely isolated from confirmed totals, efficiency math, and CSV exports until you tap Confirm and add ₹ & Liters.",
+        "Tapping Dismiss ignores the draft cleanly without touching real fuel logs.",
+      ],
+      formula: "if (fuel_pct[t] - fuel_pct[t-1]) >= refuel_jump_pct → create status='draft' row",
+      note: "10-Second Quick Fill-Up on both Web & Mobile keeps Cost, Liters, Grade, and Full Tank front and center.",
+    },
+    {
+      cat: "Automation & Tools",
+      title: "Journey Tracking, Stop Merging & 'PC OFF' Gap Recovery",
+      summary: "How drives are stitched together—even when polling was offline during a trip.",
+      badge: "PC OFF",
+      badgeCls: "badge-warn",
+      live: `Current split gap: ${s.journey_gap_min || 20} min · Short-stop merge: ≤ ${s.merge_stop_gap_min || 6} min.`,
+      how: [
+        "Sequential driving snapshots are grouped into journeys; a pause longer than journey_gap_min splits them into separate drives.",
+        "If two drives are separated by a tiny coffee/signal stop (≤ merge_stop_gap_min), the app suggests merging them into one clean trip—while preserving any custom labels and notes you typed.",
+        "If your odometer jumps while the poller wasn't running (e.g., server down or Bluelink skipped updates), a 'PC OFF' recovered gap row records the missing km so tracked distance stays honest.",
+      ],
+      formula: "split if stop_gap > journey_gap_min\nrecovered_gap if odometer_delta > 0.5 km with no active ignition telemetry",
+      note: "Home Trip Log explicitly shows '% of odometer tracked' so you always know data coverage.",
+    },
+    {
+      cat: "Automation & Tools",
+      title: "Receipt/UPI Parser, FASTag Webhook & Offline Parking Pillar",
+      summary: "Zero-typing shortcuts that keep data entry fast on your phone.",
+      badge: "TOOLS",
+      badgeCls: "badge-ok",
+      live: "All three are toggleable from Feature Flags & work identically on Web and Mobile.",
+      how: [
+        "Receipt / UPI Parser (POST /api/receipt/parse): extracts ₹ amount, liters, ₹/L rate, grade (91/95/E20/Diesel/CNG), brand (HP/IOCL/BPCL/Shell/Jio-bp/Nayara), and date/time using regex rules—zero paid OCR API needed.",
+        "FASTag Webhook (POST /api/webhooks/fastag): authenticated via your rotatable webhook key (?key=... or X-Fastag-Key header) or Bearer token. Ignores recharges/refunds, deduplicates identical SMS by SHA-256 hash, and auto-logs toll debits under Costs.",
+        "Offline Parking Pillar & Timer: saved both to the backend and localStorage / AsyncStorage so basement spots like 'B2 · Pillar 14' stay readable with zero mobile signal.",
+      ],
+      formula: "FASTag dedup key = sha256(date + ':' + amount + ':' + lowercase(plaza))[:16]",
+      note: "Set up iOS Shortcuts or Android MacroDroid to POST toll SMS JSON {\"text\": \"...\"} to your generated webhook URL.",
+    },
+    {
+      cat: "Safety & Security",
+      title: "Valet Guard, Emergency Card, Service Brief & Trash/Undo",
+      summary: "Built-in protection before handing keys over, facing checkpoints, or visiting Hyundai service.",
+      badge: "SAFE",
+      badgeCls: "badge-ok",
+      live: `Valet Guard is currently ${data?.valet_mode?.enabled ? "ACTIVE" : "OFF"} · Trash contains ${data?.trash_count ?? 0} soft-deleted item(s).`,
+      how: [
+        "Valet / Service Center Guard anchors your current GPS & odometer. On every cached cloud poll (0 extra wakes), it checks speed cap, geofence radius, and after-hours movement (22:00–07:00), storing alerts and dispatching Telegram/ntfy notifications if configured.",
+        "Offline Emergency Card keeps Hyundai RSA (1800-11-4645 default), insurer helpline, policy #, towing, ICE contact, and blood group cached on-device with 1-tap call buttons on mobile.",
+        "1-Tap Service Brief generates a clean printable 1-page HTML/PDF report summarizing odometer, efficiency trend, 12V drain rate, tyres, active warnings, and due reminders.",
+        "Every Delete (fill-up, cost, trip, document, tyre log) is a soft delete—items land safely in Trash / Undo where you can Restore or permanently Purge them.",
+      ],
+      formula: "Geofence distance = Haversine(anchor_lat/lon, latest_lat/lon) in meters",
+      note: "Active warnings and critical Valet alerts bypass alert quiet hours (22:00–07:00).",
+    },
+    {
+      cat: "Safety & Security",
+      title: "Passcode Auth, Revocable Mobile Tokens, Privacy & Feature Flags",
+      summary: "How your private car hub stays safe on a public Vercel URL—and how you customize what shows.",
+      badge: "SECURITY",
+      badgeCls: "badge-ok",
+      live: "Privacy Mode masks plates, coordinates, map links, and station names instantly (press P).",
+      how: [
+        "Web uses VENUE_PASSCODE to set an HttpOnly session cookie. Mobile never receives your master VENUE_API_TOKEN—instead POST /api/auth/login issues a signed 90-day revocable token (vm1.<exp>.<hmac>) derived from FLASK_SECRET_KEY + VENUE_PASSCODE.",
+        "Rotating VENUE_PASSCODE in Vercel immediately revokes every issued phone/Android Auto token.",
+        "Brute-force lockout persists in Turso/SQLite: 8 wrong guesses lock an IP for 15 min; 20 consecutive global failures lock logins for 10 min (429).",
+        "Feature Flags (GET/POST /api/features) live in the same cloud database, so hiding a feature on Web hides it in React Native automatically on the next sync.",
+      ],
+      formula: "vm1 token = 'vm1.' + exp_unix + '.' + HMAC-SHA256(key=sha256(secret + ':' + passcode), msg='vm1.' + exp_unix)",
+      note: "GitHub Actions uses the separate VENUE_API_TOKEN secret strictly for 15-min cached polling and weekly JSON backups.",
+    },
+    {
+      cat: "Mobile & Car",
+      title: "Pure React Native App, Android Auto, Home Widget & iOS Sideload",
+      summary: "How the native apps connect, why CarPlay needs $99/yr, and how another Venue owner can reuse the APK.",
+      badge: "NATIVE",
+      badgeCls: "badge-accent",
+      live: "100% pure React Native (zero WebView) · Syncs the same Feature Flags & Passcode auth.",
+      how: [
+        "Android APK (GitHub Actions build_apk.yml): builds venue-hx8-hub-v3.3.0-release.apk with native Kotlin Android Auto screens (6 templates) and an Android launcher widget reading the synced cache.",
+        "To enable sideloaded Android Auto: Settings → Connected devices → Android Auto → tap Version 10× → Developer settings → check Unknown sources.",
+        "iOS IPA (manual build_ios_ipa.yml): builds an unsigned .ipa for Sideloadly. Free Apple IDs expire every 7 days and cannot carry Apple's CarPlay entitlement (paid $99/yr Apple Developer Program required for hardware CarPlay). Safari PWA stays free with zero expiry.",
+        "Multi-owner / selling the app: expand 'Change server URL' on the Passcode screen—the exact same APK works for any car owner pointing at their own Vercel + Turso hub.",
+      ],
+      formula: "Phone sync → AsyncStorage + Native SharedPreferences/AppGroup → Android Auto & Home Widget (0 extra wakes)",
+      note: "Optional local 'Lock after 2 min in background' on mobile re-prompts Passcode without wiping Android Auto's background token.",
+    },
+  ];
+}
+
+let activeCat = "All";
+let searchQ = "";
+
+export function renderGuidePage(data) {
+  const host = $("guideContent");
+  if (!host) return;
+  const topics = buildTopics(data);
+
+  const catBar = $("guideCategoryBar");
+  if (catBar) {
+    catBar.innerHTML = CATEGORIES.map((c) => `
+      <button type="button" class="subtab-btn ${activeCat === c ? "active" : ""}" data-guide-cat="${esc(c)}">${esc(c)}</button>
+    `).join("");
+    catBar.querySelectorAll("[data-guide-cat]").forEach((b) => {
+      b.onclick = () => {
+        activeCat = b.dataset.guideCat;
+        renderGuidePage(data);
+      };
+    });
+  }
+
+  const q = searchQ.trim().toLowerCase();
+  const filtered = topics.filter((t) => {
+    if (activeCat !== "All" && t.cat !== activeCat) return false;
+    if (!q) return true;
+    return `${t.title} ${t.summary} ${t.cat} ${t.how.join(" ")} ${t.formula} ${t.note}`.toLowerCase().includes(q);
+  });
+
+  if ($("guideCountLabel")) {
+    $("guideCountLabel").textContent = `${filtered.length} of ${topics.length} guides`;
+  }
+
+  host.innerHTML = filtered.length
+    ? filtered.map((t, idx) => `
+      <details class="card overflow-hidden" ${idx === 0 && !q ? "open" : ""}>
+        <summary class="p-4 sm:p-5 flex flex-wrap items-start justify-between gap-3 cursor-pointer select-none">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <span class="micro-label">${esc(t.cat)}</span>
+              <span class="badge ${t.badgeCls}">${esc(t.badge)}</span>
+            </div>
+            <h3 class="text-sm sm:text-[15px] font-semibold text-primary">${esc(t.title)}</h3>
+            <p class="text-xs text-muted mt-0.5">${esc(t.summary)}</p>
+          </div>
+          <span class="text-xs text-accent font-semibold shrink-0">Details ▾</span>
+        </summary>
+        <div class="px-4 sm:px-5 pb-5 pt-3 border-t space-y-3 text-xs" style="border-color:var(--border)">
+          <div class="card-subtle px-3.5 py-2.5 text-[11.5px] font-medium text-primary tabular-nums">${esc(t.live)}</div>
+          <div>
+            <div class="micro-label mb-1.5">How It Works</div>
+            <ul class="space-y-1.5 text-secondary leading-relaxed list-disc pl-5">
+              ${t.how.map((line) => `<li>${esc(line)}</li>`).join("")}
+            </ul>
+          </div>
+          <div>
+            <div class="micro-label mb-1.5">Exact Formula / Rule</div>
+            <pre class="p-3 rounded-lg text-[11px] leading-relaxed overflow-x-auto tabular-nums" style="background:var(--input-bg);color:var(--text-2);border:1px solid var(--border)">${esc(t.formula)}</pre>
+          </div>
+          <div class="text-[11.5px] text-muted leading-relaxed">
+            <strong class="text-secondary">Note:</strong> ${esc(t.note)}
+          </div>
+        </div>
+      </details>
+    `).join("")
+    : '<div class="card p-8 text-center text-xs text-muted">No guides match your search. Clear the filter to view all topics.</div>';
+}
+
+export function wireGuideEvents(getData) {
+  const input = $("guideSearchInput");
+  if (input) {
+    input.addEventListener("input", () => {
+      searchQ = input.value || "";
+      renderGuidePage(getData());
+    });
+  }
+  $("guideExpandAllBtn")?.addEventListener("click", () => {
+    document.querySelectorAll("#guideContent details").forEach((d) => { d.open = true; });
+  });
+  $("guideCollapseAllBtn")?.addEventListener("click", () => {
+    document.querySelectorAll("#guideContent details").forEach((d) => { d.open = false; });
+  });
+}

@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.4.0";
+const CACHE_VERSION = "venue-hub-v3.4.1";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -29,6 +29,7 @@ const SHELL_ASSETS = [
   "/static/js/maps.js",
   "/static/js/timeline.js",
   "/static/js/features.js",
+  "/static/js/guide.js",
   "/static/js/app.js",
   "/phone-gps"
 ];
