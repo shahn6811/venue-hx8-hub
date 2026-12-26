@@ -299,8 +299,14 @@ def _revoke_token_jti(provided: str) -> bool:
         return False
     now_i = int(time.time())
     with db_mgr._lock, db_mgr.connect() as conn:
-        conn.execute("DELETE FROM revoked_tokens WHERE exp <= ?", (now_i,))
-        conn.execute("INSERT OR REPLACE INTO revoked_tokens (jti, exp) VALUES (?, ?)", (jti, exp))
+        if hasattr(conn, "execute_batch"):
+            conn.execute_batch([
+                ("DELETE FROM revoked_tokens WHERE exp <= ?", (now_i,)),
+                ("INSERT OR REPLACE INTO revoked_tokens (jti, exp) VALUES (?, ?)", (jti, exp)),
+            ])
+        else:
+            conn.execute("DELETE FROM revoked_tokens WHERE exp <= ?", (now_i,))
+            conn.execute("INSERT OR REPLACE INTO revoked_tokens (jti, exp) VALUES (?, ?)", (jti, exp))
     return True
 
 
@@ -465,7 +471,7 @@ def _optimize_response(resp: Response) -> Response:
     if resp.mimetype == "text/html" and not resp.headers.get("Content-Security-Policy"):
         resp.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+            "script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data: blob: https://*.tile.openstreetmap.org; "
             "font-src 'self' data:; "
@@ -553,6 +559,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         "version": APP_VERSION,
         "schema_version": db_mgr.schema_version,
         "passcode_enabled": bool(os.environ.get("VENUE_PASSCODE", "").strip()),
+        "single_bluelink_vehicle": True,
         "notifier_configured": bool(notifier_configured()),
         "backup_copy_configured": bool(os.environ.get("BACKUP_COPY_DIR", "").strip()),
     }
@@ -1629,6 +1636,75 @@ def _external_base_url() -> str:
     return base
 
 
+_IDEMPOTENT_POST_PATHS = {"/api/refuels", "/api/costs", "/api/trips", "/api/tyres", "/api/documents"}
+
+
+def _idempotency_lookup():
+    if request.method != "POST" or request.path not in _IDEMPOTENT_POST_PATHS:
+        return None
+    raw_k = (request.headers.get("Idempotency-Key") or "").strip()
+    if not raw_k or len(raw_k) > 128:
+        return None
+    scoped_key = hashlib.sha256(f"{request.method}:{request.path}:{raw_k}".encode("utf-8")).hexdigest()
+    now_ts = time.time()
+    with db_mgr._lock, db_mgr.connect() as conn:
+        row = conn.execute(
+            "SELECT status_code, response_json, created_at FROM idempotency_keys WHERE key = ?",
+            (scoped_key,),
+        ).fetchone()
+        if row and (now_ts - float(row["created_at"] or 0)) < 7 * 86400:
+            resp = Response(row["response_json"], status=int(row["status_code"]), mimetype="application/json")
+            resp.headers["X-Idempotent-Replay"] = "1"
+            return resp
+    return None
+
+
+def _idempotency_save(resp: Response) -> Response:
+    if request.method != "POST" or request.path not in _IDEMPOTENT_POST_PATHS:
+        return resp
+    if resp.status_code not in (200, 201) or resp.headers.get("X-Idempotent-Replay") == "1":
+        return resp
+    if resp.mimetype != "application/json":
+        return resp
+    raw_k = (request.headers.get("Idempotency-Key") or "").strip()
+    if not raw_k or len(raw_k) > 128:
+        return resp
+    scoped_key = hashlib.sha256(f"{request.method}:{request.path}:{raw_k}".encode("utf-8")).hexdigest()
+    body_text = resp.get_data(as_text=True)
+    if len(body_text) > 512_000:
+        return resp
+    now_ts = time.time()
+    cutoff = now_ts - 7 * 86400
+    with db_mgr._lock, db_mgr.connect() as conn:
+        if hasattr(conn, "execute_batch"):
+            conn.execute_batch([
+                ("DELETE FROM idempotency_keys WHERE created_at < ?", (cutoff,)),
+                (
+                    "INSERT OR REPLACE INTO idempotency_keys (key, method, path, status_code, response_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (scoped_key, request.method, request.path, resp.status_code, body_text, now_ts),
+                ),
+            ])
+        else:
+            conn.execute("DELETE FROM idempotency_keys WHERE created_at < ?", (cutoff,))
+            conn.execute(
+                "INSERT OR REPLACE INTO idempotency_keys (key, method, path, status_code, response_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (scoped_key, request.method, request.path, resp.status_code, body_text, now_ts),
+            )
+    return resp
+
+
+@app.before_request
+def _check_idempotency():
+    return _idempotency_lookup()
+
+
+@app.after_request
+def _record_idempotency(resp: Response) -> Response:
+    return _idempotency_save(resp)
+
+
 @app.get("/api/webhooks/fastag/config")
 def api_fastag_config():
     key = str(store.get_runtime_meta("fastag_webhook_key", "") or "")
@@ -1636,7 +1712,8 @@ def api_fastag_config():
     return jsonify({
         "configured": bool(key),
         "key": key,
-        "webhook_url": f"{base}/api/webhooks/fastag" + (f"?key={key}" if key else ""),
+        "webhook_url": f"{base}/api/webhooks/fastag",
+        "header_name": "X-Fastag-Key",
     })
 
 
@@ -1659,9 +1736,9 @@ def api_fastag_webhook():
     stored_key = str(store.get_runtime_meta("fastag_webhook_key", "") or "").strip()
     raw_body = request.get_json(silent=True)
     body = raw_body if isinstance(raw_body, dict) else {}
+    # Reject query-string ?key= secrets so tokens never leak into proxy/access logs.
     provided_key = (
         request.headers.get("X-Fastag-Key", "").strip()
-        or request.args.get("key", "").strip()
         or str(body.get("key") or request.form.get("key") or "").strip()
     )
     authorized = _has_valid_api_token() or bool(session.get("venue_auth")) or (
@@ -2020,6 +2097,17 @@ def api_export_csv(kind: str):
 @app.get("/api/export/json")
 def api_export_json():
     return Response(json.dumps(_build_dashboard(limit=0), indent=2), mimetype="application/json", headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'})
+
+
+@app.get("/api/export/blobs")
+def api_export_blobs():
+    """Export durable cloud file_blobs (base64 + SHA-256) for complete off-site backups."""
+    try:
+        limit = _int_arg("limit", 50, 1, 100)
+        offset = _int_arg("offset", 0, 0, 100_000)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(db_mgr.list_file_blobs(limit=limit, offset=offset))
 
 
 @app.get("/api/export/db")

@@ -27,7 +27,13 @@ export async function enqueueWrite(url, method, bodyObj) {
   if (!db) return false;
   return new Promise((resolve) => {
     const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).add({ url, method, body: bodyObj, ts: Date.now() });
+    tx.objectStore(STORE).add({
+      url,
+      method,
+      body: bodyObj,
+      idemKey: (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`),
+      ts: Date.now(),
+    });
     tx.oncomplete = () => {
       window.dispatchEvent(new Event("venue-queue-changed"));
       resolve(true);
@@ -83,7 +89,10 @@ export async function flushQueue(onSynced) {
       try {
         const r = await fetch(item.url, {
           method: item.method,
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(item.idemKey ? { "Idempotency-Key": item.idemKey } : {}),
+          },
           body: JSON.stringify(item.body),
         });
         if (r.ok) {

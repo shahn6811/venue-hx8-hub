@@ -26,24 +26,33 @@ jobs:
           BASE="${TARGET_URL%/}"
           STAMP="$(date -u +%Y-%m-%d)"
           OUT="venue-hx8-backup-${STAMP}.json"
-          curl -fsS --max-time 55 \
+          BLOBS="venue-hx8-blobs-${STAMP}.json"
+          curl -fsS --retry 2 --retry-delay 3 --max-time 120 \
             -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
             "${BASE}/api/export/json" -o "$OUT"
-          python3 -c "
-          import json, sys
-          d = json.load(open('$OUT', encoding='utf-8'))
-          snaps = len(d.get('snapshots') or [])
-          fills = len((d.get('fuelio') or {}).get('refuels') or [])
-          print(f'Backup verified: snapshots={snaps}, refuels={fills}')
-          assert 'fuelio' in d and fills >= 0
-          "
-          ls -lh "$OUT"
+          curl -fsS --retry 2 --retry-delay 3 --max-time 120 \
+            -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
+            "${BASE}/api/export/blobs?limit=100&offset=0" -o "$BLOBS"
+          python3 - <<PY
+          import json
+          d = json.load(open("${OUT}", encoding="utf-8"))
+          snaps = len(d.get("snapshots") or [])
+          fills = len((d.get("fuelio") or {}).get("refuels") or [])
+          b = json.load(open("${BLOBS}", encoding="utf-8"))
+          print(f"Backup verified: snapshots={snaps}, refuels={fills}, blobs={len(b.get('items') or [])}/{b.get('total', 0)}")
+          assert "fuelio" in d and fills >= 0
+          assert "items" in b
+          PY
+          ls -lh "$OUT" "$BLOBS"
           echo "BACKUP_FILE=$OUT" >> "$GITHUB_ENV"
+          echo "BLOBS_FILE=$BLOBS" >> "$GITHUB_ENV"
 
       - name: Upload 90-day private backup artifact
         uses: actions/upload-artifact@v4
         with:
           name: venue-hx8-weekly-backup
-          path: ${{ env.BACKUP_FILE }}
+          path: |
+            ${{ env.BACKUP_FILE }}
+            ${{ env.BLOBS_FILE }}
           retention-days: 90
           if-no-files-found: error

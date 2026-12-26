@@ -115,9 +115,45 @@ def test_durable_file_blobs_and_soft_delete_block(monkeypatch):
     assert c.delete(f"/api/documents/{doc['id']}", headers=hdr).status_code == 200
     assert c.get(f"/api/documents/file/{fname}", headers=hdr).status_code == 404
 
+    # /api/export/blobs exposes stored binary backup with sha256
+    bl = c.get("/api/export/blobs", headers=hdr)
+    assert bl.status_code == 200
+    assert any(it["filename"] == fname and it.get("data_b64") and it.get("sha256") for it in bl.get_json()["items"])
+
     # Purge removes blob row too
     assert c.post("/api/trash/purge", json={"table": "documents", "id": doc["id"]}, headers=hdr).status_code == 200
     assert hub_app.db_mgr.get_file_blob(fname) is None
+
+
+def test_idempotency_csp_and_no_query_key(monkeypatch):
+    _reset_auth(monkeypatch)
+    c = hub_app.app.test_client()
+    tok = c.post("/api/auth/login", json={"passcode": "secret123"}).get_json()["token"]
+    hdr = {"Authorization": f"Bearer {tok}", "Idempotency-Key": "idem-cost-001"}
+
+    r1 = c.post("/api/costs", json={"title": "Idem Toll", "amount": 120, "category_id": 1}, headers=hdr)
+    r2 = c.post("/api/costs", json={"title": "Idem Toll", "amount": 120, "category_id": 1}, headers=hdr)
+    assert r1.status_code == 201 and r2.status_code == 201
+    assert r2.headers.get("X-Idempotent-Replay") == "1"
+    assert r1.get_json()["cost"]["id"] == r2.get_json()["cost"]["id"]
+
+    # CSP no longer permits unsafe-eval (Tailwind Play CDN removed)
+    html_resp = c.get("/", headers={"Authorization": f"Bearer {tok}"})
+    assert html_resp.status_code == 200
+    csp = html_resp.headers.get("Content-Security-Policy", "")
+    assert "unsafe-eval" not in csp
+    assert "tailwind.built.css" in html_resp.get_data(as_text=True)
+
+    # app_meta explicitly discloses single Bluelink vehicle scope
+    dash = c.get("/api/dashboard", headers={"Authorization": f"Bearer {tok}"}).get_json()
+    assert dash["app_meta"]["single_bluelink_vehicle"] is True
+
+    # FASTag rejects query-string ?key= on unauthenticated client
+    rot = c.post("/api/webhooks/fastag/rotate-key", headers={"Authorization": f"Bearer {tok}"}).get_json()
+    assert "?key=" not in rot["webhook_url"]
+    anon = hub_app.app.test_client()
+    assert anon.post(f"/api/webhooks/fastag?key={rot['key']}", json={"text": "FASTag debited Rs 80 at Plaza"}).status_code == 401
+    assert anon.post("/api/webhooks/fastag", headers={"X-Fastag-Key": rot["key"]}, json={"text": "FASTag debited Rs 80 at Plaza"}).status_code == 201
 
 
 def test_turso_backup_endpoints_honest_501(monkeypatch):

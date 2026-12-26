@@ -201,7 +201,7 @@ function buildTopics(data) {
       live: "All three are toggleable from Feature Flags & work identically on Web and Mobile.",
       how: [
         "Receipt / UPI Parser (POST /api/receipt/parse): extracts ₹ amount, liters, ₹/L rate, grade (91/95/E20/Diesel/CNG), brand (HP/IOCL/BPCL/Shell/Jio-bp/Nayara), and date/time using regex rules—zero paid OCR API needed.",
-        "FASTag Webhook (POST /api/webhooks/fastag): authenticated via your rotatable webhook key (?key=... or X-Fastag-Key header) or Bearer token. Ignores recharges/refunds, deduplicates identical SMS by SHA-256 hash, and auto-logs toll debits under Costs.",
+        "FASTag Webhook (POST /api/webhooks/fastag): authenticated via your rotatable webhook key (X-Fastag-Key header) or Bearer token. Ignores recharges/refunds, deduplicates identical SMS by SHA-256 hash (time + txn ref), and auto-logs toll debits under Costs.",
         "Offline Parking Pillar & Timer: saved both to the backend and localStorage / AsyncStorage so basement spots like 'B2 · Pillar 14' stay readable with zero mobile signal.",
       ],
       formula: "FASTag dedup key = sha256(date + ':' + amount + ':' + lowercase(plaza))[:16]",

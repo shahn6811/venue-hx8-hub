@@ -602,7 +602,7 @@ def test_time_utils_version_and_offline_vendor_bundle():
         html = client.get("/").get_data(as_text=True)
         for bad in ("cdn.tailwindcss.com", "cdn.jsdelivr.net", "unpkg.com", "fonts.googleapis.com", "fonts.gstatic.com"):
             assert bad not in html
-        assert "/static/vendor/tailwindcss.js" in html
+        assert "/static/css/tailwind.built.css" in html
         assert "/static/vendor/chart.umd.min.js" in html
         assert "/static/vendor/leaflet.js" in html
         assert "/static/vendor/fonts/fonts.css" in html
@@ -610,7 +610,7 @@ def test_time_utils_version_and_offline_vendor_bundle():
 
         gps_html = client.get("/phone-gps").get_data(as_text=True)
         assert "cdn.tailwindcss.com" not in gps_html
-        assert "/static/vendor/tailwindcss.js" in gps_html
+        assert "/static/css/tailwind.built.css" in gps_html
         assert "no-cache" in client.get("/").headers.get("Cache-Control", "")
 
 
@@ -892,9 +892,9 @@ def test_feature_flags_and_smart_features_suite():
         rot = client.post("/api/webhooks/fastag/rotate-key").get_json()
         key = rot["key"]
         assert client.post("/api/webhooks/fastag", json={"text": "Rs.85 debited from FASTag at Khalapur Toll"}).status_code == 401
-        ok1 = client.post(f"/api/webhooks/fastag?key={key}", json={"text": "Rs.85 debited from FASTag at Khalapur Toll on 26-12-2026"})
+        ok1 = client.post("/api/webhooks/fastag", headers={"X-Fastag-Key": key}, json={"text": "Rs.85 debited from FASTag at Khalapur Toll on 26-12-2026"})
         assert ok1.status_code == 201 and ok1.get_json()["saved"] is True
-        ok2 = client.post(f"/api/webhooks/fastag?key={key}", json={"text": "Rs.85 debited from FASTag at Khalapur Toll on 26-12-2026"})
+        ok2 = client.post("/api/webhooks/fastag", headers={"X-Fastag-Key": key}, json={"text": "Rs.85 debited from FASTag at Khalapur Toll on 26-12-2026"})
         assert ok2.status_code == 200 and ok2.get_json()["duplicate"] is True
 
         # Parking note + emergency card + service brief HTML

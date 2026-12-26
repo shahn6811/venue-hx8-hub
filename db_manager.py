@@ -146,7 +146,7 @@ class DatabaseManager:
         return connect_sqlite(self.db_path, timeout=20.0)
 
     def run_integrity_and_migrations(self) -> Dict[str, Any]:
-        target_rev = f"{SCHEMA_VERSION}.2"
+        target_rev = f"{SCHEMA_VERSION}.3"
         with self._lock:
             if is_turso_enabled():
                 try:
@@ -215,6 +215,15 @@ class DatabaseManager:
                     CREATE TABLE IF NOT EXISTS revoked_tokens (
                         jti TEXT PRIMARY KEY,
                         exp INTEGER NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS idempotency_keys (
+                        key TEXT PRIMARY KEY,
+                        method TEXT NOT NULL,
+                        path TEXT NOT NULL,
+                        status_code INTEGER NOT NULL,
+                        response_json TEXT NOT NULL,
+                        created_at REAL NOT NULL
                     );
 
                     CREATE TABLE IF NOT EXISTS documents (
@@ -345,6 +354,25 @@ class DatabaseManager:
             ).fetchone()
             return dict(row) if row else None
 
+    def list_file_blobs(self, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+        import base64
+        lim = max(1, min(100, int(limit)))
+        off = max(0, int(offset))
+        with self._lock, self.connect() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM file_blobs").fetchone()[0])
+            rows = conn.execute(
+                "SELECT filename, kind, mime_type, original_name, size_bytes, sha256, data, created_at "
+                "FROM file_blobs ORDER BY created_at ASC LIMIT ? OFFSET ?",
+                (lim, off),
+            ).fetchall()
+        items = []
+        for r in rows:
+            d = dict(r)
+            raw = bytes(d.pop("data") or b"")
+            d["data_b64"] = base64.b64encode(raw).decode("ascii")
+            items.append(d)
+        return {"total": total, "offset": off, "limit": lim, "items": items}
+
     def delete_file_blob(self, filename: str) -> bool:
         safe = Path(filename).name
         with self._lock, self.connect() as conn:
@@ -415,10 +443,17 @@ class DatabaseManager:
                 ).fetchone()
                 if r:
                     fname = r["filename"]
-            cur = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
-            deleted = cur.rowcount > 0
-            if deleted and fname:
-                conn.execute("DELETE FROM file_blobs WHERE filename = ?", (Path(fname).name,))
+            if fname and hasattr(conn, "execute_batch"):
+                res = conn.execute_batch([
+                    (f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,)),
+                    ("DELETE FROM file_blobs WHERE filename = ?", (Path(fname).name,)),
+                ])
+                deleted = int((res[0] or {}).get("affected_row_count") or 0) > 0
+            else:
+                cur = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
+                deleted = cur.rowcount > 0
+                if deleted and fname:
+                    conn.execute("DELETE FROM file_blobs WHERE filename = ?", (Path(fname).name,))
         if deleted and fname:
             target_dir = self.documents_dir if table == "documents" else self.uploads_dir
             try:

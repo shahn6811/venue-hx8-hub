@@ -488,7 +488,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
         fastagUrlLoaded = true;
         if ($("fastagUrlOut")) $("fastagUrlOut").value = j.webhook_url || "";
         if ($("fastagStatusBadge")) { $("fastagStatusBadge").textContent = "KEY READY"; $("fastagStatusBadge").className = "badge badge-ok"; }
-        showToast("Generated new FASTag webhook URL.", "success");
+        showToast("New key set — send it via X-Fastag-Key header (never in URL).", "success");
       } else {
         showToast(j.error || "Could not generate key.", "danger");
       }

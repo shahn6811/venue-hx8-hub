@@ -33,16 +33,17 @@ def test_f17_fastag_auth_proxy_url_form_sms_reversal_and_dedupe(tmp_path, monkey
     assert rot.get_json()["webhook_url"].startswith("https://")
     key = rot.get_json()["key"]
 
-    # Unauthorized & non-dict JSON handled cleanly
+    # Unauthorized, query-string ?key= rejected, & non-dict JSON handled cleanly
     assert client.post("/api/webhooks/fastag", json={"text": "FASTag debited Rs 95 at Panvel Plaza"}).status_code == 401
-    assert client.post(f"/api/webhooks/fastag?key={key}", json=["bad"]).status_code == 400
+    assert client.post(f"/api/webhooks/fastag?key={key}", json={"text": "FASTag debited Rs 95 at Panvel Plaza"}).status_code == 401
+    assert client.post("/api/webhooks/fastag", headers={"X-Fastag-Key": key}, json=["bad"]).status_code == 400
 
-    # Form-encoded `sms` field accepted, saved once, duplicate skipped
+    # Form-encoded `sms` field accepted via X-Fastag-Key header, saved once, duplicate skipped
     sms = "FASTag debited Rs 150.00 at Khalapur Plaza on 2026-12-26 14:20"
-    r1 = client.post(f"/api/webhooks/fastag?key={key}", data={"sms": sms})
+    r1 = client.post("/api/webhooks/fastag", headers={"X-Fastag-Key": key}, data={"sms": sms})
     assert r1.status_code == 201
     assert r1.get_json()["saved"] is True
 
-    r2 = client.post(f"/api/webhooks/fastag?key={key}", data={"message": sms})
+    r2 = client.post("/api/webhooks/fastag", headers={"X-Fastag-Key": key}, data={"message": sms})
     assert r2.status_code == 200
     assert r2.get_json()["duplicate"] is True

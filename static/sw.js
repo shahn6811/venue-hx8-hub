@@ -1,9 +1,9 @@
-const CACHE_VERSION = "venue-hub-v3.7.0";
+const CACHE_VERSION = "venue-hub-v3.8.0";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/static/vendor/tailwindcss.js",
+  "/static/css/tailwind.built.css",
   "/static/vendor/chart.umd.min.js",
   "/static/vendor/leaflet.css",
   "/static/vendor/leaflet.js",
