@@ -986,11 +986,20 @@
             <a data-flag="service_brief" href="/api/reports/service-brief?format=html" target="_blank" class="btn btn-primary btn-sm">Open Service Visit Brief (PDF)</a>
           </div>
 
-          <!-- Toggle Grid -->
-          <div id="featureFlagsList" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+          <div class="seg-group">
+            <button type="button" class="subtab-btn active" data-feat-sub="flags">Feature Flags</button>
+            <button type="button" class="subtab-btn" data-feat-sub="tools">Trip Tools</button>
+            <button type="button" class="subtab-btn" data-feat-sub="safety">Safety &amp; Parking</button>
+            <button type="button" class="subtab-btn" data-feat-sub="automations">Automations</button>
+          </div>
 
-          <!-- Valet Guard + Offline Parking Note -->
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Sub-pane: Feature Flags Toggle Grid -->
+          <div id="featSub-flags" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div id="featureFlagsList" class="contents"></div>
+          </div>
+
+          <!-- Sub-pane: Safety & Parking -->
+          <div id="featSub-safety" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div data-flag="valet_guard" class="card p-5 space-y-3">
               <div class="flex justify-between items-center">
                 <h3 class="text-sm font-semibold text-primary">Valet / Service Center Guard</h3>
@@ -1021,10 +1030,25 @@
                 <button id="clearParkNoteBtn" type="button" class="btn btn-sm btn-ghost btn-ghost-danger">Clear</button>
               </div>
             </div>
+
+            <div data-flag="emergency_card" class="card p-5 space-y-3 lg:col-span-2">
+              <h3 class="text-sm font-semibold text-primary">Offline Glovebox &amp; Emergency Card</h3>
+              <form id="emergencyCardForm" class="grid grid-cols-2 gap-2 text-xs">
+                <input id="emRsaPhone" placeholder="Hyundai RSA (1800-11-4645)" class="app-input" />
+                <input id="emBloodGroup" placeholder="Blood Group (e.g. O+)" class="app-input" />
+                <input id="emInsurerName" placeholder="Insurer Name" class="app-input" />
+                <input id="emInsurerPhone" placeholder="Insurer Helpline" class="app-input" />
+                <input id="emPolicyNo" placeholder="Policy Number" class="app-input col-span-2" />
+                <input id="emTowingPhone" placeholder="Towing Helpline" class="app-input" />
+                <input id="emIceName" placeholder="ICE Contact Name" class="app-input" />
+                <input id="emIcePhone" placeholder="ICE Phone Number" class="app-input col-span-2" />
+                <button type="submit" class="btn btn-primary btn-sm col-span-2">Save Emergency Card</button>
+              </form>
+            </div>
           </div>
 
-          <!-- Pre-Trip Planner + Road-Trip Cost Split -->
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Sub-pane: Trip Tools -->
+          <div id="featSub-tools" class="hidden grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div data-flag="trip_planner" class="card p-5 space-y-3">
               <h3 class="text-sm font-semibold text-primary">Pre-Trip "Can I Make It?" Planner</h3>
               <div class="grid grid-cols-3 gap-2 text-xs items-end">
@@ -1054,23 +1078,8 @@
             </div>
           </div>
 
-          <!-- Emergency Card + FASTag Webhook -->
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div data-flag="emergency_card" class="card p-5 space-y-3">
-              <h3 class="text-sm font-semibold text-primary">Offline Glovebox &amp; Emergency Card</h3>
-              <form id="emergencyCardForm" class="grid grid-cols-2 gap-2 text-xs">
-                <input id="emRsaPhone" placeholder="Hyundai RSA (1800-11-4645)" class="app-input" />
-                <input id="emBloodGroup" placeholder="Blood Group (e.g. O+)" class="app-input" />
-                <input id="emInsurerName" placeholder="Insurer Name" class="app-input" />
-                <input id="emInsurerPhone" placeholder="Insurer Helpline" class="app-input" />
-                <input id="emPolicyNo" placeholder="Policy Number" class="app-input col-span-2" />
-                <input id="emTowingPhone" placeholder="Towing Helpline" class="app-input" />
-                <input id="emIceName" placeholder="ICE Contact Name" class="app-input" />
-                <input id="emIcePhone" placeholder="ICE Phone Number" class="app-input col-span-2" />
-                <button type="submit" class="btn btn-primary btn-sm col-span-2">Save Emergency Card</button>
-              </form>
-            </div>
-
+          <!-- Sub-pane: Automations -->
+          <div id="featSub-automations" class="hidden space-y-4">
             <div data-flag="fastag_webhook" class="card p-5 space-y-3">
               <div class="flex justify-between items-center">
                 <h3 class="text-sm font-semibold text-primary">FASTag Toll Auto-Logger Webhook</h3>
@@ -1084,10 +1093,10 @@
               <textarea id="fastagSampleSms" rows="2" placeholder="Test SMS: Rs.85 debited from FASTag at Khalapur Toll Plaza on 26-12-2026" class="app-input text-xs"></textarea>
               <button id="fastagTestBtn" type="button" class="btn btn-sm">Test Parse &amp; Log Toll</button>
             </div>
-          </div>
 
-          <div data-flag="offsite_backups" class="card p-4 text-xs text-muted">
-            <strong class="text-primary">Automated Off-Site Backups:</strong> GitHub Actions workflow <code>.github/workflows/weekly_backup.yml</code> exports a verified JSON snapshot from <code>/api/export/json</code> every Sunday at 03:00 IST and stores it for 90 days as a private Actions artifact.
+            <div data-flag="offsite_backups" class="card p-4 text-xs text-muted">
+              <strong class="text-primary">Automated Off-Site Backups:</strong> GitHub Actions workflow <code>.github/workflows/weekly_backup.yml</code> exports a verified JSON snapshot from <code>/api/export/json</code> every Sunday at 03:00 IST and stores it for 90 days as a private Actions artifact.
+            </div>
           </div>
         </section>
 
@@ -1180,6 +1189,20 @@
           </div>
 
           <!-- Search + Category Filter + Controls -->
+          <div class="card p-5 space-y-3">
+            <div class="flex flex-wrap justify-between items-center gap-2">
+              <h3 class="text-sm font-semibold text-primary">Interactive Tank-to-Tank Math Simulator</h3>
+              <span id="simBadge" class="badge badge-ok tabular-nums">Valid Cycle</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs items-end">
+              <div><label class="text-[10.5px] text-muted">Distance Driven (km)</label><input id="simDist" type="number" value="280" class="app-input tabular-nums" /></div>
+              <div><label class="text-[10.5px] text-muted">Liters Filled (L)</label><input id="simLiters" type="number" step="0.1" value="25.5" class="app-input tabular-nums" /></div>
+              <label class="flex items-center gap-2 text-primary pb-2 cursor-pointer"><input id="simFull" type="checkbox" checked /><span>Full Tank</span></label>
+              <label class="flex items-center gap-2 text-primary pb-2 cursor-pointer"><input id="simMissed" type="checkbox" /><span>Missed Prev</span></label>
+            </div>
+            <div id="simOutput" class="card-subtle px-3.5 py-2.5 text-xs text-primary tabular-nums">—</div>
+          </div>
+
           <div class="card p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2.5">
               <div class="search-wrap" style="min-width:220px;flex:1;max-width:360px">
@@ -1308,7 +1331,14 @@
             <button id="parseReceiptBtn" type="button" class="btn btn-sm">Auto-Fill Fields</button>
           </div>
         </details>
-        <!-- 3 Core Fields (10-second flow) -->
+        <!-- 3 Core Fields (4-second flow) -->
+        <div class="flex flex-wrap gap-1.5" role="group" aria-label="Preset rupee amounts">
+          <button type="button" class="btn btn-sm" data-qfill="1000">₹1,000</button>
+          <button type="button" class="btn btn-sm" data-qfill="2000">₹2,000</button>
+          <button type="button" class="btn btn-sm" data-qfill="2500">₹2,500</button>
+          <button type="button" class="btn btn-sm" data-qfill="3000">₹3,000</button>
+          <span id="refuelLiveEff" class="badge ml-auto tabular-nums hidden"></span>
+        </div>
         <div class="grid grid-cols-2 gap-2.5">
           <div><label class="text-muted font-medium">Total Cost (₹)</label><input id="refuelCost" type="number" step="0.01" placeholder="2500" class="app-input text-base font-semibold tabular-nums" /></div>
           <div><label class="text-muted font-medium">Fuel (L)</label><input id="refuelLiters" type="number" step="0.01" placeholder="24.5" class="app-input text-base font-semibold tabular-nums" /></div>

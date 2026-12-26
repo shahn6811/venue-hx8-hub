@@ -509,4 +509,37 @@ export function wireGuideEvents(getData) {
   $("guideCollapseAllBtn")?.addEventListener("click", () => {
     document.querySelectorAll("#guideContent details").forEach((d) => { d.open = false; });
   });
+
+  const runSim = () => {
+    const out = $("simOutput");
+    const badge = $("simBadge");
+    if (!out || !badge) return;
+    const dist = Math.max(0, Number($("simDist")?.value || 0));
+    const lit = Math.max(0, Number($("simLiters")?.value || 0));
+    const full = Boolean($("simFull")?.checked);
+    const missed = Boolean($("simMissed")?.checked);
+    if (missed) {
+      badge.textContent = "Chain Reset";
+      badge.className = "badge badge-warn";
+      out.textContent = "Missed previous fill-up ticked → cycle resets cleanly so missing fuel never creates a fake km/L spike. Next full fill starts a fresh baseline.";
+    } else if (!full) {
+      badge.textContent = "Pending Cycle";
+      badge.className = "badge badge-accent";
+      out.textContent = `Partial fill-up: ${lit.toFixed(1)} L is banked into the pending cycle without dividing yet. Exact km/L calculates when you next fill to Full.`;
+    } else if (dist <= 0 || lit <= 0) {
+      badge.textContent = "Invalid";
+      badge.className = "badge badge-danger";
+      out.textContent = "Enter distance > 0 km and liters > 0 L.";
+    } else {
+      const kml = dist / lit;
+      badge.textContent = "Exact Tank-to-Tank";
+      badge.className = "badge badge-ok tabular-nums";
+      out.textContent = `${dist.toFixed(1)} km ÷ ${lit.toFixed(2)} L = ${kml.toFixed(2)} km/L (exact full-to-full cycle, weighted into your lifetime average).`;
+    }
+  };
+  ["simDist", "simLiters", "simFull", "simMissed"].forEach((id) => {
+    const el = $(id);
+    if (el) { el.addEventListener("input", runSim); el.addEventListener("change", runSim); }
+  });
+  runSim();
 }

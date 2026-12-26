@@ -252,6 +252,15 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
 }
 
 export function wireFeaturesEvents(onApplyDashboard, showToast) {
+  // Segmented sub-tabs on Feature Flags page
+  document.querySelectorAll("[data-feat-sub]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sub = btn.dataset.featSub;
+      document.querySelectorAll("[data-feat-sub]").forEach((b) => b.classList.toggle("active", b.dataset.featSub === sub));
+      ["flags", "tools", "safety", "automations"].forEach((s) => $(`featSub-${s}`)?.classList.toggle("hidden", s !== sub));
+    });
+  });
+
   // Receipt / UPI Quick Text Parser inside Refuel Modal
   $("parseReceiptBtn")?.addEventListener("click", async () => {
     const txt = ($("receiptTextInput")?.value || "").trim();
