@@ -23,5 +23,5 @@ jobs:
           curl -fsSL -X POST "${TARGET_URL%/}/api/poll" \
             -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
             -H "Content-Type: application/json" \
-            -d '{"force":false}' \
+            -d '{"force":false,"scheduled":true}' \
             --max-time 65

@@ -77,13 +77,38 @@ class AdaptivePoller:
             return min(900, base * (2 ** min(self._error_streak, 4)))
         return max(15, base)
 
-    def poll_once(self, force: bool = False, refresh_maintenance: bool = False) -> Dict[str, Any]:
+    def _force_cooldown_remaining_s(self, cooldown_s: int) -> int:
+        rem = 0
+        if self._last_force_mono > 0:
+            elapsed = time.monotonic() - self._last_force_mono
+            if elapsed < cooldown_s:
+                rem = max(rem, int(round(cooldown_s - elapsed)))
+        last_force_str = self.store.get_runtime_meta("last_force_at")
+        if last_force_str:
+            try:
+                from time_utils import parse_dt
+                dt = parse_dt(str(last_force_str))
+                if dt is not None:
+                    elapsed_db = (datetime.now(IST) - dt).total_seconds()
+                    if 0 <= elapsed_db < cooldown_s:
+                        rem = max(rem, int(round(cooldown_s - elapsed_db)))
+            except Exception:
+                pass
+        return rem
+
+    def poll_once(self, force: bool = False, refresh_maintenance: bool = False, scheduled: bool = False) -> Dict[str, Any]:
         settings = self.store.get_settings()
+        if scheduled and not force and not settings.get("auto_poll_enabled", True):
+            return {
+                "ok": True,
+                "skipped": True,
+                "mode": "cached",
+                "reason": "Auto-poll is paused in settings.",
+            }
         if force:
             cooldown = int(settings["force_cooldown_s"])
-            elapsed = time.monotonic() - self._last_force_mono
-            if self._last_force_mono > 0 and elapsed < cooldown:
-                remaining = int(round(cooldown - elapsed))
+            remaining = self._force_cooldown_remaining_s(cooldown)
+            if remaining > 0:
                 return {
                     "ok": False,
                     "error": f"Force refresh cooldown active ({remaining}s left) to protect 12V battery.",
@@ -110,6 +135,7 @@ class AdaptivePoller:
             self.store.set_runtime_meta("last_error", "")
             if force:
                 self._last_force_mono = time.monotonic()
+                self.store.set_runtime_meta("last_force_at", datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
 
             # Safe daily SQLite backup rotation
             self.store.maybe_rotate_daily_backup(keep_days=30)
@@ -147,6 +173,7 @@ class AdaptivePoller:
             self._last_result = {"ok": False, "error": self._last_error}
             if force and any(k in low for k in ("not auto-retrying", "incomplete response", "connection dropped")):
                 self._last_force_mono = time.monotonic()
+                self.store.set_runtime_meta("last_force_at", datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
             return self._last_result
         finally:
             self._state = "idle"
@@ -157,12 +184,13 @@ class AdaptivePoller:
     def get_status(self) -> Dict[str, Any]:
         settings = self.store.get_settings()
         cooldown = int(settings["force_cooldown_s"])
-        force_cd = 0
-        if self._last_force_mono > 0:
-            force_cd = max(0, int(round(cooldown - (time.monotonic() - self._last_force_mono))))
+        force_cd = self._force_cooldown_remaining_s(cooldown)
         next_in = None
         if self._next_poll_at and settings.get("auto_poll_enabled"):
             next_in = max(0, int(round((self._next_poll_at - datetime.now(IST)).total_seconds())))
+        last_err = self._last_error
+        if not last_err and self._last_heartbeat is None:
+            last_err = str(self.store.get_runtime_meta("last_error", "") or "")
         return {
             "state": self._state,
             "activity": self._last_activity,
@@ -171,8 +199,8 @@ class AdaptivePoller:
             "next_poll_in_s": next_in,
             "force_cooldown_remaining_s": force_cd,
             "error_streak": self._error_streak,
-            "last_error": self._last_error,
-            "last_heartbeat": self._last_heartbeat.strftime("%Y-%m-%d %H:%M:%S") if self._last_heartbeat else None,
+            "last_error": last_err,
+            "last_heartbeat": self._last_heartbeat.strftime("%Y-%m-%d %H:%M:%S") if self._last_heartbeat else self.store.get_runtime_meta("last_poll_at"),
             "last_result": self._last_result,
         }
 

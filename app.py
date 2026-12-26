@@ -744,10 +744,18 @@ def api_geocode():
 
 @app.post("/api/poll")
 def api_poll():
-    body = request.get_json(silent=True) or {}
-    force = bool(body.get("force", False))
-    refresh_maint = bool(body.get("refresh_maintenance", False))
-    result = poller.poll_once(force=force, refresh_maintenance=refresh_maint)
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
+    for field in ("force", "refresh_maintenance", "scheduled"):
+        if field in body and not isinstance(body[field], bool):
+            return jsonify({"error": f"'{field}' must be a JSON boolean (true or false)."}), 400
+    force = body.get("force", False)
+    refresh_maint = body.get("refresh_maintenance", False)
+    scheduled = body.get("scheduled", False)
+    result = poller.poll_once(force=force, refresh_maintenance=refresh_maint, scheduled=scheduled)
     code = 200 if result.get("ok") else (429 if result.get("cooldown_remaining_s") else 502)
     return jsonify({"result": result, "dashboard": _build_dashboard()}), code
 

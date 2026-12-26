@@ -1243,12 +1243,22 @@ async function triggerPoll(force = false, refreshMaint = false) {
   if (!force) $("refreshCachedIcon")?.classList.add("spin");
   try {
     const r = await fetch("/api/poll", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force, refresh_maintenance: refreshMaint }) });
-    const j = await r.json();
+    if (r.status === 401 && !demoMode) {
+      window.location.href = "/login";
+      return;
+    }
+    const j = await r.json().catch(() => ({}));
     if (j.dashboard) applyDashboard(j.dashboard);
-    showToast(
-      r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : "Cloud cache unchanged"} · ${j.result.vehicle_time}` : (j.result?.error || "Refresh failed."),
-      r.ok ? "success" : "warning"
-    );
+    if (j.result?.skipped) {
+      showToast(j.result.reason || "Auto-poll is paused.", "info");
+    } else {
+      showToast(
+        r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : "Cloud cache unchanged"} · ${j.result.vehicle_time || ""}` : (j.result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
+        r.ok ? "success" : "warning"
+      );
+    }
+  } catch {
+    showToast("Network error while refreshing cloud cache.", "danger");
   } finally {
     if (btn) btn.disabled = false;
     $("refreshCachedIcon")?.classList.remove("spin");
