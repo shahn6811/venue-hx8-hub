@@ -123,17 +123,24 @@ class CarSuperAppStore:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
     def save_tyre_log(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        def _f(k: str) -> Optional[float]:
+        def _f(k: str, hi: Optional[float] = None) -> Optional[float]:
             v = payload.get(k)
             if v in (None, ""):
                 return None
             f = float(v)
             if not math.isfinite(f) or f < 0:
                 raise ValueError(f"{k} must be a non-negative finite number.")
+            if hi is not None and f > hi:
+                raise ValueError(f"{k} must be <= {hi}.")
             return f
+        ev_type = str(payload.get("event_type") or "inspection").strip().lower()
+        if ev_type not in ("inspection", "rotation", "alignment", "replacement"):
+            raise ValueError("event_type must be inspection, rotation, alignment, or replacement.")
         ev_time = str(payload.get("event_time") or _now_str()).strip()
         if len(ev_time) == 16:
             ev_time += ":00"
+        if _parse_dt(ev_time) is None:
+            raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS timestamp.")
         with self._lock, self.db.connect() as conn:
             cur = conn.execute(
                 """
@@ -145,9 +152,9 @@ class CarSuperAppStore:
                 """,
                 (
                     int(payload.get("vehicle_id") or 1), ev_time, _f("odometer_km"),
-                    payload.get("event_type") or "inspection",
-                    _f("fl_psi"), _f("fr_psi"), _f("rl_psi"), _f("rr_psi"), _f("spare_psi"),
-                    _f("fl_tread_mm"), _f("fr_tread_mm"), _f("rl_tread_mm"), _f("rr_tread_mm"),
+                    ev_type,
+                    _f("fl_psi", 80.0), _f("fr_psi", 80.0), _f("rl_psi", 80.0), _f("rr_psi", 80.0), _f("spare_psi", 80.0),
+                    _f("fl_tread_mm", 20.0), _f("fr_tread_mm", 20.0), _f("rl_tread_mm", 20.0), _f("rr_tread_mm", 20.0),
                     (payload.get("notes") or "").strip() or None,
                 ),
             )

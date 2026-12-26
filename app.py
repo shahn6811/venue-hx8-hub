@@ -1107,7 +1107,9 @@ def api_document_delete(doc_id: int):
 # -------------------- Tyre Pressure & Rotation Tracker --------------------
 @app.get("/api/tyres")
 def api_tyres_list():
-    return jsonify({"tyre_logs": vault.list_tyre_logs()})
+    vid_raw = request.args.get("vehicle_id") or ""
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
+    return jsonify({"tyre_logs": vault.list_tyre_logs(vehicle_id=vid)})
 
 
 @app.post("/api/tyres")

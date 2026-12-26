@@ -1126,15 +1126,34 @@ function renderVault() {
     ["Front Right (Driver)", lt?.fr_psi, lt?.fr_tread_mm],
     ["Rear Left", lt?.rl_psi, lt?.rl_tread_mm],
     ["Rear Right", lt?.rr_psi, lt?.rr_tread_mm],
-  ].map(([l, psi, mm]) => statusTile(l, psi ? `${psi} PSI` : "No log", !psi || (psi >= 30 && psi <= 38), mm ? `Tread ${mm} mm` : "—")).join("");
-  $("tyreHistoryList").innerHTML = tyres.map((t) => `
-    <div class="card-subtle px-3 py-2 flex justify-between items-center">
-      <div><strong class="text-primary font-medium">${esc(t.event_type)}</strong> <span class="text-muted tabular-nums">· ${esc(t.event_time.slice(0, 10))} · ${t.odometer_km ? fmtDist(t.odometer_km, 0) : ""}</span></div>
-      <button data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
-    </div>`).join("") || '<div class="text-muted py-2">No tyre inspections logged yet.</div>';
+  ].map(([l, psi, mm]) => statusTile(l, psi != null ? `${psi} PSI` : "No log", psi == null || (psi >= 30 && psi <= 38), mm != null ? `Tread ${mm} mm` : "—")).join("");
+  $("tyreHistoryList").innerHTML = tyres.map((t) => {
+    const spare = t.spare_psi != null ? ` · Spare ${t.spare_psi} PSI` : "";
+    const psiSum = [t.fl_psi, t.fr_psi, t.rl_psi, t.rr_psi].some((v) => v != null)
+      ? ` · ${t.fl_psi ?? "—"}/${t.fr_psi ?? "—"}/${t.rl_psi ?? "—"}/${t.rr_psi ?? "—"} PSI`
+      : "";
+    return `
+    <div class="card-subtle px-3 py-2 flex justify-between items-center gap-2">
+      <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(t.event_type)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}</span>${t.notes ? `<div class="text-[10.5px] text-muted truncate">${esc(t.notes)}</div>` : ""}</div>
+      <button type="button" data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
+    </div>`;
+  }).join("") || '<div class="text-muted py-2">No tyre inspections logged yet.</div>';
   $("tyreHistoryList").querySelectorAll("[data-del-tyre]").forEach((b) => b.onclick = async () => {
-    const r = await fetch(`/api/tyres/${b.dataset.delTyre}`, { method: "DELETE" });
-    if (r.ok) applyDashboard((await r.json()).dashboard);
+    if (demoMode) return showToast("Exit Demo Mode to delete tyre logs.", "info");
+    if (!confirm("Move this tyre log to Trash? (Recoverable from Trash)")) return;
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(`/api/tyres/${b.dataset.delTyre}`, { method: "DELETE" });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Tyre log moved to Trash.", "info"); }
+      else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while deleting tyre log.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
 }
 
@@ -2131,10 +2150,25 @@ function wireEvents() {
   };
   $("tyreForm").onsubmit = async (e) => {
     e.preventDefault();
-    const res = await smartWrite("/api/tyres", "POST", { event_type: $("tyreEventType").value, odometer_km: $("tyreOdo").value || state.data.latest?.odometer_km, fl_psi: $("tyreFL").value, fr_psi: $("tyreFR").value, rl_psi: $("tyreRL").value, rr_psi: $("tyreRR").value, spare_psi: $("tyreSpare").value, fl_tread_mm: $("treadFL").value, fr_tread_mm: $("treadFR").value, rl_tread_mm: $("treadRL").value, rr_tread_mm: $("treadRR").value, notes: $("tyreNotes").value }, showToast);
-    if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save tyre log.", "danger"); return; }
-    $("tyreForm").reset();
-    if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Tyre log saved.", "success"); }
+    if (demoMode) return showToast("Exit Demo Mode to save real tyre logs.", "info");
+    const submitBtn = e.submitter || $("tyreForm").querySelector("button[type='submit']");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await smartWrite("/api/tyres", "POST", {
+        vehicle_id: state.vehicleId || 1,
+        event_type: $("tyreEventType").value,
+        odometer_km: $("tyreOdo").value !== "" ? $("tyreOdo").value : (state.data?.latest?.odometer_km ?? null),
+        fl_psi: $("tyreFL").value, fr_psi: $("tyreFR").value, rl_psi: $("tyreRL").value, rr_psi: $("tyreRR").value, spare_psi: $("tyreSpare").value,
+        fl_tread_mm: $("treadFL").value, fr_tread_mm: $("treadFR").value, rl_tread_mm: $("treadRL").value, rr_tread_mm: $("treadRR").value,
+        notes: $("tyreNotes").value,
+      }, showToast);
+      if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save tyre log.", "danger"); return; }
+      $("tyreForm").reset();
+      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Tyre log saved.", "success"); }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   };
   $("tyreSpecPresetBtn")?.addEventListener("click", () => {
     $("tyreFL").value = 33; $("tyreFR").value = 33; $("tyreRL").value = 32; $("tyreRR").value = 32;
