@@ -573,18 +573,33 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
 
   // Save Ownership Purchase / Resale Value for TCO Depreciation Report
   $("saveOvBtn")?.addEventListener("click", async () => {
-    const r = await fetch("/api/ownership-value", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        purchase_price_inr: Number($("ovPurchase")?.value || 0),
-        current_value_inr: Number($("ovResale")?.value || 0),
-      }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.dashboard) {
-      onApplyDashboard(j.dashboard);
-      showToast("Saved purchase & resale values for TCO report.", "success");
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to save ownership values.", "info");
+    const btn = $("saveOvBtn");
+    if (btn?.disabled) return;
+    const purchase = Number($("ovPurchase")?.value || 0);
+    const resale = Number($("ovResale")?.value || 0);
+    if (!Number.isFinite(purchase) || !Number.isFinite(resale) || purchase < 0 || resale < 0) {
+      return showToast("Enter valid non-negative rupee amounts.", "warning");
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/ownership-value", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ purchase_price_inr: purchase, current_value_inr: resale }),
+      });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        onApplyDashboard(j.dashboard);
+        showToast("Saved purchase & resale values for TCO report.", "success");
+      } else {
+        showToast(j.error || `Save failed (HTTP ${r.status}).`, "danger");
+      }
+    } catch {
+      showToast("Network error while saving values.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
@@ -592,9 +607,15 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   document.querySelectorAll("[data-gen-rpt]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const kind = btn.dataset.genRpt;
+      const start = $("rptStart")?.value || "";
+      const end = $("rptEnd")?.value || "";
+      if (start && end && start > end) {
+        return showToast("Start date must be before end date.", "warning");
+      }
       const qs = new URLSearchParams();
-      if ($("rptStart")?.value) qs.set("start", $("rptStart").value);
-      if ($("rptEnd")?.value) qs.set("end", $("rptEnd").value);
+      if (start) qs.set("start", start);
+      if (end) qs.set("end", end);
+      if (state.vehicleId) qs.set("vehicle_id", state.vehicleId);
       if (kind === "sellers" && $("rptIncludePlate")?.checked) qs.set("include_plate", "1");
       const url = `/api/reports/generate/${encodeURIComponent(kind)}${qs.toString() ? `?${qs.toString()}` : ""}`;
       window.open(url, "_blank", "noopener");
@@ -619,6 +640,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
           round_trip: Boolean($("rpRoundTrip")?.checked),
         }),
       });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.plan) {
         if (out) out.innerHTML = "";
@@ -631,13 +653,13 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       const stHtml = (j.stations || []).map((s) => `
         <div class="card-subtle px-3 py-2 flex justify-between items-center text-xs gap-2">
           <span class="truncate text-primary font-medium">${esc(s.name)}</span>
-          <span class="text-muted tabular-nums shrink-0">${s.distance_from_route_km ?? s.distance_km ?? "?"} km off route</span>
+          <span class="text-muted tabular-nums shrink-0">${fmtDist(s.distance_from_route_km ?? s.distance_km ?? 0, 1)} off route</span>
         </div>`).join("") || '<div class="text-xs text-muted">No stations returned along sampled waypoints.</div>';
       if (out) {
         out.innerHTML = `
           <div class="card-subtle p-4 space-y-2.5 text-xs">
             <div class="flex flex-wrap justify-between items-center gap-2">
-              <strong class="text-primary">${esc(j.origin.name)} → ${esc(j.destination.name)} (${j.distance_km} km${j.round_trip ? " one-way" : ""} · ETA ${etaH > 0 ? `${etaH}h ` : ""}${etaM}m)</strong>
+              <strong class="text-primary">${esc(j.origin.name)} → ${esc(j.destination.name)} (${fmtDist(j.distance_km, 1)}${j.round_trip ? " one-way" : ""} · ETA ${etaH > 0 ? `${etaH}h ` : ""}${etaM}m)</strong>
               <span class="badge ${bCls}">${esc(p.verdict_label)}</span>
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
@@ -650,6 +672,9 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${stHtml}</div>
           </div>`;
       }
+    } catch {
+      if (out) out.innerHTML = "";
+      showToast("Route planner service unreachable.", "danger");
     } finally {
       if (btn) btn.disabled = false;
     }

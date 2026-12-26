@@ -1641,8 +1641,13 @@ def api_reports_catalog():
 @app.post("/api/ownership-value")
 def api_ownership_value_save():
     body = request.get_json(silent=True) or {}
-    purchase = max(0.0, float(body.get("purchase_price_inr") or 0))
-    resale = max(0.0, float(body.get("current_value_inr") or 0))
+    try:
+        purchase = float(body.get("purchase_price_inr") or 0)
+        resale = float(body.get("current_value_inr") or 0)
+        if not math.isfinite(purchase) or not math.isfinite(resale) or purchase < 0 or resale < 0:
+            raise ValueError("Values must be non-negative finite numbers.")
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
     val = {"purchase_price_inr": round(purchase, 2), "current_value_inr": round(resale, 2)}
     store.set_runtime_meta("ownership_value", val)
     return jsonify({"ok": True, "ownership_value": val, "dashboard": _build_dashboard()})
@@ -1659,7 +1664,9 @@ def api_report_generate(kind: str):
     valid = {"sellers", "custom", "tco", "trips", "annual", "efficiency", "maintenance"}
     if kind not in valid:
         return jsonify({"error": f"Unknown report kind: {kind}"}), 400
-    dash = _build_dashboard(limit=200)
+    vid_raw = request.args.get("vehicle_id") or ""
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
+    dash = _build_dashboard(limit=200, vehicle_id=vid)
     sections_raw = (request.args.get("sections") or "").strip()
     cols_raw = (request.args.get("columns") or "").strip()
     html_doc = render_report_html(
@@ -1715,6 +1722,12 @@ def api_route_planner():
         return jsonify({"error": "Could not calculate driving route."}), 502
 
     round_trip = bool(body.get("round_trip"))
+    try:
+        buf_pct = float(body.get("buffer_pct") if body.get("buffer_pct") not in (None, "") else 15.0)
+        if not math.isfinite(buf_pct) or buf_pct < 0 or buf_pct > 60:
+            raise ValueError("buffer_pct must be between 0 and 60.")
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
     plan = compute_trip_plan(
         distance_km=one_way_km,
         round_trip=round_trip,
@@ -1722,7 +1735,7 @@ def api_route_planner():
         tank_capacity_l=float(s.get("tank_capacity_l") or 45.0),
         real_avg_kml=st.get("weighted_avg_kml"),
         last_price_l=st.get("last_fuel_price"),
-        buffer_pct=float(body.get("buffer_pct") or 15.0),
+        buffer_pct=buf_pct,
     )
 
     # Sample up to 12 points along the road polyline for Overpass station lookup

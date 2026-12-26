@@ -184,8 +184,11 @@ def render_report_html(
     def _tyre_table(rows: List[Dict[str, Any]]) -> str:
         trs = []
         for t in rows:
-            psi = f"{t.get('fl_psi')}/{t.get('fr_psi')}/{t.get('rl_psi')}/{t.get('rr_psi')} PSI"
-            trs.append(f"<tr><td>{e(str(t.get('event_time',''))[:10])}</td><td>{e(str(t.get('event_type','')))}</td><td class='num'>{e(str(t.get('odometer_km') or '—'))}</td><td>{e(psi)}</td><td>{e(str(t.get('notes') or ''))}</td></tr>")
+            vals = [t.get("fl_psi"), t.get("fr_psi"), t.get("rl_psi"), t.get("rr_psi")]
+            psi = "/".join(str(v) if v is not None else "—" for v in vals) + " PSI"
+            if t.get("spare_psi") is not None:
+                psi += f" (Spare {t['spare_psi']})"
+            trs.append(f"<tr><td>{e(str(t.get('event_time',''))[:10])}</td><td>{e(str(t.get('event_type','')))}</td><td class='num'>{e(str(t.get('odometer_km') if t.get('odometer_km') is not None else '—'))}</td><td>{e(psi)}</td><td>{e(str(t.get('notes') or ''))}</td></tr>")
         body = "".join(trs) or "<tr><td colspan='5'>No tyre logs recorded.</td></tr>"
         return f"<table><thead><tr><th>Date</th><th>Event</th><th class='num'>Odo</th><th>Pressures</th><th>Notes</th></tr></thead><tbody>{body}</tbody></table>"
 
@@ -199,7 +202,7 @@ def render_report_html(
           <div class="box"><div class="lbl">Current Odometer</div><div class="val">{float(latest.get('odometer_km') or 0):,.1f} km</div></div>
           <div class="box"><div class="lbl">Verified Fill-Ups</div><div class="val">{st.get('fill_count', len(refuels))}</div></div>
           <div class="box"><div class="lbl">True Avg Economy</div><div class="val">{st.get('weighted_avg_kml') or '—'} km/L</div></div>
-          <div class="box"><div class="lbl">12V Battery</div><div class="val">{latest.get('battery_12v_pct') or '—'}%</div></div>
+          <div class="box"><div class="lbl">12V Battery</div><div class="val">{f"{latest['battery_12v_pct']}%" if latest.get('battery_12v_pct') is not None else '—'}</div></div>
         </div>
         <p style="font-size:12.5px;color:#334155">Verified ownership history compiled directly from timestamped fuel receipts, odometer logs, maintenance records, and Hyundai Bluelink telemetry. License plate {'included' if include_plate else 'omitted for privacy'}.</p>
         <h2>Glovebox &amp; Compliance Documents</h2>
@@ -249,7 +252,9 @@ def render_report_html(
         return _page_shell("Cost of Ownership & Depreciation", range_sub, body, veh_label)
 
     if kind == "trips":
-        col_set = set(columns or ["date", "title", "distance", "duration", "speed", "cost", "category"])
+        valid_cols = {"date", "title", "distance", "duration", "speed", "cost", "category"}
+        req_cols = [c for c in (columns or []) if c in valid_cols]
+        col_set = set(req_cols or ["date", "title", "distance", "duration", "speed", "cost", "category"])
         headers = []
         if "date" in col_set: headers.append("<th>Date</th>")
         if "title" in col_set: headers.append("<th>Trip / Route</th>")
@@ -279,7 +284,7 @@ def render_report_html(
                 cells.append(f"<td class='num'>{spd_s}</td>")
             if "cost" in col_set: cells.append(f"<td class='num'>{_inr(t.get('cost_inr') or t.get('trip_cost'))}</td>")
             rows_html.append("<tr>" + "".join(cells) + "</tr>")
-        t_body = "".join(rows_html) or "<tr><td colspan='7'>No trips in selected range.</td></tr>"
+        t_body = "".join(rows_html) or f"<tr><td colspan='{max(1, len(headers))}'>No trips in selected range.</td></tr>"
         body = f"""
         <div class="grid">
           <div class="box"><div class="lbl">Trips</div><div class="val">{len(trips)}</div></div>
