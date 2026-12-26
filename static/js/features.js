@@ -359,62 +359,90 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   $("parseReceiptBtn")?.addEventListener("click", async () => {
     const txt = ($("receiptTextInput")?.value || "").trim();
     if (!txt) return showToast("Paste a fuel receipt or UPI SMS first.", "warning");
-    const r = await fetch("/api/receipt/parse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: txt }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.parsed) return showToast(j.error || "Could not parse text.", "danger");
-    const p = j.parsed;
-    if (p.cost_inr != null) $("refuelCost").value = p.cost_inr;
-    if (p.liters_actual != null) $("refuelLiters").value = p.liters_actual;
-    if (p.price_per_l != null) $("refuelPrice").value = p.price_per_l;
-    if (p.station) $("refuelStation").value = p.station;
-    if (p.fuel_type) $("refuelType").value = p.fuel_type;
-    if (p.event_time) $("refuelTime").value = p.event_time.slice(0, 16);
-    showToast(`Parsed ${j.fields_found} field(s) (${j.confidence} confidence). Review & save!`, "success");
+    const btn = $("parseReceiptBtn");
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/receipt/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: txt }),
+      });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.parsed) return showToast(j.error || "Could not parse text.", "danger");
+      const p = j.parsed;
+      if (p.cost_inr != null) $("refuelCost").value = p.cost_inr;
+      if (p.liters_actual != null) $("refuelLiters").value = p.liters_actual;
+      if (p.price_per_l != null) $("refuelPrice").value = p.price_per_l;
+      if (p.station) $("refuelStation").value = p.station;
+      if (p.fuel_type) $("refuelType").value = p.fuel_type;
+      if (p.event_time) $("refuelTime").value = p.event_time.slice(0, 16);
+      showToast(`Parsed ${j.fields_found} field(s) (${j.confidence} confidence). Review & save!`, "success");
+    } catch {
+      showToast("Network error while parsing receipt text.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   // Valet Guard toggle
   $("valetToggleBtn")?.addEventListener("click", async () => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to toggle Valet Guard.", "info");
+    const btn = $("valetToggleBtn");
+    if (btn?.disabled) return;
     const currentlyOn = Boolean(state.data?.valet_mode?.enabled);
-    const r = await fetch("/api/valet", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        enabled: !currentlyOn,
-        max_speed_kmh: Number($("valetSpeedCap")?.value || 60),
-        radius_m: Number($("valetRadiusM")?.value || 500),
-      }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.dashboard) {
-      onApplyDashboard(j.dashboard);
-      showToast(!currentlyOn ? "Valet Guard enabled." : "Valet Guard turned off.", "success");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/valet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: !currentlyOn,
+          max_speed_kmh: Number($("valetSpeedCap")?.value || 60),
+          radius_m: Number($("valetRadiusM")?.value || 500),
+        }),
+      });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        onApplyDashboard(j.dashboard);
+        showToast(!currentlyOn ? "Valet Guard enabled." : "Valet Guard turned off.", "success");
+      } else {
+        showToast(j.error || `Valet update failed (HTTP ${r.status}).`, "danger");
+      }
+    } catch {
+      showToast("Network error while updating Valet Guard.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
   // Parking note + meter timer
   const savePark = async (timerMin = 0) => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to save parking note.", "info");
     const body = {
       pillar: ($("parkPillarInput")?.value || "").trim(),
       note: ($("parkNoteInput")?.value || "").trim(),
       timer_min: timerMin,
     };
-    writeLocalJson(PARK_KEY, {
-      ...body,
-      timer_ends_at: timerMin > 0 ? new Date(Date.now() + timerMin * 60000).toISOString() : null,
-    });
-    const r = await fetch("/api/parking-note", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.dashboard) {
-      onApplyDashboard(j.dashboard);
-      showToast(timerMin > 0 ? `Parking spot saved with ${timerMin / 60}h timer.` : "Parking spot saved (offline-safe).", "success");
+    try {
+      const r = await fetch("/api/parking-note", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        writeLocalJson(PARK_KEY, j.parking_note || body);
+        onApplyDashboard(j.dashboard);
+        showToast(timerMin > 0 ? `Parking spot saved with ${timerMin / 60}h timer.` : "Parking spot saved (offline-safe).", "success");
+      } else {
+        showToast(j.error || `Could not save parking note (HTTP ${r.status}).`, "danger");
+      }
+    } catch {
+      showToast("Network error while saving parking note.", "danger");
     }
   };
   $("saveParkNoteBtn")?.addEventListener("click", () => savePark(0));
@@ -422,14 +450,27 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     b.addEventListener("click", () => savePark(Number(b.dataset.parkTimer)));
   });
   $("clearParkNoteBtn")?.addEventListener("click", async () => {
-    localStorage.removeItem(PARK_KEY);
-    const r = await fetch("/api/parking-note", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clear: true }) });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.dashboard) {
-      if ($("parkPillarInput")) $("parkPillarInput").value = "";
-      if ($("parkNoteInput")) $("parkNoteInput").value = "";
-      onApplyDashboard(j.dashboard);
-      showToast("Parking note cleared.", "info");
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to clear parking note.", "info");
+    const btn = $("clearParkNoteBtn");
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/parking-note", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clear: true }) });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        localStorage.removeItem(PARK_KEY);
+        if ($("parkPillarInput")) $("parkPillarInput").value = "";
+        if ($("parkNoteInput")) $("parkNoteInput").value = "";
+        onApplyDashboard(j.dashboard);
+        showToast("Parking note cleared.", "info");
+      } else {
+        showToast(j.error || `Could not clear parking note (HTTP ${r.status}).`, "danger");
+      }
+    } catch {
+      showToast("Network error while clearing parking note.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
@@ -496,6 +537,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
           buffer_pct: Number($("planBufferPct")?.value || 15),
         }),
       });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.plan) return showToast(j.error || "Planner failed.", "danger");
       const p = j.plan;
@@ -505,7 +547,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
           <div class="card-subtle p-3.5 space-y-2 text-xs">
             <div class="flex flex-wrap justify-between items-center gap-2">
               <span class="badge ${badgeCls}">${esc(p.verdict_label)}</span>
-              <span class="text-muted tabular-nums">${p.total_km} km @ ${p.avg_kml_used} km/L</span>
+              <span class="text-muted tabular-nums">${fmtDist(p.total_km, 1)} @ ${fmtEcon(p.avg_kml_used)}</span>
             </div>
             <div class="grid grid-cols-3 gap-2 tabular-nums">
               <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
@@ -514,6 +556,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
             </div>
           </div>`;
       }
+    } catch {
+      showToast("Network error while calculating trip plan.", "danger");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -537,6 +581,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
           fuel_mode: $("splitMode")?.value || "auto",
         }),
       });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.split) return showToast(j.error || "Split failed.", "danger");
       const sp = j.split;
@@ -552,6 +597,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
           catch { showToast("Copy failed — select text above.", "warning"); }
         });
       }
+    } catch {
+      showToast("Network error while calculating split.", "danger");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -560,6 +607,10 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   // Emergency Card Save
   $("emergencyCardForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to save your Emergency Card.", "info");
+    const submitBtn = e.submitter || $("emergencyCardForm").querySelector("button[type='submit']");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
     const body = {
       rsa_name: "Hyundai Road Side Assistance",
       rsa_phone: $("emRsaPhone")?.value || "",
@@ -571,16 +622,25 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       ice_phone: $("emIcePhone")?.value || "",
       blood_group: $("emBloodGroup")?.value || "",
     };
-    writeLocalJson(EM_KEY, body);
-    const r = await fetch("/api/emergency-card", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.dashboard) {
-      onApplyDashboard(j.dashboard);
-      showToast("Emergency Card saved (cached offline).", "success");
+    try {
+      const r = await fetch("/api/emergency-card", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        writeLocalJson(EM_KEY, j.emergency_card || body);
+        onApplyDashboard(j.dashboard);
+        showToast("Emergency Card saved (cached offline).", "success");
+      } else {
+        showToast(j.error || `Save failed (HTTP ${r.status}).`, "danger");
+      }
+    } catch {
+      showToast("Network error while saving Emergency Card.", "danger");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 

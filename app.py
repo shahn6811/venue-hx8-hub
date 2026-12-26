@@ -1526,8 +1526,14 @@ def api_parking_note_save():
         return jsonify({"ok": True, "parking_note": None, "dashboard": _build_dashboard()})
     note_txt = str(body.get("note") or "").strip()[:240]
     pillar = str(body.get("pillar") or "").strip()[:60]
-    timer_min = int(body.get("timer_min") or 0) if str(body.get("timer_min") or "").strip().isdigit() else 0
+    tm_raw = str(body.get("timer_min") or "").strip()
+    timer_min = int(tm_raw) if (tm_raw.isascii() and tm_raw.isdigit()) else 0
     timer_ends = str(body.get("timer_ends_at") or "").strip() or None
+    if timer_ends:
+        try:
+            datetime.fromisoformat(timer_ends.replace("Z", "+00:00"))
+        except ValueError:
+            return jsonify({"error": "Invalid timer_ends_at ISO timestamp."}), 400
     if timer_min > 0 and not timer_ends:
         timer_ends = (datetime.now(IST) + timedelta(minutes=min(timer_min, 10080))).isoformat()
     payload = {
@@ -1553,14 +1559,21 @@ def api_emergency_card_save():
 @app.post("/api/valet")
 def api_valet_toggle():
     body = request.get_json(silent=True) or {}
-    enable = bool(body.get("enabled"))
+    if not isinstance(body.get("enabled"), bool):
+        return jsonify({"error": "enabled must be a JSON boolean."}), 400
+    enable = body["enabled"]
     dash = _build_dashboard(limit=5)
     latest = dash.get("latest") or {}
     if enable:
+        try:
+            max_spd = max(20, min(160, int(body.get("max_speed_kmh") if body.get("max_speed_kmh") not in (None, "") else 60)))
+            rad_m = max(100, min(10000, int(body.get("radius_m") if body.get("radius_m") not in (None, "") else 500)))
+        except (ValueError, TypeError) as exc:
+            return jsonify({"error": str(exc)}), 400
         cfg = {
             "enabled": True,
-            "max_speed_kmh": max(20, min(160, int(body.get("max_speed_kmh") or 60))),
-            "radius_m": max(100, min(10000, int(body.get("radius_m") or 500))),
+            "max_speed_kmh": max_spd,
+            "radius_m": rad_m,
             "anchor_lat": latest.get("lat"),
             "anchor_lon": latest.get("lon"),
             "anchor_odo_km": latest.get("odometer_km"),
@@ -1582,10 +1595,13 @@ def api_trip_planner():
     body = request.get_json(silent=True) or {}
     try:
         dist = float(body.get("distance_km") or 0)
+        buf = float(body.get("buffer_pct") if body.get("buffer_pct") not in (None, "") else 15.0)
+        if not math.isfinite(dist) or dist <= 0:
+            return jsonify({"error": "Enter distance greater than 0 km."}), 400
+        if not math.isfinite(buf) or buf < 0 or buf > 60:
+            return jsonify({"error": "buffer_pct must be between 0 and 60."}), 400
     except (ValueError, TypeError):
-        return jsonify({"error": "Invalid distance_km."}), 400
-    if dist <= 0:
-        return jsonify({"error": "Enter distance greater than 0 km."}), 400
+        return jsonify({"error": "Invalid distance_km or buffer_pct."}), 400
 
     dash = _build_dashboard(limit=5)
     st = (dash.get("fuelio") or {}).get("stats") or {}
@@ -1598,16 +1614,20 @@ def api_trip_planner():
         tank_capacity_l=float(s.get("tank_capacity_l") or 45.0),
         real_avg_kml=st.get("weighted_avg_kml"),
         last_price_l=st.get("last_fuel_price"),
-        buffer_pct=float(body.get("buffer_pct") or 15.0),
+        buffer_pct=buf,
     )
     stations = []
     if body.get("dest_lat") is not None and body.get("dest_lon") is not None:
+        try:
+            dlat, dlon = _validate_lat_lon(body["dest_lat"], body["dest_lon"])
+        except (ValueError, TypeError) as exc:
+            return jsonify({"error": str(exc)}), 400
         latest = dash.get("latest") or {}
         if latest.get("lat") is not None and latest.get("lon") is not None:
             try:
                 pts = [
                     (float(latest["lat"]), float(latest["lon"])),
-                    (float(body["dest_lat"]), float(body["dest_lon"])),
+                    (dlat, dlon),
                 ]
                 stations = fetch_stations_on_route(pts, buffer_km=3.0)[:10]
             except Exception:
@@ -1618,16 +1638,24 @@ def api_trip_planner():
 @app.post("/api/trips/split")
 def api_trips_split():
     body = request.get_json(silent=True) or {}
+    try:
+        people = max(1, min(20, int(body.get("people") if body.get("people") not in (None, "") else 2)))
+        dist = float(body.get("distance_km") or 0)
+        tolls = float(body.get("extra_tolls_inr") or 0)
+        if not math.isfinite(dist) or dist < 0 or not math.isfinite(tolls) or tolls < 0:
+            raise ValueError("distance_km and extra_tolls_inr must be non-negative finite numbers.")
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
     dash = _build_dashboard(limit=5)
     f = dash.get("fuelio") or {}
     st = f.get("stats") or {}
     res = compute_trip_split(
         title=str(body.get("title") or "Road Trip"),
-        people=int(body.get("people") or 2),
+        people=people,
         start_date=str(body.get("start_date") or ""),
         end_date=str(body.get("end_date") or ""),
-        distance_km=float(body.get("distance_km") or 0),
-        extra_tolls_inr=float(body.get("extra_tolls_inr") or 0),
+        distance_km=dist,
+        extra_tolls_inr=tolls,
         fuel_mode=str(body.get("fuel_mode") or "auto"),
         refuels=f.get("refuels") or [],
         costs=f.get("costs") or [],
