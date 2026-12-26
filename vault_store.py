@@ -168,10 +168,22 @@ class CarSuperAppStore:
     # OBD-II Companion Samples (ELM327 / Torque Pro / Car Scanner)
     # ------------------------------------------------------------------
     def record_obd_sample(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        def _f(k: str) -> Optional[float]:
+        def _f(k: str, lo: Optional[float] = None, hi: Optional[float] = None) -> Optional[float]:
             v = payload.get(k)
-            return float(v) if v not in (None, "") else None
+            if v in (None, ""):
+                return None
+            f = float(v)
+            if not math.isfinite(f):
+                raise ValueError(f"{k} must be a finite number.")
+            if lo is not None and f < lo:
+                raise ValueError(f"{k} must be >= {lo}.")
+            if hi is not None and f > hi:
+                raise ValueError(f"{k} must be <= {hi}.")
+            return f
         ts = str(payload.get("recorded_at") or _now_str()).strip()[:19].replace("T", " ")
+        if _parse_dt(ts) is None:
+            raise ValueError("recorded_at must be a valid YYYY-MM-DD HH:MM:SS timestamp.")
+        secret_keys = {"password", "token", "vin", "passcode", "api_key", "authorization"}
         with self._lock, self.db.connect() as conn:
             cur = conn.execute(
                 """
@@ -181,10 +193,13 @@ class CarSuperAppStore:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    int(payload.get("vehicle_id") or 1), ts, _f("rpm"), _f("speed_kmh"),
-                    _f("coolant_c"), _f("throttle_pct"), _f("engine_load_pct"), _f("intake_c"),
-                    _f("voltage_v"), _f("fuel_trim_pct"), _f("maf_gs"),
-                    json.dumps({k: v for k, v in payload.items() if k not in ("password", "token", "vin")}),
+                    int(payload.get("vehicle_id") or 1), ts,
+                    _f("rpm", 0.0, 12000.0), _f("speed_kmh", 0.0, 350.0),
+                    _f("coolant_c", -40.0, 200.0), _f("throttle_pct", 0.0, 100.0),
+                    _f("engine_load_pct", 0.0, 100.0), _f("intake_c", -40.0, 150.0),
+                    _f("voltage_v", 0.0, 30.0), _f("fuel_trim_pct", -100.0, 100.0),
+                    _f("maf_gs", 0.0, 1000.0),
+                    json.dumps({k: v for k, v in payload.items() if str(k).lower() not in secret_keys}),
                 ),
             )
             return {"ok": True, "id": cur.lastrowid, "recorded_at": ts}

@@ -1455,6 +1455,10 @@ class FuelioStore:
         if not title:
             raise ValueError("Reminder title required.")
         due_odo = _opt_nonneg(payload, "due_odo_km")
+        due_date = (payload.get("due_date") or "").strip() or None
+        if due_date is not None and _parse_dt(f"{due_date[:10]} 00:00:00") is None:
+            raise ValueError("due_date must be a valid YYYY-MM-DD date.")
+        due_date = due_date[:10] if due_date else None
         with self._lock, self._connect() as conn:
             if reminder_id is not None:
                 cur = conn.execute(
@@ -1465,8 +1469,7 @@ class FuelioStore:
                     """,
                     (
                         title, payload.get("category") or "Service",
-                        due_odo,
-                        (payload.get("due_date") or "").strip() or None,
+                        due_odo, due_date,
                         max(0, int(payload["repeat_km"])) if payload.get("repeat_km") not in (None, "") else 0,
                         max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0,
                         1 if payload.get("completed") in (True, 1, "1", "true") else 0,
@@ -1485,8 +1488,7 @@ class FuelioStore:
                     """,
                     (
                         int(payload.get("vehicle_id") or 1), title, payload.get("category") or "Service",
-                        due_odo,
-                        (payload.get("due_date") or "").strip() or None,
+                        due_odo, due_date,
                         max(0, int(payload["repeat_km"])) if payload.get("repeat_km") not in (None, "") else 0,
                         max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0,
                         (payload.get("notes") or "").strip() or None,

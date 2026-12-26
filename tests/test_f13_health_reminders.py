@@ -1,0 +1,54 @@
+"""Comprehensive F-13 Health, OBD-II Ingestion & Unified Reminders tests."""
+
+import json
+
+import app as hub_app
+from db_manager import DatabaseManager
+from fuelio_store import FuelioStore
+from telemetry_store import TelemetryStore
+from vault_store import CarSuperAppStore
+
+
+def test_f13_obd_bounds_secret_strip_and_reminder_maintenance_validation(tmp_path, monkeypatch):
+    import telemetry_store as ts_mod
+    monkeypatch.setattr(ts_mod, "LEGACY_DESKTOP_JSON_FILE", tmp_path / "missing.json")
+    monkeypatch.setattr(ts_mod, "LEGACY_JSONL_FILE", tmp_path / "missing.jsonl")
+    db_path = tmp_path / "f13.db"
+    ts = TelemetryStore(db_path)
+    fs = FuelioStore(db_path)
+    dm = DatabaseManager(db_path)
+    vs = CarSuperAppStore(dm)
+    monkeypatch.setattr(hub_app, "store", ts)
+    monkeypatch.setattr(hub_app, "fuelio", fs)
+    monkeypatch.setattr(hub_app, "db_mgr", dm)
+    monkeypatch.setattr(hub_app, "vault", vs)
+    client = hub_app.app.test_client()
+
+    # OBD-II rejects negative RPM, out-of-range voltage, bad timestamp
+    assert client.post("/api/obd/push", json={"rpm": -50}).status_code == 400
+    assert client.post("/api/obd/push", json={"voltage_v": 99}).status_code == 400
+    assert client.post("/api/obd/push", json={"recorded_at": "bad-ts", "rpm": 800}).status_code == 400
+
+    # Valid OBD-II push strips sensitive keys case-insensitively from raw_json
+    r_obd = client.post("/api/obd/push", json={
+        "rpm": 1450, "coolant_c": 88.5, "voltage_v": 14.1,
+        "API_KEY": "secret123", "Authorization": "Bearer xyz", "Passcode": "9999",
+    })
+    assert r_obd.status_code == 201
+    sample = client.get("/api/obd").get_json()["latest"]
+    raw_txt = sample["raw_json"]
+    assert "secret123" not in raw_txt
+    assert "Bearer xyz" not in raw_txt
+    assert "9999" not in raw_txt
+    assert json.loads(raw_txt)["rpm"] == 1450
+
+    # Maintenance rejects negative last_service_km
+    assert client.patch("/api/maintenance", json={"item_name": "Engine Oil", "last_service_km": -10}).status_code == 400
+
+    # Reminder rejects bad due_date; valid create + delete works
+    assert client.post("/api/reminders", json={"title": "Service", "due_date": "99-99-9999"}).status_code == 400
+    r_rem = client.post("/api/reminders", json={"title": "Oil Change", "category": "Service", "due_date": "2027-05-01"})
+    assert r_rem.status_code == 201
+    rid = r_rem.get_json()["reminder"]["id"]
+    assert client.delete(f"/api/reminders/{rid}").status_code == 200
+    assert client.delete(f"/api/reminders/{rid}").status_code == 404

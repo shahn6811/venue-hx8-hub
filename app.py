@@ -1360,7 +1360,10 @@ def api_maintenance_update():
     if not item_name or body.get("last_service_km") is None:
         return jsonify({"error": "item_name and last_service_km are required."}), 400
     try:
-        if not store.update_maintenance_baseline(item_name, float(body["last_service_km"])):
+        km = float(body["last_service_km"])
+        if not math.isfinite(km) or km < 0:
+            raise ValueError("last_service_km must be a non-negative finite number.")
+        if not store.update_maintenance_baseline(item_name, km):
             return jsonify({"error": "Maintenance item not found."}), 404
         return jsonify({"ok": True, "dashboard": _build_dashboard()})
     except (ValueError, TypeError) as exc:

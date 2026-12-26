@@ -1164,7 +1164,8 @@ function renderHealth() {
     const names = [["front_left", "Front Left (Passenger)"], ["front_right", "Front Right (Driver)"], ["rear_left", "Rear Left"], ["rear_right", "Rear Right"]];
     $("doorsWindowsGrid").innerHTML = [...names.map(([k, l]) => {
       const d = doors[k] || {}, w = wins[k] || {};
-      return statusTile(l, `${d.open ? "OPEN" : "Closed"} · ${d.locked === undefined ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${w.open || w.level > 0 ? w.level + "%" : "Shut"}`);
+      const winTxt = w.level != null && w.level > 0 ? `${w.level}%` : (w.open ? "Open" : "Shut");
+      return statusTile(l, `${d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${winTxt}`);
     }), statusTile("Trunk", latest.trunk_open ? "OPEN" : "Closed", !latest.trunk_open), statusTile("Hood", latest.hood_open ? "OPEN" : "Closed", !latest.hood_open), statusTile("Sunroof", latest.sunroof_open ? "OPEN" : "Closed", !latest.sunroof_open), statusTile("Air Purifier", latest.air_cleaning ? "Active" : "Standby", true, latest.fine_dust_pm ? `PM ${latest.fine_dust_pm}` : "Off")].join("");
     const t = latest.tires || {}, obd = state.data.obd;
     const sysTiles = [
@@ -1173,27 +1174,57 @@ function renderHealth() {
       statusTile("Oil", latest.oil_level_warning ? "LOW" : "OK", !latest.oil_level_warning), statusTile("Brake Fluid", latest.brake_fluid_warning ? "LOW" : "OK", !latest.brake_fluid_warning),
       statusTile("Washer", latest.washer_fluid_low ? "LOW" : "OK", !latest.washer_fluid_low), statusTile("Key FOB", latest.fob_low_battery ? "LOW" : "OK", !latest.fob_low_battery),
     ];
-    if (obd?.count) sysTiles.push(statusTile("OBD-II", `${obd.count} pts`, true, obd.latest?.voltage_v ? `${obd.latest.voltage_v}V` : "Live"));
+    if (obd?.count) sysTiles.push(statusTile("OBD-II", `${obd.count} pts`, true, obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
     $("systemsHealthGrid").innerHTML = sysTiles.join("");
+  } else {
+    $("doorsWindowsGrid").innerHTML = '<div class="text-muted col-span-2 py-4 text-center">Waiting for vehicle telemetry…</div>';
+    $("systemsHealthGrid").innerHTML = '<div class="text-muted col-span-2 sm:col-span-3 py-4 text-center">Waiting for vehicle telemetry…</div>';
   }
   const rems = state.data.fuelio.reminders || [];
-  $("unifiedRemindersGrid").innerHTML = rems.map((r) => `
+  $("unifiedRemindersGrid").innerHTML = rems.length ? rems.map((r) => `
     <div class="card-subtle p-3.5 space-y-1.5" style="border-color:${r.status === "overdue" ? "var(--danger-border)" : r.status === "due_soon" ? "var(--warn-border)" : "var(--border)"}">
       <div class="flex justify-between items-start gap-2">
         <div><div class="font-semibold text-primary">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide">${esc(r.category)} · ${esc(r.source)}</div></div>
-        ${r.source === "custom" ? `<button data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>` : r.source === "bluelink" ? `<button data-maint-reset="${esc(r.title)}" class="btn btn-sm">Set Serviced</button>` : ""}
+        ${r.source === "custom" ? `<button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>` : r.source === "bluelink" ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm">Set Serviced</button>` : ""}
       </div>
-      <div class="text-[11px] tabular-nums text-secondary">${r.remaining_km !== null ? (r.remaining_km <= 0 ? `Overdue ${fmtDist(Math.abs(r.remaining_km), 0)}` : `Due in ${fmtDist(r.remaining_km, 0)}`) : ""}${r.remaining_days !== null ? ` · ${r.remaining_days}d` : ""}</div>
-    </div>`).join("");
+      <div class="text-[11px] tabular-nums text-secondary">${r.remaining_km != null ? (r.remaining_km <= 0 ? `Overdue ${fmtDist(Math.abs(r.remaining_km), 0)}` : `Due in ${fmtDist(r.remaining_km, 0)}`) : ""}${r.remaining_days != null ? `${r.remaining_km != null ? " · " : ""}${r.remaining_days}d` : ""}</div>
+    </div>`).join("") : '<div class="text-muted col-span-2 py-4 text-center">No reminders yet — add one or load India defaults.</div>';
   $("unifiedRemindersGrid").querySelectorAll("[data-del-rem]").forEach((b) => b.onclick = async () => {
-    const r = await fetch(`/api/reminders/${b.dataset.delRem}`, { method: "DELETE" });
-    if (r.ok) applyDashboard((await r.json()).dashboard);
+    if (demoMode) return showToast("Exit Demo Mode to delete reminders.", "info");
+    if (!confirm("Move this reminder to Trash? (Recoverable from Trash)")) return;
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const r = await fetch(`/api/reminders/${b.dataset.delRem}`, { method: "DELETE" });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Reminder moved to Trash.", "info"); }
+      else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while deleting reminder.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
   $("unifiedRemindersGrid").querySelectorAll("[data-maint-reset]").forEach((b) => b.onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to update service baselines.", "info");
     const val = prompt(`Odometer (km) when "${b.dataset.maintReset}" was serviced:`, String(state.data.latest?.odometer_km ?? 0));
     if (val === null) return;
-    const r = await fetch("/api/maintenance", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ item_name: b.dataset.maintReset, last_service_km: Number(val) }) });
-    if (r.ok) { applyDashboard((await r.json()).dashboard); showToast("Service baseline updated.", "success"); }
+    const km = Number(val);
+    if (!Number.isFinite(km) || km < 0) return showToast("Enter a valid non-negative odometer value.", "warning");
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/maintenance", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ item_name: b.dataset.maintReset, last_service_km: km }) });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Service baseline updated.", "success"); }
+      else showToast(j.error || `Update failed (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while updating service baseline.", "danger");
+    } finally {
+      b.disabled = false;
+    }
   });
   $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v) => `
     <div class="card-subtle p-4 flex justify-between items-start gap-2">
@@ -2176,17 +2207,36 @@ function wireEvents() {
     showToast("Venue spec 33/33/32/32 PSI applied.", "info");
   });
   $("seedRemindersBtn")?.addEventListener("click", async () => {
-    const r = await fetch("/api/reminders/seed-defaults", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vehicle_id: Number(state.vehicleId || 1) }) });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast(`Loaded ${j.added ?? 0} default reminder(s).`, "success"); }
-    else showToast(j.error || "Could not seed reminders.", "danger");
+    if (demoMode) return showToast("Exit Demo Mode to seed reminders.", "info");
+    const btn = $("seedRemindersBtn");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/reminders/seed-defaults", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vehicle_id: Number(state.vehicleId || 1) }) });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast(`Loaded ${j.added ?? 0} default reminder(s).`, "success"); }
+      else showToast(j.error || "Could not seed reminders.", "danger");
+    } catch {
+      showToast("Network error while seeding reminders.", "danger");
+    } finally {
+      btn.disabled = false;
+    }
   });
   $("reminderForm").onsubmit = async (e) => {
     e.preventDefault();
-    const res = await smartWrite("/api/reminders", "POST", { title: $("remTitle").value, category: $("remCategory").value, due_odo_km: $("remDueOdo").value || null, due_date: $("remDueDate").value || null, repeat_km: $("remRepKm").value || 0, repeat_months: $("remRepMo").value || 0, notes: $("remNotes").value }, showToast);
-    if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not create reminder.", "danger"); return; }
-    $("reminderForm").reset();
-    if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Reminder created.", "success"); }
+    if (demoMode) return showToast("Exit Demo Mode to save real reminders.", "info");
+    const submitBtn = e.submitter || $("reminderForm").querySelector("button[type='submit']");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await smartWrite("/api/reminders", "POST", { vehicle_id: state.vehicleId || 1, title: $("remTitle").value.trim(), category: $("remCategory").value, due_odo_km: $("remDueOdo").value !== "" ? $("remDueOdo").value : null, due_date: $("remDueDate").value || null, repeat_km: $("remRepKm").value || 0, repeat_months: $("remRepMo").value || 0, notes: $("remNotes").value }, showToast);
+      if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not create reminder.", "danger"); return; }
+      $("reminderForm").reset();
+      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Reminder created.", "success"); }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   };
   $("openAddVehicleBtn").onclick = () => {
     $("vehEditId").value = "";
@@ -2198,14 +2248,26 @@ function wireEvents() {
   $("closeVehicleModalBtn").onclick = () => $("vehicleModal").classList.add("hidden");
   $("vehicleForm").onsubmit = async (e) => {
     e.preventDefault();
-    const vid = $("vehEditId").value;
-    const r = await fetch(vid ? `/api/vehicles/${vid}` : "/api/vehicles", {
-      method: vid ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: $("vehName").value, make: $("vehMake").value, model: $("vehModel").value, year: Number($("vehYear").value), plate: $("vehPlate").value, tank_capacity_l: Number($("vehTank").value) }),
-    });
-    if (r.ok) { $("vehicleModal").classList.add("hidden"); $("vehicleForm").reset(); $("vehEditId").value = ""; applyDashboard((await r.json()).dashboard); showToast(vid ? "Vehicle updated." : "Vehicle added.", "success"); }
-    else { const j = await r.json().catch(() => ({})); showToast(j.error || "Vehicle save failed.", "danger"); }
+    if (demoMode) return showToast("Exit Demo Mode to edit vehicles.", "info");
+    const submitBtn = e.submitter || $("vehicleForm").querySelector("button[type='submit']");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const vid = $("vehEditId").value;
+      const r = await fetch(vid ? `/api/vehicles/${vid}` : "/api/vehicles", {
+        method: vid ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: $("vehName").value.trim(), make: $("vehMake").value.trim(), model: $("vehModel").value.trim(), year: Number($("vehYear").value), plate: $("vehPlate").value.trim(), tank_capacity_l: Number($("vehTank").value) }),
+      });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { $("vehicleModal").classList.add("hidden"); $("vehicleForm").reset(); $("vehEditId").value = ""; applyDashboard(j.dashboard); showToast(vid ? "Vehicle updated." : "Vehicle added.", "success"); }
+      else showToast(j.error || `Vehicle save failed (HTTP ${r.status}).`, "danger");
+    } catch {
+      showToast("Network error while saving vehicle.", "danger");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   };
 
   $("importFuelioBtn").onclick = async () => {
