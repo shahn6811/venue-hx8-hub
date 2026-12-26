@@ -142,7 +142,9 @@ def test_idempotency_csp_and_no_query_key(monkeypatch):
     assert html_resp.status_code == 200
     csp = html_resp.headers.get("Content-Security-Policy", "")
     assert "unsafe-eval" not in csp
-    assert "tailwind.built.css" in html_resp.get_data(as_text=True)
+    html_text = html_resp.get_data(as_text=True)
+    assert "tailwind.built.css" in html_text
+    assert html_text.index("styles.css") < html_text.index("tailwind.built.css")
 
     # app_meta explicitly discloses single Bluelink vehicle scope
     dash = c.get("/api/dashboard", headers={"Authorization": f"Bearer {tok}"}).get_json()

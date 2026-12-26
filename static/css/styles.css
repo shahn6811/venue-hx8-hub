@@ -115,7 +115,7 @@
 
 * { box-sizing: border-box; }
 
-html, body {
+html, html body {
   margin: 0;
   padding: 0;
   overflow-x: hidden;
@@ -1010,6 +1010,17 @@ section[id^="tab-"]:not(.hidden) {
     background: var(--border-strong);
     margin: 8px auto 0;
   }
+}
+
+.modal-backdrop.hidden,
+.freshness-popover.hidden,
+.demo-ribbon.hidden,
+.privacy-active-banner.hidden,
+.mobile-bottom-nav.hidden,
+.badge.hidden,
+.btn.hidden,
+.icon-btn.hidden {
+  display: none;
 }
 
 @media print {
