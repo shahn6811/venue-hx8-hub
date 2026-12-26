@@ -1406,13 +1406,27 @@ def api_features_get():
 @app.post("/api/features")
 def api_features_update():
     body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "JSON object body required."}), 400
     current = get_feature_flags(store.get_runtime_meta)
-    patch = body.get("flags") if isinstance(body.get("flags"), dict) else body
-    if "key" in body and "enabled" in body:
-        patch = {str(body["key"]): bool(body["enabled"])}
+    if "key" in body or "enabled" in body:
+        key = str(body.get("key") or "")
+        en = body.get("enabled")
+        if key not in current:
+            return jsonify({"error": f"Unknown feature flag: {key}"}), 400
+        if not isinstance(en, bool):
+            return jsonify({"error": "enabled must be a JSON boolean."}), 400
+        patch = {key: en}
+    else:
+        patch = body.get("flags") if isinstance(body.get("flags"), dict) else body
+        if not isinstance(patch, dict):
+            return jsonify({"error": "flags must be a JSON object."}), 400
+        for k, v in patch.items():
+            if k in current and not isinstance(v, bool):
+                return jsonify({"error": f"Flag '{k}' must be a JSON boolean."}), 400
     for k, v in patch.items():
         if k in current:
-            current[k] = bool(v)
+            current[k] = v
     saved = normalize_flags(current)
     store.set_runtime_meta("feature_flags", saved)
     return jsonify({

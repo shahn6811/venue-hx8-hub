@@ -257,18 +257,31 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
       cb.onchange = async () => {
         const key = cb.dataset.toggleFlag;
         const enabled = cb.checked;
-        const r = await fetch("/api/features", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key, enabled }),
-        });
-        const j = await r.json().catch(() => ({}));
-        if (r.ok && j.dashboard) {
-          onApplyDashboard(j.dashboard);
-          showToast(`${enabled ? "Enabled" : "Disabled"} ${key.replace(/_/g, " ")} (Web + Mobile synced).`, "success");
-        } else {
+        if (state.data?.demo_mode) {
           cb.checked = !enabled;
-          showToast(j.error || "Could not update flag.", "danger");
+          return showToast("Exit Demo Mode to modify live feature flags.", "info");
+        }
+        cb.disabled = true;
+        try {
+          const r = await fetch("/api/features", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ key, enabled }),
+          });
+          if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.dashboard) {
+            onApplyDashboard(j.dashboard);
+            showToast(`${enabled ? "Enabled" : "Disabled"} ${key.replace(/_/g, " ")} (Web + Mobile synced).`, "success");
+          } else {
+            cb.checked = !enabled;
+            showToast(j.error || `Could not update flag (HTTP ${r.status}).`, "danger");
+          }
+        } catch {
+          cb.checked = !enabled;
+          showToast("Network error while updating flag.", "danger");
+        } finally {
+          cb.disabled = false;
         }
       };
     });

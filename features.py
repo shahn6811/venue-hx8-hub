@@ -162,8 +162,8 @@ def normalize_flags(raw: Any) -> Dict[str, bool]:
     merged = dict(DEFAULT_FEATURE_FLAGS)
     if isinstance(raw, dict):
         for k, v in raw.items():
-            if k in VALID_FEATURE_KEYS:
-                merged[k] = bool(v)
+            if k in VALID_FEATURE_KEYS and isinstance(v, bool):
+                merged[k] = v
     return merged
 
 
