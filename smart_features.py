@@ -168,9 +168,10 @@ def parse_fastag_sms(raw_text: str) -> Dict[str, Any]:
 
     low = text.lower()
     is_fastag = any(k in low for k in ("fastag", "toll", "plaza", "nhai", "etc", "ihmcl"))
-    is_credit = any(k in low for k in ("recharged", "credited", "topup", "top-up", "refund", "reversed"))
+    is_non_debit_event = any(k in low for k in ("refund", "reversed", "reversal", "declined", "failed", "unsuccessful"))
+    is_credit = any(k in low for k in ("recharged", "credited", "topup", "top-up"))
     is_debit = any(k in low for k in ("debited", "deducted", "paid", "spent", "crossed", "toll fee", "used at"))
-    if not is_fastag or (is_credit and not is_debit):
+    if not is_fastag or is_non_debit_event or (is_credit and not is_debit) or not is_debit:
         return {"ok": True, "is_debit": False, "reason": "Not a FASTag toll debit message."}
 
     amount = _extract_amount(text)

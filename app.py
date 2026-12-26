@@ -1447,10 +1447,20 @@ def api_receipt_parse():
     return jsonify(res)
 
 
+def _external_base_url() -> str:
+    base = request.host_url.rstrip("/")
+    if base.startswith("http://") and (
+        request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+        or os.environ.get("VERCEL")
+    ):
+        base = "https://" + base[len("http://"):]
+    return base
+
+
 @app.get("/api/webhooks/fastag/config")
 def api_fastag_config():
     key = str(store.get_runtime_meta("fastag_webhook_key", "") or "")
-    base = request.host_url.rstrip("/")
+    base = _external_base_url()
     return jsonify({
         "configured": bool(key),
         "key": key,
@@ -1462,7 +1472,7 @@ def api_fastag_config():
 def api_fastag_rotate_key():
     key = secrets.token_urlsafe(18)
     store.set_runtime_meta("fastag_webhook_key", key)
-    base = request.host_url.rstrip("/")
+    base = _external_base_url()
     return jsonify({
         "ok": True,
         "key": key,
@@ -1473,11 +1483,12 @@ def api_fastag_rotate_key():
 @app.post("/api/webhooks/fastag")
 def api_fastag_webhook():
     stored_key = str(store.get_runtime_meta("fastag_webhook_key", "") or "").strip()
-    body = request.get_json(silent=True) or {}
+    raw_body = request.get_json(silent=True)
+    body = raw_body if isinstance(raw_body, dict) else {}
     provided_key = (
         request.headers.get("X-Fastag-Key", "").strip()
         or request.args.get("key", "").strip()
-        or str(body.get("key") or "").strip()
+        or str(body.get("key") or request.form.get("key") or "").strip()
     )
     authorized = _has_valid_api_token() or bool(session.get("venue_auth")) or (
         stored_key and provided_key and hmac.compare_digest(provided_key, stored_key)
@@ -1485,7 +1496,11 @@ def api_fastag_webhook():
     if not authorized:
         return jsonify({"ok": False, "error": "Unauthorized — provide valid Bearer token or FASTag webhook key."}), 401
 
-    raw_text = str(body.get("text") or body.get("sms") or body.get("message") or request.form.get("text") or "")
+    raw_text = str(
+        body.get("text") or body.get("sms") or body.get("message")
+        or request.form.get("text") or request.form.get("sms") or request.form.get("message")
+        or ""
+    )[:2000]
     parsed = parse_fastag_sms(raw_text)
     if not parsed.get("ok"):
         return jsonify(parsed), 400

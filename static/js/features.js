@@ -476,10 +476,13 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
 
   // FASTag webhook key, copy & test
   $("fastagRotateKeyBtn")?.addEventListener("click", async () => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to rotate FASTag webhook key.", "info");
     const btn = $("fastagRotateKeyBtn");
+    if (btn?.disabled) return;
     if (btn) btn.disabled = true;
     try {
       const r = await fetch("/api/webhooks/fastag/rotate-key", { method: "POST" });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok) {
         fastagUrlLoaded = true;
@@ -489,6 +492,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       } else {
         showToast(j.error || "Could not generate key.", "danger");
       }
+    } catch {
+      showToast("Network error while rotating FASTag key.", "danger");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -504,21 +509,32 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     }
   });
   $("fastagTestBtn")?.addEventListener("click", async () => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to test FASTag webhook.", "info");
     const txt = ($("fastagSampleSms")?.value || "").trim();
     if (!txt) return showToast("Paste a sample FASTag debit SMS first.", "warning");
-    const r = await fetch("/api/webhooks/fastag", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: txt }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok) {
-      showToast(j.saved ? `Logged ${fmtINR(j.parsed?.amount)} (${j.parsed?.plaza})!` : (j.duplicate ? "Duplicate SMS skipped." : (j.reason || "Not a toll debit.")), j.saved ? "success" : "info");
-      if (j.saved) {
-        const dashR = await fetch("/api/dashboard?limit=300");
-        if (dashR.ok) onApplyDashboard(await dashR.json());
-      }
-    } else showToast(j.error || "Webhook test failed.", "danger");
+    const btn = $("fastagTestBtn");
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/webhooks/fastag", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: txt }),
+      });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) {
+        showToast(j.saved ? `Logged ${fmtINR(j.parsed?.amount)} (${j.parsed?.plaza})!` : (j.duplicate ? "Duplicate SMS skipped." : (j.reason || "Not a toll debit.")), j.saved ? "success" : "info");
+        if (j.saved) {
+          const dashR = await fetch("/api/dashboard?limit=300");
+          if (dashR.ok) onApplyDashboard(await dashR.json());
+        }
+      } else showToast(j.error || "Webhook test failed.", "danger");
+    } catch {
+      showToast("Network error while testing FASTag webhook.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   // Pre-Trip Range Planner
