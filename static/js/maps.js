@@ -197,7 +197,7 @@ export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps) {
     const sIdx = snaps.length ? Math.min(snaps.length - 1, Math.round(pct * (snaps.length - 1))) : -1;
     if (sIdx >= 0) {
       const s = snaps[sIdx];
-      labelEl.textContent = `${s.vehicle_time.slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
+      labelEl.textContent = `${String(s.vehicle_time || "").slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
     } else {
       labelEl.textContent = `Point ${idx + 1} / ${routePoints.length}`;
     }

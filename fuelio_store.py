@@ -1341,23 +1341,36 @@ class FuelioStore:
             return dict(conn.execute("SELECT * FROM cost_categories WHERE id = ?", (nxt,)).fetchone())
 
     def save_external_trip(self, payload: Dict[str, Any], trip_id: Optional[int] = None) -> Dict[str, Any]:
-        start_time = str(payload.get("start_time") or _now_str()).strip()
-        end_time = str(payload.get("end_time") or start_time).strip()
-        if len(start_time) == 16:
-            start_time += ":00"
-        if len(end_time) == 16:
-            end_time += ":00"
-        dist_km = _opt_nonneg(payload, "distance_km") or 0.0
-        dur_min = _opt_nonneg(payload, "duration_min") or 0.0
-        cost = _opt_nonneg(payload, "trip_cost") or 0.0
-        max_spd = _opt_nonneg(payload, "max_speed_kmh")
-        cat_id = int(payload["category_id"]) if payload.get("category_id") not in (None, "") else 1
-        title = (payload.get("title") or payload.get("label") or "Manual Drive").strip()
-        avg_spd = round(dist_km / (dur_min / 60.0), 1) if dur_min >= 1.0 else None
-
         with self._lock, self._connect() as conn:
             if trip_id is not None:
-                cur = conn.execute(
+                existing = conn.execute("SELECT * FROM external_trips WHERE id = ? AND deleted_at IS NULL", (trip_id,)).fetchone()
+                if not existing:
+                    raise LookupError("Trip record not found.")
+                start_raw = payload["start_time"] if payload.get("start_time") not in (None, "") else existing["start_time"]
+                end_raw = payload["end_time"] if payload.get("end_time") not in (None, "") else existing["end_time"]
+                start_time = str(start_raw or _now_str()).strip()
+                end_time = str(end_raw or start_time).strip()
+                if len(start_time) == 16:
+                    start_time += ":00"
+                if len(end_time) == 16:
+                    end_time += ":00"
+                if _parse_dt(start_time) is None or _parse_dt(end_time) is None:
+                    raise ValueError("start_time and end_time must be valid YYYY-MM-DD HH:MM:SS timestamps.")
+                dist_km = _opt_nonneg(payload, "distance_km") if "distance_km" in payload else existing["distance_km"]
+                dur_min = _opt_nonneg(payload, "duration_min") if "duration_min" in payload else existing["duration_min"]
+                cost = _opt_nonneg(payload, "trip_cost") if "trip_cost" in payload else existing["trip_cost"]
+                max_spd = _opt_nonneg(payload, "max_speed_kmh") if "max_speed_kmh" in payload else existing["max_speed_kmh"]
+                cat_id = int(payload["category_id"]) if payload.get("category_id") not in (None, "") else (existing["category_id"] or 1)
+                title = (payload.get("title") if payload.get("title") not in (None, "") else (payload.get("label") if payload.get("label") not in (None, "") else existing["title"])).strip()
+                label = (payload.get("label") if payload.get("label") not in (None, "") else existing["label"] or title).strip()
+                notes = payload["notes"] if "notes" in payload else existing["notes"]
+                start_name = payload["start_name"] if "start_name" in payload else existing["start_name"]
+                end_name = payload["end_name"] if "end_name" in payload else existing["end_name"]
+                if "distance_km" in payload or "duration_min" in payload:
+                    avg_spd = round((dist_km or 0.0) / (dur_min / 60.0), 1) if (dur_min or 0.0) >= 1.0 else None
+                else:
+                    avg_spd = existing["avg_speed_kmh"]
+                conn.execute(
                     """
                     UPDATE external_trips SET title=?, label=?, notes=?, start_name=?, end_name=?,
                         start_time=?, end_time=?, distance_km=?, duration_min=?, avg_speed_kmh=?,
@@ -1365,16 +1378,38 @@ class FuelioStore:
                     WHERE id=? AND deleted_at IS NULL
                     """,
                     (
-                        title, payload.get("label") or title, payload.get("notes"),
-                        payload.get("start_name"), payload.get("end_name"), start_time, end_time,
-                        round(dist_km, 2), round(dur_min, 1), avg_spd,
-                        max_spd, round(cost, 2), cat_id, trip_id,
+                        title, label, notes,
+                        start_name, end_name, start_time, end_time,
+                        round(dist_km, 2) if dist_km is not None else 0.0,
+                        round(dur_min, 1) if dur_min is not None else 0.0,
+                        avg_spd, max_spd,
+                        round(cost, 2) if cost is not None else 0.0,
+                        cat_id, trip_id,
                     ),
                 )
-                if cur.rowcount == 0:
-                    raise LookupError("Trip record not found.")
                 tid = trip_id
             else:
+                start_time = str(payload.get("start_time") or _now_str()).strip()
+                end_time = str(payload.get("end_time") or start_time).strip()
+                if len(start_time) == 16:
+                    start_time += ":00"
+                if len(end_time) == 16:
+                    end_time += ":00"
+                if _parse_dt(start_time) is None or _parse_dt(end_time) is None:
+                    raise ValueError("start_time and end_time must be valid YYYY-MM-DD HH:MM:SS timestamps.")
+                dist_km = _opt_nonneg(payload, "distance_km") or 0.0
+                dur_min = _opt_nonneg(payload, "duration_min") or 0.0
+                cost = _opt_nonneg(payload, "trip_cost") or 0.0
+                max_spd = _opt_nonneg(payload, "max_speed_kmh")
+                s_lat = _opt_coord(payload, "start_lat", -90.0, 90.0)
+                s_lon = _opt_coord(payload, "start_lon", -180.0, 180.0)
+                e_lat = _opt_coord(payload, "end_lat", -90.0, 90.0)
+                e_lon = _opt_coord(payload, "end_lon", -180.0, 180.0)
+                cat_id = int(payload["category_id"]) if payload.get("category_id") not in (None, "") else 1
+                title = (payload.get("title") or payload.get("label") or "Manual Drive").strip()
+                if not title:
+                    raise ValueError("Trip title required.")
+                avg_spd = round(dist_km / (dur_min / 60.0), 1) if dur_min >= 1.0 else None
                 cur = conn.execute(
                     """
                     INSERT INTO external_trips (
@@ -1387,8 +1422,7 @@ class FuelioStore:
                     (
                         int(payload.get("vehicle_id") or 1), title, title, payload.get("notes"),
                         payload.get("start_name"), payload.get("end_name"),
-                        payload.get("start_lat"), payload.get("start_lon"),
-                        payload.get("end_lat"), payload.get("end_lon"),
+                        s_lat, s_lon, e_lat, e_lon,
                         start_time, end_time, round(dist_km, 2), round(dur_min, 1), avg_spd,
                         max_spd, round(cost, 2), cat_id, f"manual:{uuid.uuid4()}",
                     ),
@@ -1398,7 +1432,7 @@ class FuelioStore:
 
     def get_external_trip(self, trip_id: int) -> Optional[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            r = conn.execute("SELECT * FROM external_trips WHERE id = ?", (trip_id,)).fetchone()
+            r = conn.execute("SELECT * FROM external_trips WHERE id = ? AND deleted_at IS NULL", (trip_id,)).fetchone()
             if not r:
                 return None
             d = dict(r)

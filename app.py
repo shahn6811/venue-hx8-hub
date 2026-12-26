@@ -779,7 +779,7 @@ def api_trips_compare():
         if ":" not in spec:
             return None
         src, rid = spec.split(":", 1)
-        if not rid.isdigit():
+        if not (rid.isascii() and rid.isdigit()):
             return None
         d = fuelio.get_external_trip(int(rid)) if src != "bluelink" else store.get_journey_detail(int(rid))
         if d:
