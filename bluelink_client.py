@@ -426,6 +426,30 @@ class BluelinkClient:
             pass
         return self._cached_maintenance
 
+    def _fetch_location_safe(self, api: Any, token: Any, vehicle: Any, ccs2: int) -> Optional[Dict[str, Any]]:
+        """Fetch /location/park with an explicit timeout and safe metadata-only logging."""
+        url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/location/park"
+        headers = api._get_authenticated_headers(token, ccs2)
+        try:
+            resp = api.session.get(url, headers=headers, timeout=15)
+            if resp.status_code != 200:
+                logger.warning("Hyundai /location/park returned HTTP %s", resp.status_code)
+                return None
+            data = resp.json()
+            if not isinstance(data, dict):
+                return None
+            res_msg = data.get("resMsg")
+            if isinstance(res_msg, dict) and _dig(res_msg, "coord", "lat") is not None:
+                return res_msg
+            logger.warning(
+                "Hyundai /location/park omitted coord.lat (keys=%s, retCode=%s, resCode=%s)",
+                sorted(data.keys()), data.get("retCode") or "none", data.get("resCode") or "none",
+            )
+            return None
+        except Exception as exc:
+            logger.warning("Hyundai /location/park failed (%s)", type(exc).__name__)
+            return None
+
     def _safe_ccs2_call(self, vm: VehicleManager, vehicle: Any, force: bool) -> None:
         """
         Directly invoke Hyundai India CCS2 endpoints with strict envelope validation.
@@ -467,8 +491,11 @@ class BluelinkClient:
 
         if isinstance(res_msg, dict) and res_msg:
             api._update_vehicle_properties(vehicle, res_msg)
-            loc = api._get_location(vm.token, vehicle)
-            api._update_vehicle_location(vehicle, loc)
+            loc = self._fetch_location_safe(api, vm.token, vehicle, ccs2)
+            if isinstance(loc, dict) and loc:
+                if isinstance(getattr(vehicle, "data", None), dict):
+                    vehicle.data["vehicleLocation"] = loc
+                api._update_vehicle_location(vehicle, loc)
             return
 
         # Log ONLY safe envelope keys/codes (never payload, VIN, token, or coordinates).

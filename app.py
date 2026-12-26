@@ -872,11 +872,23 @@ def api_location_push():
         return jsonify({"error": "lat and lon are required."}), 400
     try:
         lat, lon = _validate_lat_lon(body["lat"], body["lon"])
+        def _opt_fin(k: str, lo: float | None = None, hi: float | None = None):
+            raw = body.get(k)
+            if raw in (None, ""):
+                return None
+            v = float(raw)
+            if not math.isfinite(v):
+                raise ValueError(f"{k} must be a finite number.")
+            if lo is not None and v < lo:
+                raise ValueError(f"{k} must be >= {lo}.")
+            if hi is not None and v > hi:
+                raise ValueError(f"{k} must be <= {hi}.")
+            return v
         res = store.record_external_gps_point(
             lat=lat, lon=lon,
-            alt_m=float(body["alt_m"]) if body.get("alt_m") not in (None, "") else None,
-            speed_kmh=float(body["speed_kmh"]) if body.get("speed_kmh") not in (None, "") else None,
-            heading_deg=float(body["heading_deg"]) if body.get("heading_deg") not in (None, "") else None,
+            alt_m=_opt_fin("alt_m"),
+            speed_kmh=_opt_fin("speed_kmh", lo=0.0, hi=350.0),
+            heading_deg=_opt_fin("heading_deg", lo=0.0, hi=360.0),
             timestamp=body.get("timestamp"),
         )
         return jsonify(res), 201

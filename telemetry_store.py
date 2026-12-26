@@ -1594,19 +1594,30 @@ class TelemetryStore:
 
     def record_external_gps_point(self, lat: float, lon: float, alt_m: Optional[float] = None, speed_kmh: Optional[float] = None, heading_deg: Optional[float] = None, timestamp: Optional[str] = None) -> Dict[str, Any]:
         """Record a live GPS breadcrumb pushed from a phone/companion app (0% car 12V drain!)."""
-        loc_time = (timestamp or _now_ist_str()).strip()[:19].replace("T", " ")
+        if timestamp not in (None, ""):
+            raw_ts = str(timestamp).strip()[:19].replace("T", " ")
+            dt = _parse_dt(raw_ts)
+            if dt is None:
+                raise ValueError("timestamp must be a valid YYYY-MM-DD HH:MM:SS date/time.")
+            if dt > datetime.now(IST) + timedelta(minutes=10):
+                raise ValueError("timestamp cannot be in the future.")
+            loc_time = dt.strftime(FMT)
+        else:
+            loc_time = _now_ist_str()
         with self._lock, self._connect() as conn:
             last_odo = conn.execute("SELECT odometer_km FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT 1").fetchone()
             odo = last_odo["odometer_km"] if last_odo else None
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO location_points (location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (loc_time, round(float(lat), 6), round(float(lon), 6), alt_m, heading_deg, speed_kmh, odo),
             )
-            self._rebuild_journeys_locked(conn)
-        return {"ok": True, "location_time": loc_time}
+            inserted = cur.rowcount > 0
+            if inserted:
+                self._rebuild_journeys_locked(conn)
+        return {"ok": True, "location_time": loc_time, "inserted": inserted}
 
     def maybe_rotate_daily_backup(self, keep_days: int = 30) -> Optional[str]:
         """Create a safe online SQLite backup once per calendar day and prune old backups."""
