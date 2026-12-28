@@ -69,6 +69,25 @@ def classify_activity(row: Dict[str, Any]) -> str:
     return "parked"
 
 
+class _JourneyWrites:
+    """Collect publication statements until the entire generation is ready."""
+    def __init__(self):
+        self.statements = []
+
+    def execute(self, sql, args=()):
+        self.statements.append((sql, args))
+
+    def publish(self, conn):
+        if hasattr(conn, "execute_batch"):
+            conn.execute_batch(self.statements)
+        else:
+            # A standalone rebuild may not yet have started a SQLite transaction.
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            for sql, args in self.statements:
+                conn.execute(sql, args)
+
+
 class TelemetryStore:
     def __init__(self, db_path: Path, json_mirror_path: Optional[Path] = None) -> None:
         self.db_path = db_path
@@ -164,8 +183,10 @@ class TelemetryStore:
                     heading_deg REAL,
                     gps_speed_kmh REAL,
                     odometer_km REAL,
-                    journey_id INTEGER
+                    journey_id INTEGER,
+                    point_source TEXT NOT NULL DEFAULT 'unknown'
                 );
+                CREATE INDEX IF NOT EXISTS idx_vehicle_position ON telemetry_snapshots(location_time);
 
                 CREATE TABLE IF NOT EXISTS journeys (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -237,6 +258,12 @@ class TelemetryStore:
                 );
                 """
             )
+            if "point_source" not in {r["name"] for r in conn.execute("PRAGMA table_info(location_points)").fetchall()}:
+                try:
+                    conn.execute("ALTER TABLE location_points ADD COLUMN point_source TEXT NOT NULL DEFAULT 'unknown'")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
             for k, v in DEFAULT_SETTINGS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO app_meta (key, value) VALUES (?, ?)",
@@ -251,6 +278,18 @@ class TelemetryStore:
             ):
                 if col not in refuel_cols:
                     conn.execute(f"ALTER TABLE refuel_events ADD COLUMN {col} {ddl}")
+
+    def reserve_wake(self, seconds: int) -> bool:
+        """Use a single conditional write and the database clock across workers."""
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """INSERT INTO app_meta(key,value)
+                   VALUES ('last_force_at', datetime('now','+330 minutes'))
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                   WHERE datetime(app_meta.value, '+' || ? || ' seconds') < excluded.value""",
+                (seconds,),
+            )
+            return cur.rowcount == 1
 
     def _set_meta(self, conn: sqlite3.Connection, key: str, value: Any) -> None:
         raw = value if isinstance(value, str) else json.dumps(value)
@@ -288,14 +327,20 @@ class TelemetryStore:
             (event_time, event_type, severity, message, key),
         )
 
+    def _read_settings(self, conn):
+        settings = dict(DEFAULT_SETTINGS)
+        for row in conn.execute("SELECT key,value FROM app_meta WHERE key LIKE 'setting:%'").fetchall():
+            key = row["key"][8:]
+            if key in settings:
+                try:
+                    settings[key] = json.loads(row["value"])
+                except (TypeError, ValueError):
+                    settings[key] = row["value"]
+        return settings
+
     def get_settings(self) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
-            result = dict(DEFAULT_SETTINGS)
-            for k in DEFAULT_SETTINGS:
-                val = self._get_meta(conn, f"setting:{k}")
-                if val is not None:
-                    result[k] = val
-            return result
+            return self._read_settings(conn)
 
     def update_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         bounds = {
@@ -535,8 +580,8 @@ class TelemetryStore:
                 lcur = conn.execute(
                     """
                     INSERT OR IGNORE INTO location_points (
-                        location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, point_source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'vehicle')
                     """,
                     (
                         loc["location_time"],
@@ -625,7 +670,7 @@ class TelemetryStore:
         prev: Optional[Dict[str, Any]],
         curr: Dict[str, Any],
     ) -> None:
-        settings = {k: self._get_meta(conn, f"setting:{k}", v) for k, v in DEFAULT_SETTINGS.items()}
+        settings = self._read_settings(conn)
         vt = curr["vehicle_time"]
         batt = curr.get("battery_12v_pct")
         if batt is not None and batt <= int(settings["low_12v_alert_pct"]):
@@ -819,7 +864,8 @@ class TelemetryStore:
         for gseg in gap_bridge_segments:
             valid_segments.append((gseg, "recovered"))
 
-        conn.execute("UPDATE location_points SET journey_id = NULL")
+        writes = _JourneyWrites()
+        writes.execute("UPDATE location_points SET journey_id = NULL WHERE journey_id IS NOT NULL")
         points = [dict(r) for r in conn.execute("SELECT * FROM location_points ORDER BY location_time ASC").fetchall()]
         point_dts = [_parse_dt(p["location_time"]) for p in points]
 
@@ -924,7 +970,7 @@ class TelemetryStore:
                 label = f"Unrecorded Drive(s) — PC Off (+{dist_km} km)"
             if status == "recovered" and not notes:
                 notes = f"Auto-recovered from odometer gap {start_odo} → {end_odo} km between {start_time} and {end_time}."
-            conn.execute(
+            writes.execute(
                 """
                 INSERT INTO journeys (
                     start_time, end_time, status, label, notes,
@@ -974,21 +1020,22 @@ class TelemetryStore:
                     len(seg), len(matched_pts),
                 ),
             )
-            jid = conn.execute("SELECT id FROM journeys WHERE start_time = ?", (start_time,)).fetchone()["id"]
-            if matched_pts:
-                conn.executemany(
-                    "UPDATE location_points SET journey_id = ? WHERE id = ?",
-                    [(jid, p["id"]) for p in matched_pts],
+            for offset in range(0, len(matched_pts), 400):
+                ids = [p["id"] for p in matched_pts[offset:offset + 400]]
+                placeholders = ",".join("?" for _ in ids)
+                writes.execute(
+                    "UPDATE location_points SET journey_id = (SELECT id FROM journeys WHERE start_time = ?) "
+                    f"WHERE id IN ({placeholders})", (start_time, *ids),
                 )
             self._log_event(
-                conn, start_time, "journey_started",
+                writes, start_time, "journey_started",
                 f"Journey started at {start_odo or '?'} km ({start_time}).",
                 severity="info",
                 dedupe_key=f"jstart:{start_time}",
             )
             if status == "completed" and dist_km >= 0.5:
                 self._log_event(
-                    conn, end_time, "journey_ended",
+                    writes, end_time, "journey_ended",
                     f"Journey completed: {dist_km} km in {dur_min} min"
                     + (f" ({trip_avg} km/L)." if trip_avg else "."),
                     severity="info",
@@ -997,10 +1044,11 @@ class TelemetryStore:
 
         if seen_start_times:
             placeholders = ",".join("?" for _ in seen_start_times)
-            conn.execute(f"DELETE FROM journeys WHERE start_time NOT IN ({placeholders})", tuple(seen_start_times))
+            writes.execute(f"DELETE FROM journeys WHERE start_time NOT IN ({placeholders})", tuple(seen_start_times))
         else:
-            conn.execute("DELETE FROM journeys")
+            writes.execute("DELETE FROM journeys")
 
+        writes.publish(conn)
         return len(valid_segments)
 
     def _detect_refuels_locked(self, conn: Optional[sqlite3.Connection] = None) -> None:
@@ -1250,6 +1298,12 @@ class TelemetryStore:
         ):
             raw = d.pop(json_k, None)
             d[out_k] = json.loads(raw) if raw else {}
+        # Older snapshots used to treat any reported subset as definitive.
+        if d.get("all_locked") is True and not all(
+            (d["doors"].get(k) or {}).get("locked") is True
+            for k in ("front_left", "front_right", "rear_left", "rear_right")
+        ):
+            d["all_locked"] = None
         raw_veh = d.pop("raw_vehicle_json", None)
         if include_raw:
             d["raw_vehicle"] = json.loads(raw_veh) if raw_veh else {}
@@ -1302,6 +1356,8 @@ class TelemetryStore:
         tank_l = float(tank_capacity_override or settings["tank_capacity_l"])
         latest = snapshots[-1] if snapshots else None
 
+        # Only the primary vehicle is linked to the modem and its odometer.
+        refuels = [r for r in refuels if (r.get("vehicle_id") or 1) == 1]
         # Tank cycle since last refuel
         last_refuel = refuels[0] if refuels else None
         since_refuel_km = 0.0
@@ -1326,18 +1382,15 @@ class TelemetryStore:
             else None
         )
 
-        # True tank-to-tank efficiency & cost/km from manual refuels
-        refuels_asc = list(reversed(refuels))
-        true_eff_samples: List[float] = []
-        cost_samples: List[float] = []
-        total_spend = sum(r["cost_inr"] for r in refuels if r.get("cost_inr"))
-        for a, b in zip(refuels_asc, refuels_asc[1:]):
-            if a.get("odometer_km") is not None and b.get("odometer_km") is not None and b.get("liters_actual"):
-                d_km = b["odometer_km"] - a["odometer_km"]
-                if d_km > 5 and b["liters_actual"] > 1:
-                    true_eff_samples.append(d_km / b["liters_actual"])
-                    if b.get("cost_inr"):
-                        cost_samples.append(b["cost_inr"] / d_km)
+        from collections import defaultdict
+        from fuelio_store import FuelioStore
+        cycles = FuelioStore.compute_cycles([dict(r) for r in reversed(refuels)], defaultdict(list))
+        valid = [r for r in cycles if r.get("computed_kml") is not None]
+        distance = sum(r["cycle_distance_km"] for r in valid)
+        litres = sum(r["cycle_liters"] for r in valid)
+        total_spend = sum(r.get("effective_cost_inr") or 0 for r in cycles)
+        priced = [r for r in valid if r["cycle_cost_inr"] > 0]
+        priced_km = sum(r["cycle_distance_km"] for r in priced)
 
         # Parked 12V drain tracking
         sleep_streak_start = None
@@ -1438,7 +1491,7 @@ class TelemetryStore:
                 active_j = None
 
         return {
-            "total_snapshots": len(snapshots),
+            "total_snapshots": conn.execute("SELECT count(*) FROM telemetry_snapshots").fetchone()[0],
             "total_journeys": len(journeys),
             "active_journey": active_j,
             "total_trip_km": total_trip_km,
@@ -1450,8 +1503,8 @@ class TelemetryStore:
             "fuel_remaining_l_est": fuel_remaining_l,
             "refuel_count": len(refuels),
             "last_refuel": last_refuel,
-            "true_avg_kml": round(sum(true_eff_samples) / len(true_eff_samples), 2) if true_eff_samples else None,
-            "avg_cost_per_km": round(sum(cost_samples) / len(cost_samples), 2) if cost_samples else None,
+            "true_avg_kml": round(distance / litres, 2) if litres else None,
+            "avg_cost_per_km": round(sum(r["cycle_cost_inr"] for r in priced) / priced_km, 2) if priced_km else None,
             "total_fuel_spend_inr": round(total_spend, 2),
             "parked_drain_pct": parked_drain_pct,
             "parked_hours": parked_hours,
@@ -1463,7 +1516,7 @@ class TelemetryStore:
     def get_dashboard_payload(self, limit_snapshots: int = 300, include_raw: bool = False, tank_capacity_override: Optional[float] = None, light: bool = False) -> Dict[str, Any]:
         cols = "*" if include_raw else _SNAP_BASE_COLS
         with self._lock, self._connect() as conn:
-            settings = {k: self._get_meta(conn, f"setting:{k}", v) for k, v in DEFAULT_SETTINGS.items()}
+            settings = self._read_settings(conn)
             if light and limit_snapshots > 0:
                 all_rows = conn.execute(
                     f"SELECT {cols} FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT ?",
@@ -1499,7 +1552,7 @@ class TelemetryStore:
 
             refuels = [
                 dict(r) for r in conn.execute(
-                    "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed' ORDER BY event_time DESC"
+                    "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed' ORDER BY event_time DESC, COALESCE(odometer_km,0) DESC, id DESC"
                 ).fetchall()
             ]
             events = [
@@ -1509,31 +1562,23 @@ class TelemetryStore:
             ]
             recent_points = [
                 dict(r) for r in conn.execute(
-                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, journey_id "
+                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, journey_id, point_source "
                     "FROM location_points ORDER BY location_time DESC LIMIT 200"
                 ).fetchall()
             ]
             recent_points.reverse()
 
-            # Ensure latest (and therefore Find Car / smart.parking) always reflects the freshest
-            # GPS point from location_points (covers independent CCU GPS updates & phone GPS pushes).
+            # Parking always uses vehicle evidence. Historical mixed points stay unclassified.
             latest_snap = all_snaps[-1] if all_snaps else None
-            if latest_snap is not None and recent_points:
-                newest_pt = recent_points[-1]
-                snap_lt = latest_snap.get("location_time")
-                pt_lt = newest_pt.get("location_time")
-                if (
-                    newest_pt.get("lat") is not None
-                    and newest_pt.get("lon") is not None
-                    and pt_lt
-                    and (not snap_lt or str(pt_lt) > str(snap_lt))
-                ):
-                    latest_snap["lat"] = newest_pt["lat"]
-                    latest_snap["lon"] = newest_pt["lon"]
-                    latest_snap["alt_m"] = newest_pt.get("alt_m")
-                    latest_snap["heading_deg"] = newest_pt.get("heading_deg")
-                    latest_snap["gps_speed_kmh"] = newest_pt.get("gps_speed_kmh")
-                    latest_snap["location_time"] = pt_lt
+            if latest_snap is not None:
+                vehicle_fix = conn.execute(
+                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh "
+                    "FROM telemetry_snapshots WHERE location_time IS NOT NULL AND lat IS NOT NULL "
+                    "AND lon IS NOT NULL ORDER BY location_time DESC LIMIT 1"
+                ).fetchone()
+                if vehicle_fix:
+                    latest_snap.update(dict(vehicle_fix))
+                    latest_snap["location_source"] = "vehicle"
 
             analytics = self._compute_analytics(conn, all_snaps, journeys, refuels, settings, tank_capacity_override=tank_capacity_override)
             vehicle_meta = self._get_meta(conn, "vehicle_meta", {
@@ -1659,10 +1704,14 @@ class TelemetryStore:
     def record_external_gps_point(self, lat: float, lon: float, alt_m: Optional[float] = None, speed_kmh: Optional[float] = None, heading_deg: Optional[float] = None, timestamp: Optional[str] = None) -> Dict[str, Any]:
         """Record a live GPS breadcrumb pushed from a phone/companion app (0% car 12V drain!)."""
         if timestamp not in (None, ""):
-            raw_ts = str(timestamp).strip()[:19].replace("T", " ")
-            dt = _parse_dt(raw_ts)
-            if dt is None:
-                raise ValueError("timestamp must be a valid YYYY-MM-DD HH:MM:SS date/time.")
+            raw_ts = str(timestamp).strip()
+            if len(raw_ts) < 19 or raw_ts[10] not in ("T", " "):
+                raise ValueError("A full GPS date and time is required.")
+            try:
+                dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                dt = dt.astimezone(IST) if dt.tzinfo else dt.replace(tzinfo=IST)
+            except (ValueError, OverflowError):
+                raise ValueError("Invalid GPS timestamp.") from None
             if dt > datetime.now(IST) + timedelta(minutes=10):
                 raise ValueError("timestamp cannot be in the future.")
             loc_time = dt.strftime(FMT)
@@ -1673,15 +1722,15 @@ class TelemetryStore:
             odo = last_odo["odometer_km"] if last_odo else None
             cur = conn.execute(
                 """
-                INSERT OR IGNORE INTO location_points (location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT OR IGNORE INTO location_points (location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, point_source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'phone')
                 """,
                 (loc_time, round(float(lat), 6), round(float(lon), 6), alt_m, heading_deg, speed_kmh, odo),
             )
             inserted = cur.rowcount > 0
             if inserted:
                 self._rebuild_journeys_locked(conn)
-        return {"ok": True, "location_time": loc_time, "inserted": inserted}
+        return {"ok": True, "source": "phone", "location_time": loc_time, "inserted": inserted}
 
     def maybe_rotate_daily_backup(self, keep_days: int = 30) -> Optional[str]:
         """Create a safe online SQLite backup once per calendar day and prune old backups."""

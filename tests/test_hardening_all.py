@@ -181,7 +181,7 @@ def test_door_lock_none_stale_journey_and_drive_anchors():
 
     snap = _extract_snapshot(DummyVeh(), mode="cached")
     assert snap["doors_ok"] is True
-    assert snap["all_locked"] is True
+    assert snap["all_locked"] is None  # rear locks are missing
     assert snap["doors"]["rear_left"]["locked"] is None
 
     # Stale 'active' journey cleared when car is parked

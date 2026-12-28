@@ -42,15 +42,24 @@ def test_find_car_updates_gps_when_vehicle_time_unchanged(tmp_path):
     assert latest["location_time"] == "2026-12-26 21:30:00"
 
 
-def test_find_car_overlays_newer_external_phone_gps(tmp_path):
+def test_find_car_ignores_newer_external_phone_gps(tmp_path):
     store = TelemetryStore(tmp_path / "test.db")
     store.record_snapshot(_base_snap("2026-12-26 20:00:00", "2026-12-26 19:00:00", 19.0760, 72.8777))
     store.record_external_gps_point(19.2000, 72.9000, timestamp="2026-12-26 22:00:00")
 
     latest = store.get_dashboard_payload(limit_snapshots=10)["latest"]
-    assert abs(latest["lat"] - 19.2000) < 1e-5
-    assert abs(latest["lon"] - 72.9000) < 1e-5
-    assert latest["location_time"] == "2026-12-26 22:00:00"
+    assert latest["lat"] == 19.076 and latest["lon"] == 72.8777
+    assert latest["location_source"] == "vehicle"
+    assert latest["location_time"] == "2026-12-26 19:00:00"
+    assert store.get_dashboard_payload()["recent_points"][-1]["point_source"] == "phone"
+
+
+def test_external_offsets_cross_midnight(tmp_path):
+    store = TelemetryStore(tmp_path/"offset.db")
+    a = store.record_external_gps_point(20, 70, timestamp="2025-12-31T22:15:00Z")
+    b = store.record_external_gps_point(20, 70, timestamp="2026-01-01T03:45:00+05:30")
+    assert a["location_time"] == b["location_time"] == "2026-01-01 03:45:00"
+    assert not b["inserted"]
 
 
 def test_security_headers_present():

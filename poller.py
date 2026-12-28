@@ -100,6 +100,8 @@ class AdaptivePoller:
         return rem
 
     def poll_once(self, force: bool = False, refresh_maintenance: bool = False, scheduled: bool = False) -> Dict[str, Any]:
+        if type(force) is not bool or type(scheduled) is not bool or (scheduled and force):
+            return {"ok": False, "error": "Invalid poll mode. Scheduled polls must use cached status."}
         settings = self.store.get_settings()
         if scheduled and not force and not settings.get("auto_poll_enabled", True):
             return {
@@ -122,6 +124,12 @@ class AdaptivePoller:
             return {"ok": False, "error": "A poll is already in progress. Try again in a few seconds."}
 
         try:
+            if force:
+                if not self.store.reserve_wake(cooldown):
+                    return {"ok": False, "error": "Wake reservation unavailable.",
+                            "cooldown_remaining_s": self._force_cooldown_remaining_s(cooldown) or cooldown}
+                # Keep the reservation even on a timeout or an ambiguous acknowledgement.
+                self._last_force_mono = time.monotonic()
             self._state = "polling_force" if force else "polling"
             res = self.client.fetch_telemetry(force=force, refresh_maintenance=refresh_maintenance)
             if res.get("vehicle_meta"):

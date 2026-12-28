@@ -26,7 +26,7 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from db_manager import connect_sqlite, get_db_lock
+from db_manager import write_once, connect_sqlite, get_db_lock
 from fuelio_importer import fuel_type_label, parse_fuelio_csv
 
 logger = logging.getLogger("venue_hub")
@@ -496,12 +496,25 @@ class FuelioStore:
         for a in conn.execute("SELECT id, target_id, filename, original_name, mime_type, created_at FROM attachments WHERE target_type = 'refuel' AND deleted_at IS NULL ORDER BY id ASC").fetchall():
             att_map[a["target_id"]].append(dict(a))
 
+        return self.compute_cycles(rows, att_map)
+
+    @staticmethod
+    def compute_cycles(rows, att_map):
+        """Input rows in event order. Return newest first, retaining per-car baselines."""
+        # Keep a vehicle's cycle contiguous even when the caller wants all vehicles.
+        rows.sort(key=lambda r: r.get("vehicle_id") or 1)
         last_full_idx: Optional[int] = None
         partial_liters = 0.0
         partial_cost = 0.0
         prev_was_missed = False
 
+        excluded_km = 0.0
         for i, r in enumerate(rows):
+            first = i == 0 or (rows[i - 1].get("vehicle_id") or 1) != (r.get("vehicle_id") or 1)
+            if first:
+                last_full_idx = None
+                partial_liters = partial_cost = excluded_km = 0.0
+                prev_was_missed = False
             full_flag = r.get("full_tank")
             if full_flag is None:
                 full_flag = 1
@@ -518,7 +531,7 @@ class FuelioStore:
             discount = r.get("discount") or 0.0
             r["effective_cost_inr"] = round((r.get("cost_inr") or 0.0) - discount, 2) if r.get("cost_inr") is not None else None
 
-            if i > 0 and odo is not None and rows[i - 1].get("odometer_km") is not None:
+            if not first and odo is not None and rows[i - 1].get("odometer_km") is not None:
                 r["distance_since_prev_km"] = round(max(0.0, odo - rows[i - 1]["odometer_km"] - (r.get("exclude_distance") or 0.0)), 1)
             else:
                 r["distance_since_prev_km"] = None
@@ -532,6 +545,7 @@ class FuelioStore:
                 last_full_idx = None
                 partial_liters = 0.0
                 partial_cost = 0.0
+                excluded_km = 0.0
                 prev_was_missed = True
                 continue
 
@@ -539,13 +553,14 @@ class FuelioStore:
                 if last_full_idx is None:
                     r["status_badge"] = "first_full_after_missed" if prev_was_missed else "baseline"
                     last_full_idx = i
+                    excluded_km = 0.0
                     partial_liters = 0.0
                     partial_cost = 0.0
                     prev_was_missed = False
                 else:
                     prev_full = rows[last_full_idx]
                     if odo is not None and prev_full.get("odometer_km") is not None and liters is not None and liters > 0:
-                        dist = odo - prev_full["odometer_km"] - (r.get("exclude_distance") or 0.0)
+                        dist = odo - prev_full["odometer_km"] - excluded_km - (r.get("exclude_distance") or 0.0)
                         total_l = partial_liters + liters
                         total_c = partial_cost + (r.get("effective_cost_inr") or 0.0)
                         if dist > 0 and total_l > 0:
@@ -554,6 +569,7 @@ class FuelioStore:
                             r["cycle_liters"] = round(total_l, 2)
                             r["cycle_cost_inr"] = round(total_c, 2)
                             last_full_idx = i
+                            excluded_km = 0.0
                             partial_liters = 0.0
                             partial_cost = 0.0
                             prev_was_missed = False
@@ -565,10 +581,11 @@ class FuelioStore:
             else:
                 if liters is not None:
                     partial_liters += liters
+                    excluded_km += r.get("exclude_distance") or 0.0
                     partial_cost += (r.get("effective_cost_inr") or 0.0)
                 r["status_badge"] = "partial"
 
-        rows.reverse()  # newest first for UI
+        rows.sort(key=lambda r: (r["event_time"], r.get("odometer_km") or 0, r["id"]), reverse=True)
         return rows
 
     def _unified_trips(self, conn: sqlite3.Connection, vehicle_id: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -1166,7 +1183,7 @@ class FuelioStore:
         with self._lock, self._connect() as conn:
             return conn.execute(sql, (target_id,)).fetchone() is not None
 
-    def save_refuel_full(self, payload: Dict[str, Any], refuel_id: Optional[int] = None) -> Dict[str, Any]:
+    def save_refuel_full(self, payload: Dict[str, Any], refuel_id: Optional[int] = None, *, operation=None, attachment=None) -> Dict[str, Any]:
         liters = _opt_nonneg(payload, "liters_actual")
         cost = _opt_nonneg(payload, "cost_inr")
         price = _opt_nonneg(payload, "price_per_l")
@@ -1222,7 +1239,7 @@ class FuelioStore:
                 eff_fb = fb if has_fb else existing["fuel_before_pct"]
                 eff_fa = fa if has_fa else existing["fuel_after_pct"]
                 eff_added = (eff_fa - eff_fb) if (eff_fa is not None and eff_fb is not None) else existing["added_pct"]
-                conn.execute(
+                cur = write_once(conn, operation,
                     """
                     UPDATE refuel_events SET
                         vehicle_id=?, event_time=?, odometer_km=?, fuel_before_pct=?, fuel_after_pct=?,
@@ -1241,11 +1258,14 @@ class FuelioStore:
                         full_tank, missed_prev, f_type, lat, lon, city,
                         station, notes, w_temp, w_desc, refuel_id,
                     ),
+                    attachment=attachment, target_id=refuel_id,
                 )
+                if not cur.rowcount:
+                    raise LookupError("Refuel record not found.")
                 rid = refuel_id
             else:
                 eff_vid = vid if vid is not None else 1
-                cur = conn.execute(
+                cur = write_once(conn, operation,
                     """
                     INSERT INTO refuel_events (
                         vehicle_id, event_time, source, odometer_km, fuel_before_pct, fuel_after_pct,
@@ -1264,11 +1284,12 @@ class FuelioStore:
                         full_tank, missed_prev, f_type, lat, lon, city,
                         station, notes, w_temp, w_desc,
                     ),
+                    attachment=attachment,
                 )
                 rid = cur.lastrowid
             return dict(conn.execute("SELECT * FROM refuel_events WHERE id = ?", (rid,)).fetchone())
 
-    def save_cost(self, payload: Dict[str, Any], cost_id: Optional[int] = None) -> Dict[str, Any]:
+    def save_cost(self, payload: Dict[str, Any], cost_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
         title = str(payload.get("title") or "").strip()
         if not title:
             raise ValueError("Title is required.")
@@ -1310,7 +1331,7 @@ class FuelioStore:
                 cid = cost_id
             else:
                 eff_vid = vid if vid is not None else 1
-                cur = conn.execute(
+                cur = write_once(conn, operation,
                     """
                     INSERT INTO costs (vehicle_id, title, event_time, odometer_km, category_id, amount,
                         is_income, notes, repeat_odo, repeat_months, remind_odo, remind_date, external_guid)
@@ -1341,7 +1362,7 @@ class FuelioStore:
             conn.execute("INSERT INTO cost_categories (id, name, priority, color) VALUES (?, ?, ?, ?)", (nxt, nm, nxt, safe_color))
             return dict(conn.execute("SELECT * FROM cost_categories WHERE id = ?", (nxt,)).fetchone())
 
-    def save_external_trip(self, payload: Dict[str, Any], trip_id: Optional[int] = None) -> Dict[str, Any]:
+    def save_external_trip(self, payload: Dict[str, Any], trip_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
             if trip_id is not None:
                 existing = conn.execute("SELECT * FROM external_trips WHERE id = ? AND deleted_at IS NULL", (trip_id,)).fetchone()
@@ -1411,7 +1432,7 @@ class FuelioStore:
                 if not title:
                     raise ValueError("Trip title required.")
                 avg_spd = round(dist_km / (dur_min / 60.0), 1) if dur_min >= 1.0 else None
-                cur = conn.execute(
+                cur = write_once(conn, operation,
                     """
                     INSERT INTO external_trips (
                         vehicle_id, source, title, label, notes, start_name, end_name,
@@ -1451,7 +1472,7 @@ class FuelioStore:
         with self._lock, self._connect() as conn:
             return conn.execute("UPDATE external_trips SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), trip_id)).rowcount > 0
 
-    def save_reminder(self, payload: Dict[str, Any], reminder_id: Optional[int] = None) -> Dict[str, Any]:
+    def save_reminder(self, payload: Dict[str, Any], reminder_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
         title = str(payload.get("title") or "").strip()
         if not title:
             raise ValueError("Reminder title required.")
@@ -1482,7 +1503,7 @@ class FuelioStore:
                     raise LookupError("Reminder not found.")
                 rid = reminder_id
             else:
-                cur = conn.execute(
+                cur = write_once(conn, operation,
                     """
                     INSERT INTO reminders (vehicle_id, title, category, due_odo_km, due_date, repeat_km, repeat_months, completed, notes, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
@@ -1582,7 +1603,7 @@ class FuelioStore:
         with self._lock, self._connect() as conn:
             return [dict(r) for r in conn.execute("SELECT * FROM geofences WHERE deleted_at IS NULL ORDER BY name ASC").fetchall()]
 
-    def save_geofence(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def save_geofence(self, payload: Dict[str, Any], *, operation=None) -> Dict[str, Any]:
         name = str(payload.get("name") or "").strip()
         if not name or payload.get("lat") is None or payload.get("lon") is None:
             raise ValueError("name, lat, and lon are required.")
@@ -1593,7 +1614,7 @@ class FuelioStore:
         radius_m = max(50, min(5000, int(payload.get("radius_m") or 250)))
         cat = str(payload.get("category") or "place").strip()
         with self._lock, self._connect() as conn:
-            cur = conn.execute(
+            cur = write_once(conn, operation,
                 "INSERT INTO geofences (name, lat, lon, radius_m, category, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (name, lat, lon, radius_m, cat, _now_str()),
             )

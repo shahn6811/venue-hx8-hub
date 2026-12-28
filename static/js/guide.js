@@ -35,7 +35,7 @@ function buildTopics(data) {
         ? `Live status: ${fa.cached_polls ?? 0} cached polls · ${wakeCap} modem wake(s) in last 24h · ${fa.battery_drain_risk || "Safe"}`
         : "Open live data to see your 24h wake count.",
       how: [
-        "Every normal Refresh, Auto: ON cycle, browser tab load, Android Auto open, and GitHub Actions 15-min poll sends {\"force\": false} to POST /api/poll.",
+        "The browser refresh reads stored data. Manual Refresh and the scheduled GitHub Actions poll send {\"force\": false} to POST /api/poll.",
         "That asks Hyundai India's cloud server for the LAST snapshot your car already uploaded (usually when parked, locked, or driven). Your car's cellular modem is NOT woken up.",
         "Only clicking the amber Wake Car button (after the confirmation dialog) sends {\"force\": true}, which wakes the car's modem over cellular and pulls fresh status directly—using a small amount of 12V battery power.",
         "A cooldown timer + no-auto-retry circuit breaker guarantee a timeout or Hyundai async ack error can never double-wake the car.",

@@ -23,6 +23,8 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 import zipfile
 
@@ -92,6 +94,35 @@ def is_turso_enabled() -> bool:
         os.environ.get("TURSO_DATABASE_URL", "").strip()
         and os.environ.get("TURSO_AUTH_TOKEN", "").strip()
     )
+
+
+def write_once(conn, operation, sql, params, *, attachment=None, target_id=None):
+    """A unique receipt and the mutation commit together, even on lost replies."""
+    statements = [(sql, params)]
+    if operation:
+        key, path, fingerprint = operation
+        statements.append((
+            """INSERT INTO idempotency_keys(key, method, path, status_code, response_json, created_at)
+               SELECT ?, ?, ?, 201, json_object('fingerprint', ?, 'id', COALESCE(?, last_insert_rowid())), ?
+               WHERE changes() = 1""",
+            (key, 'PATCH' if target_id and not path.endswith('/confirm') else 'POST',
+             path, fingerprint, target_id, time.time()),
+        ))
+    if attachment:
+        # A receipt insert changes last_insert_rowid, so resolve the target via its key.
+        ref = "(SELECT json_extract(response_json,'$.id') FROM idempotency_keys WHERE key=?)" if operation else "COALESCE(?,last_insert_rowid())"
+        statements.append((
+            f"""INSERT INTO attachments (target_type,target_id,filename,original_name,mime_type,created_at)
+                SELECT 'refuel',{ref},?,?,?,? WHERE changes()=1""",
+            (operation[0] if operation else target_id, *attachment),
+        ))
+    if hasattr(conn, "execute_batch") and len(statements) > 1:
+        result = conn.execute_batch(statements)[0]
+        return SimpleNamespace(lastrowid=target_id or int(result["last_insert_rowid"]), rowcount=result["affected_row_count"])
+    cursor = conn.execute(sql, params)
+    for stmt, args in statements[1:]:
+        conn.execute(stmt, args)
+    return cursor
 
 
 def connect_sqlite(db_path: Path, timeout: float = 20.0):
@@ -443,18 +474,24 @@ class DatabaseManager:
                 ).fetchone()
                 if r:
                     fname = r["filename"]
-            if fname and hasattr(conn, "execute_batch"):
-                res = conn.execute_batch([
-                    (f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,)),
-                    ("DELETE FROM file_blobs WHERE filename = ?", (Path(fname).name,)),
-                ])
-                deleted = int((res[0] or {}).get("affected_row_count") or 0) > 0
+            unreferenced = False
+            if fname:
+                name = Path(fname).name
+                remove = (f"DELETE FROM {table} WHERE id=? AND filename=? AND deleted_at IS NOT NULL", (item_id, fname))
+                unused = ("NOT EXISTS(SELECT 1 FROM documents WHERE filename=?) AND "
+                          "NOT EXISTS(SELECT 1 FROM attachments WHERE filename=?)")
+                blob = ("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name))
+                if hasattr(conn, "execute_batch"):
+                    deleted = conn.execute_batch([remove, blob])[0]["affected_row_count"] > 0
+                else:
+                    deleted = conn.execute(*remove).rowcount > 0
+                    if deleted:
+                        conn.execute(*blob)
+                if deleted:
+                    unreferenced = bool(conn.execute("SELECT " + unused, (name, name)).fetchone()[0])
             else:
-                cur = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
-                deleted = cur.rowcount > 0
-                if deleted and fname:
-                    conn.execute("DELETE FROM file_blobs WHERE filename = ?", (Path(fname).name,))
-        if deleted and fname:
+                deleted = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,)).rowcount > 0
+        if deleted and fname and unreferenced:
             target_dir = self.documents_dir if table == "documents" else self.uploads_dir
             try:
                 (target_dir / Path(fname).name).unlink(missing_ok=True)

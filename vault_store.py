@@ -20,7 +20,7 @@ import sqlite3
 import threading
 from typing import Any, Dict, List, Optional
 
-from db_manager import DatabaseManager
+from db_manager import write_once, DatabaseManager
 from external_apis import fetch_nominatim_reverse
 
 from time_utils import FMT, IST, now_ist_str as _now_str, parse_dt as _parse_dt
@@ -64,7 +64,7 @@ class CarSuperAppStore:
             if raw and _parse_dt(f"{raw[:10]} 00:00:00") is None:
                 raise ValueError(f"{dk} must be a valid YYYY-MM-DD date.")
 
-    def save_document(self, payload: Dict[str, Any], doc_id: Optional[int] = None) -> Dict[str, Any]:
+    def save_document(self, payload: Dict[str, Any], doc_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
         self.validate_document_payload(payload)
         title = str(payload.get("title") or "").strip()
         issue_date = (payload.get("issue_date") or "").strip()[:10] or None
@@ -88,7 +88,7 @@ class CarSuperAppStore:
                     raise LookupError("Document not found.")
                 did = doc_id
             else:
-                cur = conn.execute(
+                cur = write_once(conn, operation,
                     """
                     INSERT INTO documents (vehicle_id, title, doc_type, doc_number, issue_date, expiry_date, filename, original_name, mime_type, notes, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -122,7 +122,7 @@ class CarSuperAppStore:
         with self._lock, self.db.connect() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
-    def save_tyre_log(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def save_tyre_log(self, payload: Dict[str, Any], *, operation=None) -> Dict[str, Any]:
         def _f(k: str, hi: Optional[float] = None) -> Optional[float]:
             v = payload.get(k)
             if v in (None, ""):
@@ -142,7 +142,7 @@ class CarSuperAppStore:
         if _parse_dt(ev_time) is None:
             raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS timestamp.")
         with self._lock, self.db.connect() as conn:
-            cur = conn.execute(
+            cur = write_once(conn, operation,
                 """
                 INSERT INTO tyre_logs (
                     vehicle_id, event_time, odometer_km, event_type,

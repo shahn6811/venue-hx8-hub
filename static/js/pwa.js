@@ -1,4 +1,5 @@
-import { flushQueue, getQueueCount } from "./offline-queue.js";
+import { flushQueue, getQueueCount, reviewQueue } from "./offline-queue.js";
+import { isPrivacyMode } from "./demo-mode.js";
 import { showBanner } from "./core.js";
 
 let deferredPrompt = null;
@@ -28,6 +29,7 @@ export function initPWA(onSyncComplete) {
   }
 
   const offBadge = document.getElementById("offlineBadge");
+  offBadge?.addEventListener("click", () => reviewQueue(isPrivacyMode()).catch(() => showBanner("Cannot access the offline queue.", "warning")));
   async function updateNet() {
     const q = await getQueueCount();
     if (!offBadge) return;
@@ -41,8 +43,8 @@ export function initPWA(onSyncComplete) {
         showBanner(`Synced ${n} offline change(s)!`, "success");
         if (onSyncComplete) onSyncComplete();
       });
-      if (res?.dropped > 0) {
-        showBanner(`Skipped ${res.dropped} invalid offline change(s).`, "warning");
+      if (res?.rejected > 0) {
+        showBanner(`${res.rejected} change(s) need review. Open the pending badge.`, "warning");
       }
       if (res?.authExpired) {
         offBadge.textContent = `${q} pending (sign in)`;
@@ -50,7 +52,7 @@ export function initPWA(onSyncComplete) {
       }
       const left = await getQueueCount();
       if (left === 0) offBadge.classList.add("hidden");
-      else offBadge.textContent = `${left} pending`;
+      else offBadge.textContent = `${left} pending · Review`;
     } else {
       offBadge.classList.add("hidden");
     }

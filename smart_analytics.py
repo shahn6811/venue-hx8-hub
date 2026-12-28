@@ -293,6 +293,7 @@ def compute_smart_insights(
         parking_info = {
             "lat": curr_lat,
             "lon": curr_lon,
+            "location_source": latest.get("location_source", "unknown"),
             "location_time": latest.get("location_time"),
             "location_age_min": loc_age_min,
             "geofence": matched_gf["name"] if matched_gf else None,

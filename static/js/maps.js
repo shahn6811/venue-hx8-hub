@@ -43,11 +43,12 @@ export function renderOverviewMap(points) {
   const lls = points.map((p) => [p.lat, p.lon]);
   if (lls.length >= 2) L.polyline(lls, { color: "#6366f1", weight: 3.5, opacity: 0.9 }).addTo(layer);
   const last = points[points.length - 1];
+  const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "Unknown source";
   L.circleMarker([last.lat, last.lon], { radius: 6.5, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
-    .bindPopup(isPrivacyMode() ? "Last GPS (masked)" : `Last GPS: ${esc(last.location_time)}`).addTo(layer);
+    .bindPopup(isPrivacyMode() ? "Last GPS (masked)" : `${source} GPS: ${esc(last.location_time)}`).addTo(layer);
   if (lls.length >= 2) map.fitBounds(lls, { padding: [22, 22], maxZoom: 15 });
   else map.setView([last.lat, last.lon], 13);
-  if (metaEl) metaEl.textContent = isPrivacyMode() ? "GPS masked" : relativeAge(last.location_time);
+  if (metaEl) metaEl.textContent = isPrivacyMode() ? "GPS masked" : `${source} · ${relativeAge(last.location_time)}`;
 }
 
 export function renderFuelMap(refuels) {

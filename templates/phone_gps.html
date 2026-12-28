@@ -24,7 +24,7 @@
       <button id="stopBtn" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer" disabled>Stop</button>
     </div>
 
-    <p class="text-[11px] text-slate-500">Keep this page open while driving (screen wake lock activates automatically when supported; dead-zone points queue offline and flush on reconnect).</p>
+    <p class="text-[11px] text-slate-500">Phone points record your route and never move the parked-car pin. Keep this page open while driving (screen wake lock activates automatically when supported; dead-zone points queue offline and flush on reconnect).</p>
     <a href="/" class="inline-block text-xs font-semibold text-violet-300 hover:text-violet-200">← Back to Dashboard</a>
   </div>
 
@@ -89,6 +89,7 @@
       const c = pos.coords;
       const spd = c.speed !== null && c.speed >= 0 ? (c.speed * 3.6) : null;
       const payload = {
+        timestamp: new Date(pos.timestamp).toISOString(),
         lat: c.latitude,
         lon: c.longitude,
         alt_m: c.altitude,

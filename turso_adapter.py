@@ -235,9 +235,12 @@ class TursoConnection:
     def _pipeline(self, requests_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         payload = {"baton": None, "requests": [*requests_list, {"type": "close"}]}
         resp = None
-        for attempt in range(2):
+        retry_read = all(r.get("type") == "execute" and
+                         r["stmt"]["sql"].lstrip().upper().startswith("SELECT ")
+                         for r in requests_list)
+        for attempt in range(2 if retry_read else 1):
             resp = self._session.post(self.endpoint, json=payload, timeout=self.timeout)
-            if resp.status_code in (502, 503, 504) and attempt == 0:
+            if resp.status_code in (502, 503, 504) and attempt == 0 and retry_read:
                 time.sleep(0.35)
                 continue
             break
@@ -256,6 +259,15 @@ class TursoConnection:
                     raise sqlite3.IntegrityError(msg)
                 raise sqlite3.OperationalError(msg)
             inner = (item.get("response") or {})
+            if inner.get("type") == "batch":
+                batch = inner["result"]
+                for error in batch["step_errors"]:
+                    if error:
+                        msg = str(error.get("message", "batch failed"))
+                        if "constraint" in msg.lower() or "unique" in msg.lower():
+                            raise sqlite3.IntegrityError(msg)
+                        raise sqlite3.OperationalError(msg)
+                out.extend(batch["step_results"][:-1])  # omit skipped rollback
             if inner.get("type") == "execute":
                 out.append(inner.get("result") or {})
         return out
@@ -283,14 +295,19 @@ class TursoConnection:
             self._pipeline(batch)
 
     def execute_batch(self, statements: Sequence[Tuple[str, Sequence[Any]]]) -> List[Dict[str, Any]]:
-        """Execute multiple SQL statements inside a single atomic Hrana pipeline request."""
+        """One stream, conditional statements and explicit rollback on a failed step."""
         if not statements:
             return []
-        reqs = [
-            {"type": "execute", "stmt": {"sql": sql, "args": [_encode_arg(p) for p in params]}}
-            for sql, params in statements
-        ]
-        return self._pipeline(reqs)
+        steps = [{"stmt": {"sql": "BEGIN IMMEDIATE"}}]
+        for sql, params in [*statements, ("COMMIT", ())]:
+            steps.append({"condition": {"type": "ok", "step": len(steps) - 1},
+                          "stmt": {"sql": sql, "args": [_encode_arg(p) for p in params]}})
+        steps.append({"condition": {"type": "not", "cond": {"type": "ok", "step": len(steps) - 1}},
+                      "stmt": {"sql": "ROLLBACK"}})
+        results = self._pipeline([{"type": "batch", "batch": {"steps": steps}}])
+        if len(results) != len(statements) + 2 or any(r is None for r in results):
+            raise sqlite3.OperationalError("Incomplete transaction response")
+        return results[1:-1]
 
     def commit(self) -> None:
         """No-op: Hrana v2 stateless pipeline auto-commits each request. Use execute_batch() for multi-step atomicity."""

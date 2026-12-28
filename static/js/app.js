@@ -1,7 +1,7 @@
 import { $, debounce, esc, fmtCostPerDist, fmtDist, fmtDur, fmtEcon, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, hideBanner, monthLabel, parseIstMs, relativeAge, showBanner, state, statusTile } from "./core.js";
 import { cycleTheme, initTheme, onThemeChange } from "./theme.js";
 import { initPWA } from "./pwa.js";
-import { smartWrite } from "./offline-queue.js";
+import { smartWrite, confirmQueueRemoval } from "./offline-queue.js";
 import { destroyChart, renderBarChart, renderDonutChart, renderLineChart } from "./charts.js";
 import { invalidateMap, renderFuelMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
 import { loadAndRenderTimeline } from "./timeline.js";
@@ -142,7 +142,7 @@ function renderHeader() {
     $("headerVehicleTitle").textContent = `${make}${activeV.name || activeV.model || "My Vehicle"}`.trim();
   }
   $("vehicleSelect").innerHTML = (f.vehicles || []).map((v) =>
-    `<option value="${v.id}" ${String(v.id) === String(state.vehicleId || v.id) ? "selected" : ""}>${esc(priv ? maskText(v.model || v.name) : (v.model || v.name))}${v.plate && !priv ? " · " + esc(v.plate) : ""}</option>`
+    `<option value="${v.id}" ${String(v.id) === String(state.vehicleId || activeV?.id) ? "selected" : ""}>${esc(priv ? maskText(v.model || v.name) : (v.model || v.name))}${v.plate && !priv ? " · " + esc(v.plate) : ""}</option>`
   ).join("");
   const multiVeh = (f.vehicles || []).length > 1;
   $("vehicleSelect").classList.toggle("hidden", !multiVeh);
@@ -392,12 +392,12 @@ function renderOverview() {
 
     // State-aware Home Card C: Security + Location when Parked/Sleeping vs Speed + Cabin when Driving/Idle
     if (isParked) {
-      const unlocked = latest.all_locked === false || latest.doors_ok === false;
+      const unlocked = latest.all_locked === false;
       const panelOpen = Boolean(latest.trunk_open || latest.hood_open || latest.sunroof_open || latest.any_window_open);
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Security";
-      $("kpiSpeed").textContent = unlocked ? "UNLOCKED" : (latest.all_locked === true || latest.doors_ok === true ? "Locked" : "—");
-      $("kpiSpeed").className = `text-sm font-semibold tabular-nums mt-0.5 ${unlocked ? "text-danger" : "text-ok"}`;
-      $("kpiSpeedSub").textContent = panelOpen ? "Panel / window open" : (latest.doors_ok === true ? "All doors shut" : "Awaiting door state");
+      $("kpiSpeed").textContent = unlocked ? "UNLOCKED" : (latest.all_locked === true ? "Locked" : "Unknown");
+      $("kpiSpeed").className = `text-sm font-semibold tabular-nums mt-0.5 ${unlocked || panelOpen || latest.doors_ok === false ? "text-danger" : latest.all_locked === true ? "text-ok" : "text-muted"}`;
+      $("kpiSpeedSub").textContent = latest.doors_ok === false ? "Door open" : panelOpen ? "Panel / window open" : (latest.doors_ok === true ? "All doors shut" : "Awaiting door state");
       if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Location";
       let locLabel = "No GPS";
       if (sm.parking?.geofence && !isPrivacyMode()) {
@@ -1216,7 +1216,7 @@ function renderHealth() {
     $("doorsWindowsGrid").innerHTML = [...names.map(([k, l]) => {
       const d = doors[k] || {}, w = wins[k] || {};
       const winTxt = w.level != null && w.level > 0 ? `${w.level}%` : (w.open ? "Open" : "Shut");
-      return statusTile(l, `${d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${winTxt}`);
+      return statusTile(l, `${d.open == null ? "Unknown" : d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${winTxt}`);
     }), statusTile("Trunk", latest.trunk_open ? "OPEN" : "Closed", !latest.trunk_open), statusTile("Hood", latest.hood_open ? "OPEN" : "Closed", !latest.hood_open), statusTile("Sunroof", latest.sunroof_open ? "OPEN" : "Closed", !latest.sunroof_open), statusTile("Air Purifier", latest.air_cleaning ? "Active" : "Standby", true, latest.fine_dust_pm ? `PM ${latest.fine_dust_pm}` : "Off")].join("");
     const t = latest.tires || {}, obd = state.data.obd;
     const sysTiles = [
@@ -1536,7 +1536,19 @@ async function runCmdSearch(q) {
   applyPrivacyMaskToDom();
 }
 
-function applyDashboard(payload) {
+function applyDashboard(payload, fromRead = false) {
+  if (!demoMode && !fromRead && payload.active_period != null &&
+      (payload.active_period !== state.period ||
+       (state.vehicleId && String(payload.active_vehicle_id) !== String(state.vehicleId)))) {
+    void fetchDashboard(true);
+    return;
+  }
+  if (!demoMode && !fromRead && dashboardAbort) {
+    dashboardAbort.abort();
+    dashboardAbort = null;
+    dashboardSeq += 1;
+  }
+  if (!demoMode && payload.active_vehicle_id != null) state.vehicleId = String(payload.active_vehicle_id);
   state.data = payload;
   if (!state.calcSeeded && payload.fuelio?.stats?.weighted_avg_kml) {
     $("calcEff").value = payload.fuelio.stats.weighted_avg_kml;
@@ -1560,10 +1572,13 @@ function applyDashboard(payload) {
   $("signOutBtn")?.classList.toggle("hidden", !passOn);
 }
 
-async function fetchDashboard(userInitiated = false) {
+async function fetchDashboard(userInitiated = false, periodic = false) {
+  if (periodic && dashboardAbort) return;
   if (demoMode || document.hidden || !navigator.onLine) return;
   if (dashboardAbort) dashboardAbort.abort();
-  dashboardAbort = new AbortController();
+  const controller = new AbortController();
+  dashboardAbort = controller;
+  const timeout = setTimeout(() => controller.abort(), 55000);
   const seq = ++dashboardSeq;
   const qs = new URLSearchParams({ limit: "300", period: state.period });
   if (state.vehicleId) qs.set("vehicle_id", state.vehicleId);
@@ -1579,12 +1594,17 @@ async function fetchDashboard(userInitiated = false) {
     }
     const data = await r.json();
     if (seq !== dashboardSeq || demoMode) return;
-    applyDashboard(data);
+    applyDashboard(data, true);
   } catch (err) {
     if (err?.name !== "AbortError") {
       console.warn("Dashboard refresh skipped:", err);
       if (userInitiated) showToast("Network error while loading dashboard.", "danger");
+    } else if (userInitiated && dashboardAbort === controller) {
+      showToast("Dashboard timed out. Try again.", "warning");
     }
+  } finally {
+    clearTimeout(timeout);
+    if (dashboardAbort === controller) dashboardAbort = null;
   }
 }
 
@@ -1642,7 +1662,7 @@ async function triggerPoll(force = false, refreshMaint = false) {
           : (gd.selected && force ? ` · GPS ${gd.selected}` : ""))
         : "";
       showToast(
-        r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : "Cloud cache unchanged"} · ${j.result.vehicle_time || ""}${gpsHint}` : (j.result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
+        r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : j.result.location_inserted ? "Location updated" : "Cloud cache unchanged"} · ${j.result.vehicle_time || ""}${gpsHint}` : (j.result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
         r.ok && j.result?.ok && (!gd?.live_status || gd.live_status === "ok") ? "success" : "warning"
       );
     }
@@ -1714,13 +1734,16 @@ function wireEvents() {
   $("drawerTrashBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); openTrash(); });
   const doSignOut = async () => {
     try {
+      if (!await confirmQueueRemoval()) return;
+    } catch {
+      showToast("Could not check unsynced changes. Try again before signing out.", "warning");
+      return;
+    }
+    try {
       navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_ALL_CACHES" });
       if (window.caches) {
         const ks = await caches.keys();
         await Promise.all(ks.map((k) => caches.delete(k)));
-      }
-      if (window.indexedDB) {
-        window.indexedDB.deleteDatabase("venue_hub_offline_v1");
       }
       await fetch("/logout", { method: "POST", headers: { Accept: "application/json" } });
     } catch {} finally {
@@ -1987,7 +2010,9 @@ function wireEvents() {
         const fd = new FormData();
         Object.entries(body).forEach(([k, v]) => { if (v !== null && v !== undefined) fd.append(k, String(v)); });
         fd.append("file", file);
-        const r = await fetch(url, { method, body: fd });
+        const r = await fetch(url, { method, body: fd, headers: {
+          "Idempotency-Key": globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
+        } });
         if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
         const j = await r.json().catch(() => ({}));
         ok = r.ok; dash = j.dashboard; errMsg = j.error || `Save failed (HTTP ${r.status}).`;
@@ -2467,7 +2492,7 @@ const initTab = initParams.get("tab");
 if (initTab) switchTab(initTab);
 if (initParams.get("demo") === "1") enterDemoMode();
 else fetchDashboard();
-setInterval(fetchDashboard, 20000);
+setInterval(() => fetchDashboard(false, true), 20000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !demoMode) fetchDashboard();
 });

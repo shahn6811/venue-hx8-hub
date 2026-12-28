@@ -1,0 +1,179 @@
+"""Synthetic release regressions. No provider credentials or network required."""
+from concurrent.futures import ThreadPoolExecutor
+import sqlite3
+from unittest.mock import Mock
+
+import pytest
+
+import app as hub
+from db_manager import DatabaseManager
+from fuelio_store import FuelioStore
+from telemetry_store import TelemetryStore
+from turso_adapter import TursoConnection
+from vault_store import CarSuperAppStore
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    path = tmp_path / "fixture.db"
+    store = TelemetryStore(path)
+    fuel = FuelioStore(path)
+    db = DatabaseManager(path)
+    for key, value in {"store": store, "fuelio": fuel, "db_mgr": db,
+                       "vault": CarSuperAppStore(db)}.items():
+        monkeypatch.setattr(hub, key, value)
+    monkeypatch.setattr(hub.poller, "store", store)
+    monkeypatch.setattr(hub.client, "fetch_telemetry", Mock(side_effect=AssertionError("No car calls")))
+    yield db
+    hub.client.fetch_telemetry.assert_not_called()
+
+
+def test_cycles_and_filtered_dashboard(sandbox):
+    with sandbox.connect() as conn:
+        conn.execute("INSERT INTO vehicles(id,name) VALUES(2,'Second')")
+        conn.executemany(
+            """INSERT INTO refuel_events(vehicle_id,event_time,odometer_km,full_tank,liters_actual,exclude_distance,source)
+               VALUES(?,?,?,?,?,?,'manual')""",
+            [(1,"2025-01-01 00:00:00",1000,1,10,0),(2,"2025-01-02 00:00:00",2000,1,10,0),
+             (1,"2025-01-03 00:00:00",1100,0,5,20),(1,"2025-01-04 00:00:00",1200,1,5,0)])
+        rows = hub.fuelio._compute_refuel_rows(conn)
+        assert rows[2]["computed_kml"] is None
+        assert rows[0]["computed_kml"] == 18
+    c = hub.app.test_client()
+    primary = c.get("/api/dashboard").get_json()
+    assert primary["active_vehicle_id"] == 1
+    assert primary["analytics"]["true_avg_kml"] == 18
+    view = c.get("/api/dashboard?vehicle_id=2&period=month").get_json()
+    assert view["active_vehicle_id"] == 2 and view["active_period"] == "month"
+    assert len(view["fuelio"]["refuels"]) == 1
+
+
+def test_replay_after_lost_response_and_conflict(sandbox):
+    payload = {"title": "Fixture", "category_id": 1, "amount": 120}
+    def send(body):
+        return hub.app.test_client().post("/api/costs", json=body, headers={"Idempotency-Key": "op1"})
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(send, [payload, payload]))
+    assert [r.status_code for r in responses] == [201, 201]
+    assert len({r.get_json()["cost"]["id"] for r in responses}) == 1
+    assert send(dict(payload, amount=20)).status_code == 409
+    with sandbox.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM costs").fetchone()[0] == 1
+    for path, body in [("reminders", {"title": "Service", "due_date":"2027-01-01"}),
+                       ("geofences", {"name":"Test", "lat":20, "lon":70}),
+                       ("tyres", {"event_type":"air_check", "fl_psi":32}),
+                       ("documents", {"title":"Test"}),
+                       ("trips", {"title":"Test", "distance_km":30}),
+                       ("refuels", {"odometer_km":1000, "liters_actual":10, "cost_inr":900})]:
+        c = hub.app.test_client()
+        for repeat in (False, True):
+            r = c.post("/api/" + path, json=body, headers={"Idempotency-Key":"operation"})
+            assert r.status_code == 201, path
+            assert bool(r.headers.get("X-Idempotent-Replay")) == repeat
+
+
+def test_fastag_switch_and_race(sandbox):
+    hub.store.set_runtime_meta("fastag_webhook_key", "fixture")
+    def send(_):
+        return hub.app.test_client().post("/api/webhooks/fastag", headers={"X-Fastag-Key":"fixture"},
+            json={"text":"Rs 85 debited from FASTag at Toll Plaza A on 2025-12-27 09:15"})
+    hub.store.set_runtime_meta("feature_flags", {"fastag_webhook":False})
+    assert send(0).status_code == 403
+    hub.store.set_runtime_meta("feature_flags", {"fastag_webhook":True})
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(send, range(2)))
+    assert sorted(r.status_code for r in results) == [200,201]
+    assert sum(r.get_json()["saved"] for r in results) == 1
+    with sandbox.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM costs").fetchone()[0] == 1
+
+
+def test_snapshot_count(sandbox):
+    with sandbox.connect() as conn:
+        conn.execute("""WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<3000)
+            INSERT INTO telemetry_snapshots(vehicle_time,fetched_at,source)
+            SELECT datetime('2025-01-01','+'||n||' minutes'),'2025-01-01 00:00:00','cached' FROM seq""")
+    dashboard = hub.store.get_dashboard_payload(300)
+    assert len(dashboard["snapshots"]) == 300
+    assert dashboard["analytics"]["total_snapshots"] == 3000
+
+
+def test_turso_conditional_batch_rolls_back():
+    # Emulate the Hrana stream on a local SQLite connection, including skipped steps.
+    sql = sqlite3.connect(":memory:", isolation_level=None)
+    sql.executescript("CREATE TABLE links(id INTEGER PRIMARY KEY);INSERT INTO links VALUES (1);")
+    remote = TursoConnection("libsql://fixture.invalid", "fixture")
+    def post(url, *, json, timeout):
+        request, close = json["requests"]
+        assert request["type"] == "batch" and close["type"] == "close"
+        results, errors = [], []
+        for step in request["batch"]["steps"]:
+            condition = step.get("condition")
+            run = True
+            if condition:
+                inv = condition["type"] == "not"
+                previous = condition["cond"] if inv else condition
+                run = (results[previous["step"]] is not None) != inv
+            result = error = None
+            if run:
+                try:
+                    stmt = step["stmt"]
+                    cur = sql.execute(stmt["sql"], [x["value"] for x in stmt.get("args", [])])
+                    result = {"affected_row_count":cur.rowcount,"last_insert_rowid":str(cur.lastrowid)}
+                except sqlite3.Error as exc:
+                    error = {"message":str(exc)}
+            results.append(result)
+            errors.append(error)
+        reply = Mock(ok=True,status_code=200)
+        reply.json.return_value = {"results":[{"type":"ok","response":{"type":"batch","result":{
+            "step_results":results, "step_errors":errors}}}]}
+        return reply
+    remote._session = Mock(post=post)
+    with pytest.raises(sqlite3.OperationalError):
+        remote.execute_batch([("DELETE FROM links",()), ("INSERT INTO missing VALUES(2)",()),
+                              ("INSERT INTO links VALUES(3)",())])
+    assert sql.execute("SELECT id FROM links").fetchall() == [(1,)]
+    assert not sql.in_transaction
+    assert remote.execute_batch([("DELETE FROM links",())])[0]["affected_row_count"] == 1
+
+
+def test_purge_cannot_remove_restored_bytes(sandbox):
+    doc = hub.vault.save_document({"title":"Fixture","filename":"example.pdf"})
+    sandbox.put_file_blob("example.pdf","document",b"sample","application/pdf","example.pdf")
+    assert hub.vault.soft_delete_document(doc["id"])
+    assert sandbox.restore_item("documents", doc["id"])
+    assert not sandbox.purge_trash_item("documents", doc["id"])
+    assert sandbox.get_file_blob("example.pdf")
+
+
+def test_receipt_replay_does_not_duplicate_file_or_refuel(sandbox, monkeypatch):
+    import io
+    monkeypatch.setenv("VERCEL", "1")
+    client = hub.app.test_client()
+    body = {"odometer_km":"1234","liters_actual":"8","cost_inr":"720"}
+    path = "/api/refuels"
+    for method in ["POST","PATCH","POST"]:
+        for attempt in range(2):
+            data = dict(body, file=(io.BytesIO(bytes.fromhex("ffd8ff") + b"fixture"),"sample.jpg"))
+            result = client.open(path, method=method, data=data, headers={"Idempotency-Key":"photo"})
+            assert result.status_code in (200,201)
+            assert bool(result.headers.get("X-Idempotent-Replay")) == bool(attempt)
+        path = "/api/refuels/" + str(result.get_json()["refuel"]["id"])
+        if method == "PATCH":
+            path += "/confirm"
+    with sandbox.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM refuel_events").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM attachments").fetchone()[0] == 3
+
+
+def test_snapshot_failure_rolls_back_prior_links(sandbox):
+    from telemetry_store import _JourneyWrites
+    with sandbox.connect() as conn:
+        conn.execute("INSERT INTO location_points(location_time,lat,lon,journey_id) VALUES('2025-01-01 01:00:00',20,70,7)")
+    batch = _JourneyWrites()
+    batch.execute("UPDATE location_points SET journey_id=NULL")
+    batch.execute("INSERT INTO absent VALUES(1)")
+    with pytest.raises(sqlite3.OperationalError), sandbox.connect() as conn:
+        batch.publish(conn)
+    with sandbox.connect() as conn:
+        assert conn.execute("SELECT journey_id FROM location_points").fetchone()[0] == 7

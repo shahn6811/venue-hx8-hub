@@ -187,38 +187,42 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
     auto_cut = electronics.get("AutoCut") or {}
     lights = body.get("Lights") or {}
 
+    def _door_bit(obj: Any, key: str) -> Optional[bool]:
+        value = obj.get(key) if isinstance(obj, dict) else None
+        return bool(value) if value in (0, 1) else None
+
     def _door_locked(obj: Any) -> Optional[bool]:
-        if not isinstance(obj, dict) or obj.get("Lock") is None:
-            return None
-        return obj.get("Lock") == 0
+        value = _door_bit(obj, "Lock")
+        return None if value is None else not value
 
     door_raw = cabin.get("Door") or {}
     # India Venue HX8 is Right-Hand Drive (RHD): Row1.Driver = Front Right, Row1.Passenger = Front Left!
     doors = {
         "front_left": {
-            "open": bool(_dig(door_raw, "Row1", "Passenger", "Open", default=0)),
+            "open": _door_bit(_dig(door_raw, "Row1", "Passenger"), "Open"),
             "locked": _door_locked(_dig(door_raw, "Row1", "Passenger")),
             "role": "Passenger",
         },
         "front_right": {
-            "open": bool(_dig(door_raw, "Row1", "Driver", "Open", default=0)),
+            "open": _door_bit(_dig(door_raw, "Row1", "Driver"), "Open"),
             "locked": _door_locked(_dig(door_raw, "Row1", "Driver")),
             "role": "Driver",
         },
         "rear_left": {
-            "open": bool(_dig(door_raw, "Row2", "Left", "Open", default=0)),
+            "open": _door_bit(_dig(door_raw, "Row2", "Left"), "Open"),
             "locked": _door_locked(_dig(door_raw, "Row2", "Left")),
             "role": "Rear Left",
         },
         "rear_right": {
-            "open": bool(_dig(door_raw, "Row2", "Right", "Open", default=0)),
+            "open": _door_bit(_dig(door_raw, "Row2", "Right"), "Open"),
             "locked": _door_locked(_dig(door_raw, "Row2", "Right")),
             "role": "Rear Right",
         },
     }
-    doors_ok = not any(d["open"] for d in doors.values())
+    openings = [d["open"] for d in doors.values()]
+    doors_ok = False if True in openings else (None if None in openings else True)
     reported_locks = [d["locked"] for d in doors.values() if d["locked"] is not None]
-    all_locked = all(reported_locks) if reported_locks else None
+    all_locked = False if False in reported_locks else (True if len(reported_locks) == 4 else None)
 
     win_raw = cabin.get("Window") or {}
     windows = {

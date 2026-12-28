@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.8.3";
+const CACHE_VERSION = "venue-hub-v3.9.0";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",

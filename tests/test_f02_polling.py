@@ -54,3 +54,43 @@ def test_f02_cold_start_status_preserves_persisted_error(tmp_path):
     fresh_poller = AdaptivePoller(MagicMock(), store)
     st = fresh_poller.get_status()
     assert st["last_error"] == "Transient upstream error"
+
+
+def test_no_scheduled_wake_at_either_boundary(tmp_path):
+    client = MagicMock()
+    assert not AdaptivePoller(client, TelemetryStore(tmp_path/'test.db')).poll_once(force=True, scheduled=True)['ok']
+    assert hub_app.app.test_client().post('/api/poll', json={'force': True, 'scheduled': True}).status_code == 400
+    client.fetch_telemetry.assert_not_called()
+
+
+def test_wake_race_and_lost_response(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    clients = [MagicMock(), MagicMock()]
+    workers = [AdaptivePoller(c, TelemetryStore(tmp_path/'race.db')) for c in clients]
+    barrier = Barrier(2)
+    def run(worker):
+        worker.client.fetch_telemetry.side_effect = TimeoutError('synthetic timeout')
+        barrier.wait()
+        return worker.poll_once(force=True)
+    with ThreadPoolExecutor(2) as pool:
+        assert not any(x['ok'] for x in pool.map(run, workers))
+    assert sum(c.fetch_telemetry.call_count for c in clients) == 1
+    assert not TelemetryStore(tmp_path/'race.db').reserve_wake(120)
+
+
+def test_lock_requires_complete_evidence():
+    from types import SimpleNamespace
+    from bluelink_client import _extract_snapshot
+    door = {}
+    v = SimpleNamespace(data={'state': {'Vehicle': {'Cabin': {'Door': door}}}})
+    def state():
+        return _extract_snapshot(v, mode='cached')
+    assert state()['all_locked'] is None and state()['doors_ok'] is None
+    door['Row1'] = {'Driver': {'Lock': 0, 'Open': 0}}
+    assert state()['all_locked'] is None
+    door['Row1']['Passenger'] = {'Lock': 1, 'Open': 1}
+    assert state()['all_locked'] is False and state()['doors_ok'] is False
+    door['Row1']['Passenger'] = {'Lock': 0, 'Open': 0}
+    door['Row2'] = {k: {'Lock': 0, 'Open': 0} for k in ['Left', 'Right']}
+    assert state()['all_locked'] is True and state()['doors_ok'] is True

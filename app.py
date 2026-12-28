@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlparse
 import uuid
 
-from flask import Flask, Response, after_this_request, jsonify, redirect, render_template, request, send_file, send_from_directory, session
+from flask import g, Flask, Response, after_this_request, jsonify, redirect, render_template, request, send_file, send_from_directory, session
 from werkzeug.utils import secure_filename
 
 from bluelink_client import BluelinkClient
@@ -528,11 +528,11 @@ def _handle_unexpected(exc: Exception):
 def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None, light: bool = False):
     # Read active vehicle tank capacity with a single lightweight query before computing payloads.
     with store._lock, store._connect() as _vc:
-        if vehicle_id is not None:
-            _vrow = _vc.execute("SELECT tank_capacity_l FROM vehicles WHERE id = ?", (vehicle_id,)).fetchone()
-        else:
-            _vrow = _vc.execute("SELECT tank_capacity_l FROM vehicles ORDER BY id ASC LIMIT 1").fetchone()
-    tank_override = float(_vrow["tank_capacity_l"]) if (_vrow and _vrow["tank_capacity_l"]) else None
+        primary = _vc.execute("SELECT id, tank_capacity_l FROM vehicles ORDER BY id ASC LIMIT 1").fetchone()
+        if vehicle_id is None and primary:
+            vehicle_id = primary["id"]
+    # Bluelink telemetry always belongs to the primary vehicle.
+    tank_override = float(primary["tank_capacity_l"]) if primary and primary["tank_capacity_l"] else None
 
     payload = store.get_dashboard_payload(
         limit_snapshots=limit,
@@ -543,8 +543,9 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     live_status = poller.get_status()
     payload["poller"].update(live_status)
     latest_odo = payload["latest"].get("odometer_km") if payload.get("latest") else None
-    fuelio_data = fuelio.get_fuelio_payload(period=period, vehicle_id=vehicle_id, latest_odo_km=latest_odo)
+    fuelio_data = fuelio.get_fuelio_payload(period=period, vehicle_id=vehicle_id, latest_odo_km=latest_odo if primary and primary["id"] == vehicle_id else None)
     payload["active_vehicle_id"] = vehicle_id
+    payload["active_period"] = period
     payload["fuelio"] = fuelio_data
     geofences = fuelio.list_geofences()
     payload["geofences"] = geofences
@@ -907,6 +908,8 @@ def api_poll():
     force = body.get("force", False)
     refresh_maint = body.get("refresh_maintenance", False)
     scheduled = body.get("scheduled", False)
+    if scheduled and force:
+        return jsonify({"error": "Scheduled polls must use cached status."}), 400
     result = poller.poll_once(force=force, refresh_maintenance=refresh_maint, scheduled=scheduled)
     cached_alert_dash = _last_alert_dashboard.get("dash")
     if result.get("ok") and cached_alert_dash and (time.monotonic() - _last_alert_dashboard["ts"]) < 10.0:
@@ -971,7 +974,7 @@ def api_journey_update(journey_id: int):
 def api_trip_create():
     body = _json_dict()
     try:
-        row = fuelio.save_external_trip(body)
+        row = fuelio.save_external_trip(body, operation=g.operation)
         return jsonify({"trip": row, "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
@@ -1090,7 +1093,7 @@ def _save_refuel_payload(refuel_id: int | None = None):
         safe_mime = _validate_upload_bytes(ext, file_obj.stream)
         raw_bytes = file_obj.read()
         upload_spec = (orig, ext, safe_mime, raw_bytes)
-    row = fuelio.save_refuel_full(body, refuel_id=refuel_id)
+    attachment = None
     if upload_spec is not None:
         orig, ext, safe_mime, raw_bytes = upload_spec
         stored = f"{uuid.uuid4().hex}{ext}"
@@ -1099,8 +1102,15 @@ def _save_refuel_payload(refuel_id: int | None = None):
         else:
             db_mgr.uploads_dir.mkdir(parents=True, exist_ok=True)
             (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
-        fuelio.add_attachment("refuel", int(row["id"]), stored, orig, safe_mime)
-    return row
+        attachment = (stored, orig, safe_mime, datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
+    try:
+        row = fuelio.save_refuel_full(body, refuel_id=refuel_id, operation=g.operation, attachment=attachment)
+        return row
+    except (LookupError, ValueError, TypeError, sqlite3.IntegrityError):
+        if attachment:
+            db_mgr.delete_file_blob(stored)
+            (db_mgr.uploads_dir / stored).unlink(missing_ok=True)
+        raise
 
 
 @app.post("/api/refuels")
@@ -1257,13 +1267,15 @@ def api_document_create():
             data["filename"] = stored
             data["original_name"] = orig
             data["mime_type"] = safe_mime
-        doc = vault.save_document(data)
+        doc = vault.save_document(data, operation=g.operation)
         return jsonify({"document": doc, "dashboard": _build_dashboard()}), 201
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
         if saved_path and saved_path.exists():
             saved_path.unlink(missing_ok=True)
         if saved_blob:
             db_mgr.delete_file_blob(saved_blob)
+        if isinstance(exc, sqlite3.IntegrityError):
+            raise
         return jsonify({"error": str(exc)}), 400
 
 
@@ -1291,7 +1303,7 @@ def api_tyres_list():
 def api_tyre_create():
     body = _json_dict()
     try:
-        row = vault.save_tyre_log(body)
+        row = vault.save_tyre_log(body, operation=g.operation)
         return jsonify({"tyre_log": row, "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
@@ -1309,7 +1321,7 @@ def api_tyre_delete(log_id: int):
 def api_cost_create():
     body = _json_dict()
     try:
-        return jsonify({"cost": fuelio.save_cost(body), "dashboard": _build_dashboard()}), 201
+        return jsonify({"cost": fuelio.save_cost(body, operation=g.operation), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -1345,7 +1357,7 @@ def api_cost_category_create():
 def api_reminder_create():
     body = _json_dict()
     try:
-        return jsonify({"reminder": fuelio.save_reminder(body), "dashboard": _build_dashboard()}), 201
+        return jsonify({"reminder": fuelio.save_reminder(body, operation=g.operation), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -1453,7 +1465,7 @@ def api_stations_on_route():
 def api_geofence_create():
     body = _json_dict()
     try:
-        return jsonify({"geofence": fuelio.save_geofence(body), "dashboard": _build_dashboard()}), 201
+        return jsonify({"geofence": fuelio.save_geofence(body, operation=g.operation), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -1639,73 +1651,65 @@ def _external_base_url() -> str:
     return base
 
 
-_IDEMPOTENT_POST_PATHS = {"/api/refuels", "/api/costs", "/api/trips", "/api/tyres", "/api/documents"}
+_CREATES = {
+    "/api/refuels": ("refuel_events", "refuel"),
+    "/api/costs": ("costs", "cost"),
+    "/api/trips": ("external_trips", "trip"),
+    "/api/tyres": ("tyre_logs", "tyre_log"),
+    "/api/documents": ("documents", "document"),
+    "/api/reminders": ("reminders", "reminder"),
+    "/api/geofences": ("geofences", "geofence"),
+}
 
 
-def _idempotency_lookup():
-    if request.method != "POST" or request.path not in _IDEMPOTENT_POST_PATHS:
-        return None
-    raw_k = (request.headers.get("Idempotency-Key") or "").strip()
-    if not raw_k or len(raw_k) > 128:
-        return None
-    scoped_key = hashlib.sha256(f"{request.method}:{request.path}:{raw_k}".encode("utf-8")).hexdigest()
-    now_ts = time.time()
+def _replay():
+    key, path, fingerprint = g.operation
     with db_mgr._lock, db_mgr.connect() as conn:
-        row = conn.execute(
-            "SELECT status_code, response_json, created_at FROM idempotency_keys WHERE key = ?",
-            (scoped_key,),
-        ).fetchone()
-        if row and (now_ts - float(row["created_at"] or 0)) < 7 * 86400:
-            resp = Response(row["response_json"], status=int(row["status_code"]), mimetype="application/json")
-            resp.headers["X-Idempotent-Replay"] = "1"
-            return resp
-    return None
-
-
-def _idempotency_save(resp: Response) -> Response:
-    if request.method != "POST" or request.path not in _IDEMPOTENT_POST_PATHS:
-        return resp
-    if resp.status_code not in (200, 201) or resp.headers.get("X-Idempotent-Replay") == "1":
-        return resp
-    if resp.mimetype != "application/json":
-        return resp
-    raw_k = (request.headers.get("Idempotency-Key") or "").strip()
-    if not raw_k or len(raw_k) > 128:
-        return resp
-    scoped_key = hashlib.sha256(f"{request.method}:{request.path}:{raw_k}".encode("utf-8")).hexdigest()
-    body_text = resp.get_data(as_text=True)
-    if len(body_text) > 512_000:
-        return resp
-    now_ts = time.time()
-    cutoff = now_ts - 7 * 86400
-    with db_mgr._lock, db_mgr.connect() as conn:
-        if hasattr(conn, "execute_batch"):
-            conn.execute_batch([
-                ("DELETE FROM idempotency_keys WHERE created_at < ?", (cutoff,)),
-                (
-                    "INSERT OR REPLACE INTO idempotency_keys (key, method, path, status_code, response_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (scoped_key, request.method, request.path, resp.status_code, body_text, now_ts),
-                ),
-            ])
+        row = conn.execute("SELECT response_json FROM idempotency_keys WHERE key=?", (key,)).fetchone()
+        if not row:
+            return None
+        receipt = json.loads(row["response_json"])
+        if "fingerprint" in receipt:
+            if receipt["fingerprint"] != fingerprint:
+                return jsonify(error="This operation ID already belongs to another change."), 409
+            table, field = _CREATES.get(path, ("refuel_events", "refuel"))
+            record = conn.execute(f"SELECT * FROM {table} WHERE id=?", (receipt["id"],)).fetchone()
+            payload = {field: dict(record) if record else {"id": receipt["id"]}}
         else:
-            conn.execute("DELETE FROM idempotency_keys WHERE created_at < ?", (cutoff,))
-            conn.execute(
-                "INSERT OR REPLACE INTO idempotency_keys (key, method, path, status_code, response_json, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (scoped_key, request.method, request.path, resp.status_code, body_text, now_ts),
-            )
-    return resp
+            # Older builds stored a dashboard. Do not replay stale telemetry.
+            payload = {k: v for k, v in receipt.items() if k != "dashboard"}
+    response = jsonify(payload)
+    response.headers["X-Idempotent-Replay"] = "1"
+    return response, (201 if path in _CREATES else 200)
 
 
 @app.before_request
 def _check_idempotency():
-    return _idempotency_lookup()
+    g.operation = None
+    raw = request.headers.get("Idempotency-Key", "").strip()
+    refuel_write = request.endpoint in {"api_refuel_update", "api_refuel_confirm"}
+    if not raw or not (refuel_write or (request.method == "POST" and request.path in _CREATES)):
+        return None
+    if len(raw) > 128:
+        return jsonify(error="Operation ID too long."), 400
+    key = hashlib.sha256(f"{request.method}:{request.path}:{raw}".encode()).hexdigest()
+    data = request.get_json(silent=True) if request.is_json else request.form.to_dict(flat=False)
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode())
+    for name, upload in request.files.items(multi=True):
+        digest.update(json.dumps([name, upload.filename]).encode())
+        digest.update(upload.read())
+        upload.seek(0)
+    g.operation = (key, request.path, digest.hexdigest())
+    return _replay()
 
 
-@app.after_request
-def _record_idempotency(resp: Response) -> Response:
-    return _idempotency_save(resp)
+@app.errorhandler(sqlite3.IntegrityError)
+def _conflicting_write(error):
+    if getattr(g, "operation", None):
+        replay = _replay()
+        if replay is not None:
+            return replay
+    return jsonify(error="Record conflicts with an existing entry."), 409
 
 
 @app.get("/api/webhooks/fastag/config")
@@ -1755,6 +1759,9 @@ def api_fastag_webhook():
     if not authorized:
         return jsonify({"ok": False, "error": "Unauthorized — provide valid Bearer token or FASTag webhook key."}), 401
 
+    if not get_feature_flags(store.get_runtime_meta).get("fastag_webhook", False):
+        return jsonify(ok=False, error="FASTag auto-logging is disabled."), 403
+
     raw_text = str(
         body.get("text") or body.get("sms") or body.get("message")
         or request.form.get("text") or request.form.get("sms") or request.form.get("message")
@@ -1766,7 +1773,7 @@ def api_fastag_webhook():
     if not parsed.get("is_debit"):
         return jsonify({**parsed, "saved": False})
 
-    # Deduplicate identical SMS hash inside runtime_meta
+    # Continue honoring receipts from builds before durable event IDs.
     recent_hashes = store.get_runtime_meta("fastag_seen_hashes", [])
     if not isinstance(recent_hashes, list):
         recent_hashes = []
@@ -1778,17 +1785,18 @@ def api_fastag_webhook():
     toll_cat = next((c for c in cats if any(k in str(c.get("name", "")).lower() for k in ("toll", "fastag"))), None)
     cat_id = int(toll_cat["id"]) if toll_cat else (int(cats[0]["id"]) if cats else 1)
     latest_odo = (store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True).get("latest") or {}).get("odometer_km")
-    cost = fuelio.save_cost({
-        "title": parsed["title"],
-        "category_id": cat_id,
-        "amount": parsed["amount"],
-        "event_time": parsed["event_time"],
-        "odometer_km": latest_odo,
-        "is_income": False,
-        "notes": f"Auto-logged via FASTag webhook",
-    })
-    recent_hashes.insert(0, h)
-    store.set_runtime_meta("fastag_seen_hashes", recent_hashes[:100])
+    event_id = "fastag:" + parsed["event_id"]
+    try:
+        cost = fuelio.save_cost({
+            "title": parsed["title"], "category_id": cat_id, "amount": parsed["amount"],
+            "event_time": parsed["event_time"], "odometer_km": latest_odo,
+            "is_income": False, "notes": "Auto-logged via FASTag webhook",
+        }, operation=(event_id, request.path, event_id))
+    except sqlite3.IntegrityError:
+        with db_mgr.connect() as conn:
+            if not conn.execute("SELECT 1 FROM idempotency_keys WHERE key=?", (event_id,)).fetchone():
+                raise
+        return jsonify(ok=True, is_debit=True, saved=False, duplicate=True, parsed=parsed)
     return jsonify({"ok": True, "is_debit": True, "saved": True, "cost": cost, "parsed": parsed}), 201
 
 

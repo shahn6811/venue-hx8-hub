@@ -208,6 +208,8 @@ def parse_fastag_sms(raw_text: str) -> Dict[str, Any]:
         "title": f"FASTag: {plaza}" if not plaza.lower().startswith("fastag") else plaza,
         "event_time": event_time,
         "raw_hash": raw_hash,
+        # Never derive retry identity from the server receipt clock.
+        "event_id": hashlib.sha256((("txn:" + txn_ref) if txn_ref else " ".join(text.lower().split())).encode()).hexdigest(),
     }
 
 
