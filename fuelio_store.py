@@ -580,14 +580,15 @@ class FuelioStore:
         if vehicle_id is not None:
             sql_j += "WHERE COALESCE(vehicle_id, 1) = ? "
             params = (vehicle_id,)
-        for r in conn.execute(sql_j, params).fetchall():
+        sql_j += "ORDER BY start_time ASC, id ASC"
+        for seq_num, r in enumerate(conn.execute(sql_j, params).fetchall(), start=1):
             d = dict(r)
             trips.append({
                 "uid": f"bluelink:{d['id']}",
                 "id": d["id"],
                 "source": "bluelink",
                 "status": d["status"],
-                "title": d.get("label") or d.get("title") or f"Venue Drive #{d['id']}",
+                "title": d.get("label") or d.get("title") or f"Venue Drive #{seq_num}",
                 "label": d.get("label"),
                 "notes": d.get("notes"),
                 "start_name": d.get("start_name"),

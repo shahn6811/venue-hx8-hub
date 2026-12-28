@@ -158,6 +158,43 @@ def test_idempotency_csp_and_no_query_key(monkeypatch):
     assert anon.post("/api/webhooks/fastag", headers={"X-Fastag-Key": rot["key"]}, json={"text": "FASTag debited Rs 80 at Plaza"}).status_code == 201
 
 
+def test_door_lock_none_stale_journey_and_drive_anchors():
+    from bluelink_client import _extract_snapshot
+
+    class DummyVeh:
+        data = {
+            "state": {
+                "Vehicle": {
+                    "Date": "20261228120000.000",
+                    "Cabin": {
+                        "Door": {
+                            "Row1": {"Driver": {"Open": 0, "Lock": 0}, "Passenger": {"Open": 0, "Lock": 0}},
+                            "Row2": {"Left": {"Open": 0}, "Right": {"Open": 0}},
+                        }
+                    },
+                }
+            }
+        }
+        location_latitude = None
+        location_longitude = None
+        location_last_updated_at = None
+
+    snap = _extract_snapshot(DummyVeh(), mode="cached")
+    assert snap["doors_ok"] is True
+    assert snap["all_locked"] is True
+    assert snap["doors"]["rear_left"]["locked"] is None
+
+    # Stale 'active' journey cleared when car is parked
+    an = hub_app.store._compute_analytics(
+        hub_app.store._connect(),
+        snapshots=[{"vehicle_time": "2026-12-28 17:00:00", "sleep_mode": 1, "fuel_pct": 60, "odometer_km": 1000}],
+        journeys=[{"id": 99, "status": "active", "start_time": "2026-12-28 16:30:00", "end_time": "2026-12-28 16:50:00", "distance_km": 5.0, "duration_min": 20.0}],
+        refuels=[],
+        settings={"tank_capacity_l": 45.0, "journey_gap_min": 20, "low_12v_alert_pct": 65, "high_dust_alert": 100},
+    )
+    assert an["active_journey"] is None
+
+
 def test_turso_backup_endpoints_honest_501(monkeypatch):
     _reset_auth(monkeypatch)
     monkeypatch.setattr(hub_app, "is_turso_enabled", lambda: True)

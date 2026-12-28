@@ -152,32 +152,38 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
     auto_cut = electronics.get("AutoCut") or {}
     lights = body.get("Lights") or {}
 
+    def _door_locked(obj: Any) -> Optional[bool]:
+        if not isinstance(obj, dict) or obj.get("Lock") is None:
+            return None
+        return obj.get("Lock") == 0
+
     door_raw = cabin.get("Door") or {}
     # India Venue HX8 is Right-Hand Drive (RHD): Row1.Driver = Front Right, Row1.Passenger = Front Left!
     doors = {
         "front_left": {
             "open": bool(_dig(door_raw, "Row1", "Passenger", "Open", default=0)),
-            "locked": _dig(door_raw, "Row1", "Passenger", "Lock") == 0,
+            "locked": _door_locked(_dig(door_raw, "Row1", "Passenger")),
             "role": "Passenger",
         },
         "front_right": {
             "open": bool(_dig(door_raw, "Row1", "Driver", "Open", default=0)),
-            "locked": _dig(door_raw, "Row1", "Driver", "Lock") == 0,
+            "locked": _door_locked(_dig(door_raw, "Row1", "Driver")),
             "role": "Driver",
         },
         "rear_left": {
             "open": bool(_dig(door_raw, "Row2", "Left", "Open", default=0)),
-            "locked": _dig(door_raw, "Row2", "Left", "Lock") == 0,
+            "locked": _door_locked(_dig(door_raw, "Row2", "Left")),
             "role": "Rear Left",
         },
         "rear_right": {
             "open": bool(_dig(door_raw, "Row2", "Right", "Open", default=0)),
-            "locked": _dig(door_raw, "Row2", "Right", "Lock") == 0,
+            "locked": _door_locked(_dig(door_raw, "Row2", "Right")),
             "role": "Rear Right",
         },
     }
     doors_ok = not any(d["open"] for d in doors.values())
-    all_locked = all(d["locked"] for d in doors.values()) if door_raw else None
+    reported_locks = [d["locked"] for d in doors.values() if d["locked"] is not None]
+    all_locked = all(reported_locks) if reported_locks else None
 
     win_raw = cabin.get("Window") or {}
     windows = {

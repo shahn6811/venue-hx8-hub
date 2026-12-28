@@ -298,6 +298,34 @@ function renderTankSegments(pct) {
   });
 }
 
+const _parkGeoCache = {};
+const _parkGeoPending = new Set();
+
+function resolveParkPlaceLabel(lat, lon) {
+  const key = `${Number(lat).toFixed(3)},${Number(lon).toFixed(3)}`;
+  if (_parkGeoCache[key]) return _parkGeoCache[key];
+  if (!demoMode && navigator.onLine && !_parkGeoPending.has(key)) {
+    _parkGeoPending.add(key);
+    fetch("/api/geocode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lat: Number(lat), lon: Number(lon) }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.place_name) {
+          _parkGeoCache[key] = j.place_name;
+          if ($("kpiDust") && $("kpiCtx2Label")?.textContent === "Location" && !isPrivacyMode()) {
+            $("kpiDust").textContent = j.place_name;
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => _parkGeoPending.delete(key));
+  }
+  return `${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}`;
+}
+
 function renderOverview() {
   const d = state.data || {}, f = d.fuelio || {}, fStats = f.stats || {}, latest = d.latest, an = d.analytics || {}, yir = f.year_in_review || {}, sm = d.smart || {};
   const vTitle = ($("headerVehicleTitle")?.textContent || "Car OS").trim();
@@ -370,7 +398,15 @@ function renderOverview() {
       $("kpiSpeed").className = `text-sm font-semibold tabular-nums mt-0.5 ${unlocked ? "text-danger" : "text-ok"}`;
       $("kpiSpeedSub").textContent = panelOpen ? "Panel / window open" : (latest.doors_ok === true ? "All doors shut" : "Awaiting door state");
       if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Location";
-      $("kpiDust").textContent = sm.parking?.geofence && !isPrivacyMode() ? sm.parking.geofence : (sm.parking ? "Parked" : "No GPS");
+      let locLabel = "No GPS";
+      if (sm.parking?.geofence && !isPrivacyMode()) {
+        locLabel = sm.parking.geofence;
+      } else if (sm.parking && sm.parking.lat != null && sm.parking.lon != null && !isPrivacyMode()) {
+        locLabel = resolveParkPlaceLabel(sm.parking.lat, sm.parking.lon);
+      } else if (sm.parking) {
+        locLabel = "Parked";
+      }
+      $("kpiDust").textContent = locLabel;
       $("kpiDustSub").textContent = sm.parking?.location_time ? relativeAge(sm.parking.location_time) : "—";
     } else {
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Speed";

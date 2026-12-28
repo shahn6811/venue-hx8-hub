@@ -892,6 +892,27 @@ class TelemetryStore:
             end_lat = matched_pts[-1]["lat"] if matched_pts else next((r["lat"] for r in reversed(seg) if r.get("lat") is not None), None)
             end_lon = matched_pts[-1]["lon"] if matched_pts else next((r["lon"] for r in reversed(seg) if r.get("lon") is not None), None)
 
+            # Hyundai /location/park often arrives shortly after parking; borrow nearest pre-start / post-park anchors
+            if status != "recovered" and dist_km >= 0.3 and t0 and t1:
+                if start_lat is None or start_lon is None:
+                    best_pre = None
+                    best_pre_s = 1800.0
+                    for p, pt in zip(points, point_dts):
+                        if pt and 0 <= (t0 - pt).total_seconds() <= best_pre_s:
+                            best_pre_s = (t0 - pt).total_seconds()
+                            best_pre = p
+                    if best_pre:
+                        start_lat, start_lon = best_pre["lat"], best_pre["lon"]
+                if end_lat is None or end_lon is None:
+                    best_post = None
+                    best_post_s = 2700.0
+                    for p, pt in zip(points, point_dts):
+                        if pt and 0 <= (pt - t1).total_seconds() <= best_post_s:
+                            best_post_s = (pt - t1).total_seconds()
+                            best_post = p
+                    if best_post:
+                        end_lat, end_lon = best_post["lat"], best_post["lon"]
+
             if dist_km == 0 and len(matched_pts) >= 2:
                 gps_dist = 0.0
                 for a, b in zip(matched_pts, matched_pts[1:]):
@@ -1259,6 +1280,12 @@ class TelemetryStore:
                     (jd["start_time"], jd["end_time"]),
                 ).fetchall()
             ]
+            if len(pts) < 2 and jd.get("start_lat") is not None and jd.get("start_lon") is not None and jd.get("end_lat") is not None and jd.get("end_lon") is not None:
+                if _haversine_km(jd["start_lat"], jd["start_lon"], jd["end_lat"], jd["end_lon"]) >= 0.05:
+                    pts = [
+                        {"location_time": jd["start_time"], "lat": jd["start_lat"], "lon": jd["start_lon"], "alt_m": None, "heading_deg": None, "gps_speed_kmh": None, "odometer_km": jd.get("start_odo_km")},
+                        {"location_time": jd["end_time"], "lat": jd["end_lat"], "lon": jd["end_lon"], "alt_m": None, "heading_deg": None, "gps_speed_kmh": None, "odometer_km": jd.get("end_odo_km")},
+                    ]
             jd["points"] = pts
             jd["snapshots"] = snaps
             return jd
@@ -1401,10 +1428,19 @@ class TelemetryStore:
                     "detail": f"{'Overdue by ' + str(abs(rem)) if rem < 0 else 'Due in ' + str(rem)} km (interval {interval_km} km).",
                 })
 
+        active_j = next((j for j in journeys if j["status"] == "active"), None)
+        if active_j is not None:
+            gap_min = int(settings.get("journey_gap_min") or DEFAULT_SETTINGS["journey_gap_min"])
+            end_dt = _parse_dt(active_j.get("end_time") or active_j.get("start_time"))
+            latest_act = classify_activity(latest) if latest else "unknown"
+            age_s = (datetime.now(IST) - end_dt).total_seconds() if end_dt else float("inf")
+            if latest_act in ("parked", "sleeping") or age_s > gap_min * 60:
+                active_j = None
+
         return {
             "total_snapshots": len(snapshots),
             "total_journeys": len(journeys),
-            "active_journey": next((j for j in journeys if j["status"] == "active"), None),
+            "active_journey": active_j,
             "total_trip_km": total_trip_km,
             "total_trip_min": total_trip_min,
             "avg_trip_kml": avg_trip_kml,
