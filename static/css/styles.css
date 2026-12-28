@@ -1040,3 +1040,17 @@ section[id^="tab-"]:not(.hidden) {
  [data-flag="fastag_webhook"] > .justify-between {gap:8px;flex-wrap:wrap}
  #backupTools,[data-flag="fastag_webhook"] {padding:14px}
 }
+input[type="file"]::file-selector-button {
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  padding: 6px 12px;
+  margin-right: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+input[type="file"]::file-selector-button:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
