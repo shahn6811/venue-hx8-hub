@@ -218,7 +218,7 @@ class CarSuperAppStore:
     # Cached Reverse Geocoding (Nominatim polite cache)
     # ------------------------------------------------------------------
     def reverse_geocode(self, lat: float, lon: float) -> Dict[str, Any]:
-        lk, lok = f"{lat:.3f}", f"{lon:.3f}"
+        lk, lok = f"v2:{lat:.4f}", f"v2:{lon:.4f}"
         with self._lock, self.db.connect() as conn:
             row = conn.execute("SELECT place_name FROM geocode_cache WHERE lat_key=? AND lon_key=?", (lk, lok)).fetchone()
             if row:

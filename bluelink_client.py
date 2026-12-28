@@ -118,16 +118,51 @@ def _clean_pressure(val: Any) -> Optional[float]:
     return round(f, 1)
 
 
-def _format_location_time(loc_dt: Any) -> Optional[str]:
+def _format_location_time(loc_dt: Any, assume_utc: bool = False) -> Optional[str]:
     if isinstance(loc_dt, datetime):
+        if loc_dt.year <= 2001:
+            return None
         if loc_dt.tzinfo is not None:
             return loc_dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
-        return loc_dt.strftime("%Y-%m-%d %H:%M:%S")
-    if isinstance(loc_dt, str) and len(loc_dt) >= 14:
+        dt_aware = loc_dt.replace(tzinfo=timezone.utc if assume_utc else IST)
+        return dt_aware.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(loc_dt, dict) and loc_dt.get("Year"):
         try:
-            return datetime.strptime(loc_dt[:14], "%Y%m%d%H%M%S").strftime("%Y-%m-%d %H:%M:%S")
+            dt_obj = datetime(
+                year=int(loc_dt["Year"]),
+                month=int(loc_dt["Mon"]),
+                day=int(loc_dt["Day"]),
+                hour=int(loc_dt["Hour"]),
+                minute=int(loc_dt["Min"]),
+                second=int(loc_dt["Sec"]),
+                tzinfo=IST,
+            )
+            return None if dt_obj.year <= 2001 else dt_obj.strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError, KeyError):
+            return None
+    if isinstance(loc_dt, str):
+        s = loc_dt.strip()
+        if not s:
+            return None
+        if s.isdigit() and len(s) >= 14:
+            try:
+                dt_obj = datetime.strptime(s[:14], "%Y%m%d%H%M%S")
+                if dt_obj.year <= 2001:
+                    return None
+                dt_aware = dt_obj.replace(tzinfo=timezone.utc if assume_utc else IST)
+                return dt_aware.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                return None
+        try:
+            iso = s.replace("Z", "+00:00")
+            dt_obj = datetime.fromisoformat(iso)
+            if dt_obj.year <= 2001:
+                return None
+            if dt_obj.tzinfo is None:
+                dt_obj = dt_obj.replace(tzinfo=timezone.utc if assume_utc else IST)
+            return dt_obj.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
         except ValueError:
-            return loc_dt
+            return s
     return None
 
 
@@ -230,19 +265,38 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
     if wheel_speed is not None:
         wheel_speed = round(wheel_speed, 2)
 
-    lat = _to_float(getattr(vehicle, "location_latitude", None))
-    lon = _to_float(getattr(vehicle, "location_longitude", None))
-    loc_time = _format_location_time(getattr(vehicle, "location_last_updated_at", None))
     loc_raw = _dig(root, "vehicleLocation", default={}) or {}
-    if lat is None:
-        lat = _to_float(_dig(loc_raw, "coord", "lat"))
-    if lon is None:
-        lon = _to_float(_dig(loc_raw, "coord", "lon"))
-    alt_m = _to_float(_dig(loc_raw, "coord", "alt"))
-    heading_deg = _to_float(_dig(loc_raw, "head"))
-    gps_speed_kmh = _to_float(_dig(loc_raw, "speed", "value"))
-    if loc_time is None:
-        loc_time = _format_location_time(loc_raw.get("time"))
+    ccs_loc = _dig(root, "Location", default={}) or {}
+
+    candidates = []
+    v_lat = _to_float(getattr(vehicle, "location_latitude", None))
+    v_lon = _to_float(getattr(vehicle, "location_longitude", None))
+    v_time = _format_location_time(getattr(vehicle, "location_last_updated_at", None), assume_utc=False)
+    if v_lat is not None and v_lon is not None and (abs(v_lat) > 0.001 or abs(v_lon) > 0.001):
+        candidates.append((v_time, v_lat, v_lon))
+
+    ccs_lat = _to_float(_dig(ccs_loc, "GeoCoord", "Latitude"))
+    ccs_lon = _to_float(_dig(ccs_loc, "GeoCoord", "Longitude"))
+    ccs_time = _format_location_time(_dig(ccs_loc, "TimeStamp"), assume_utc=False)
+    if ccs_lat is not None and ccs_lon is not None and (abs(ccs_lat) > 0.001 or abs(ccs_lon) > 0.001):
+        candidates.append((ccs_time, ccs_lat, ccs_lon))
+
+    raw_lat = _to_float(_dig(loc_raw, "coord", "lat"))
+    raw_lon = _to_float(_dig(loc_raw, "coord", "lon"))
+    raw_time = _format_location_time(loc_raw.get("time"), assume_utc=False)
+    if raw_lat is not None and raw_lon is not None and (abs(raw_lat) > 0.001 or abs(raw_lon) > 0.001):
+        candidates.append((raw_time, raw_lat, raw_lon))
+
+    lat = lon = loc_time = None
+    dated = [c for c in candidates if c[0] is not None]
+    if dated:
+        loc_time, lat, lon = max(dated, key=lambda c: c[0])
+    elif candidates:
+        loc_time, lat, lon = candidates[0]
+
+    alt_m = _to_float(_dig(loc_raw, "coord", "alt") or _dig(ccs_loc, "GeoCoord", "Altitude"))
+    heading_deg = _to_float(_dig(loc_raw, "head") or _dig(ccs_loc, "Heading"))
+    gps_speed_kmh = _to_float(_dig(loc_raw, "speed", "value") or _dig(ccs_loc, "Speed", "Value"))
 
     lamp_warnings = {
         "headlamp_system": bool(_dig(lights, "Front", "HeadLamp", "SystemWarning", default=0)),

@@ -238,16 +238,34 @@ def fetch_nominatim_reverse(lat: float, lon: float) -> Optional[str]:
     """Polite OpenStreetMap Nominatim reverse geocoding (caller caches permanently in SQLite)."""
     url = (
         f"https://nominatim.openstreetmap.org/reverse?format=jsonv2"
-        f"&lat={lat:.5f}&lon={lon:.5f}&zoom=16&addressdetails=1"
+        f"&lat={lat:.5f}&lon={lon:.5f}&zoom=18&addressdetails=1"
     )
     try:
         data = _http_get_json(url, timeout=8.0)
         addr = data.get("address") or {}
-        parts = [
-            addr.get("road") or addr.get("suburb") or addr.get("neighbourhood"),
-            addr.get("town") or addr.get("city") or addr.get("county") or addr.get("village"),
-        ]
-        clean = ", ".join(p for p in parts if p)
+        locality = (
+            addr.get("road")
+            or addr.get("neighbourhood")
+            or addr.get("suburb")
+            or addr.get("quarter")
+            or addr.get("hamlet")
+            or addr.get("residential")
+            or addr.get("locality")
+            or (data.get("name") if isinstance(data.get("name"), str) else None)
+        )
+        area = (
+            addr.get("town")
+            or addr.get("city")
+            or addr.get("village")
+            or addr.get("city_district")
+            or addr.get("state_district")
+            or addr.get("county")
+        )
+        parts = []
+        for p in (locality, area):
+            if p and p not in parts:
+                parts.append(p)
+        clean = ", ".join(parts)
         if clean:
             return clean
         parts_raw = [p.strip() for p in (data.get("display_name") or "").split(",") if p.strip()]

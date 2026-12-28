@@ -257,3 +257,61 @@ def test_fastag_return_trip_hash_service_brief_and_non_dict_json(monkeypatch):
     assert "CarTwo" in html_tco and "CarOne" not in html_tco
     assert "1,500.00" in html_tco and "99,999.00" not in html_tco
     assert "Filtered period" in html_tco
+
+
+def test_location_timestamp_and_reverse_geocode(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    import bluelink_client as bc
+    import external_apis as ea
+    import vault_store as vs
+
+    # 1. Naive YYYYMMDDHHMMSS is IST (Hyundai IN /location/park), ISO Z converts UTC->IST, 2000 sentinel ignored
+    assert bc._format_location_time("20261228170000") == "2026-12-28 17:00:00"
+    assert bc._format_location_time("2026-12-28T11:30:00Z") == "2026-12-28 17:00:00"
+    assert bc._format_location_time(datetime(2000, 1, 1, 0, 0, 0, tzinfo=bc.IST)) is None
+    assert bc._format_location_time(
+        {"Year": 2026, "Mon": 12, "Day": 28, "Hour": 17, "Min": 5, "Sec": 9}
+    ) == "2026-12-28 17:05:09"
+
+    # 2. Fresher CCS2 Location beats stale /location/park overwritten onto vehicle.location_*
+    veh = SimpleNamespace(
+        location_latitude=25.43,
+        location_longitude=83.66,
+        location_last_updated_at=datetime(2026, 12, 28, 12, 48, 0, tzinfo=bc.IST),
+        last_updated_at=datetime(2026, 12, 28, 17, 10, 0, tzinfo=bc.IST),
+        data={
+            "Location": {
+                "GeoCoord": {"Latitude": 25.5812, "Longitude": 83.5774, "Altitude": 72},
+                "TimeStamp": {"Year": 2026, "Mon": 12, "Day": 28, "Hour": 17, "Min": 2, "Sec": 0},
+            }
+        },
+    )
+    snap = bc._extract_snapshot(veh, mode="cached")
+    assert snap["location"]["lat"] == 25.5812
+    assert snap["location"]["lon"] == 83.5774
+    assert snap["location"]["location_time"] == "2026-12-28 17:02:00"
+
+    # 3. Nominatim reverse geocode prefers village/town over coarse county (Tehsil)
+    monkeypatch.setattr(
+        ea,
+        "_http_get_json",
+        lambda url, timeout=8.0: {
+            "address": {
+                "road": "Station Road",
+                "village": "Zamania",
+                "county": "Dildarnagar",
+            }
+        },
+    )
+    assert ea.fetch_nominatim_reverse(25.41, 83.56) == "Station Road, Zamania"
+
+    # 4. Vault reverse_geocode uses v2 cache key so legacy coarse entries are refreshed
+    calls = []
+    monkeypatch.setattr(vs, "fetch_nominatim_reverse", lambda lat, lon: calls.append((lat, lon)) or "Station Road, Zamania")
+    res = hub_app.vault.reverse_geocode(25.4101, 83.5602)
+    assert res["place_name"] == "Station Road, Zamania"
+    assert len(calls) == 1
+    res_cached = hub_app.vault.reverse_geocode(25.4101, 83.5602)
+    assert res_cached["cached"] is True
+    assert len(calls) == 1
