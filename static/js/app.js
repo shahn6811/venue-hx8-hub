@@ -169,9 +169,10 @@ function renderHeader() {
   $("tabJourneyCount").textContent = `${f?.stats?.all_trips_count ?? 0}`;
   $("trashBadge").textContent = `${d.trash_count || 0}`;
 
-  const dbOk = d.backups?.integrity === "ok";
+  const managed = d.backups?.integrity === "turso-managed";
+  const dbOk = managed || d.backups?.integrity === "ok";
   $("healthChip").className = `font-semibold ${dbOk ? "text-ok" : "text-danger"}`;
-  $("healthChip").textContent = dbOk ? "DB OK" : "DB WARN";
+  $("healthChip").textContent = managed ? "Turso" : dbOk ? "DB OK" : "DB WARN";
 
   const autoOn = Boolean(d.settings.auto_poll_enabled);
   const autoBtn = $("autoPollToggleBtn");
@@ -411,13 +412,14 @@ function renderOverview() {
       const lagMin = (locTs && latest.vehicle_time)
         ? Math.round((parseIstMs(latest.vehicle_time) - parseIstMs(locTs)) / 60000)
         : 0;
-      const isGpsStale = Number.isFinite(lagMin) && lagMin > 30;
+      const isGpsStale = Boolean(locTs) && (lagMin > 30 || Date.now() - parseIstMs(locTs) > 1800000);
+      if (isGpsStale && $("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Last known";
       $("kpiDustSub").textContent = locTs
         ? `${relativeAge(locTs)}${isGpsStale ? " · stale" : ""}`
         : "—";
-      $("kpiDustSub").className = `text-[10px] truncate ${isGpsStale ? "text-warn" : "text-muted"}`;
+      $("kpiDustSub").className = `text-[10px] whitespace-normal ${isGpsStale ? "text-warn" : "text-muted"}`;
       $("kpiDustSub").title = isGpsStale
-        ? `Hyundai /location/park is ${lagMin} min behind vehicle status (${relativeAge(latest.vehicle_time)}). Tap Wake Car or use Phone GPS to update.`
+        ? `Last recorded GPS fix: ${locTs} IST. Current position unconfirmed.`
         : (locTs ? `GPS updated ${locTs}` : "");
     } else {
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Speed";
@@ -1636,12 +1638,12 @@ async function triggerPoll(force = false, refreshMaint = false) {
       const gd = j.result?.gps_diag;
       const gpsHint = gd
         ? (gd.live_status && gd.live_status !== "ok"
-          ? ` · GPS ${gd.selected || "none"} (live: ${gd.live_status})`
+          ? ` · Live GPS unavailable (${gd.live_status}${gd.live_code ? "/" + gd.live_code : ""}). ${gd.fix_time ? "Last fix: " + gd.fix_time + " IST" : "No dated fix returned"}`
           : (gd.selected && force ? ` · GPS ${gd.selected}` : ""))
         : "";
       showToast(
         r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : "Cloud cache unchanged"} · ${j.result.vehicle_time || ""}${gpsHint}` : (j.result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
-        r.ok ? "success" : "warning"
+        r.ok && j.result?.ok && (!gd?.live_status || gd.live_status === "ok") ? "success" : "warning"
       );
     }
   } catch {

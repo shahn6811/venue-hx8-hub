@@ -536,6 +536,14 @@ class BluelinkClient:
                 logger.warning("Hyundai /%s returned HTTP %s", endpoint, resp.status_code)
                 if diag_out is not None:
                     diag_out[f"{prefix}_status"] = f"http_{resp.status_code}"
+                    # Keep only short numeric Hyundai result codes, never raw error messages.
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        body = None
+                    code = str(body.get("resCode", "")) if isinstance(body, dict) else ""
+                    if code.isascii() and code.isdigit() and 3 <= len(code) <= 6:
+                        diag_out[f"{prefix}_code"] = code
                 return None
             data = resp.json()
             if not isinstance(data, dict):
@@ -635,6 +643,16 @@ class BluelinkClient:
                     if not loc or (live_ts and (not park_ts or live_ts > park_ts)):
                         loc = live_loc
                         selected = "location"
+            # A status payload can already contain a newer fix than the parking cache.
+            embedded = _dig(getattr(vehicle, "data", None) or {}, "vehicleLocation")
+            if isinstance(embedded, dict):
+                stamp = _format_location_time(embedded.get("time"), assume_utc=False)
+                other = _format_location_time(loc.get("time"), assume_utc=bool(loc.get("_assume_utc"))) if loc else None
+                lat = _to_float(_dig(embedded, "coord", "lat"))
+                lon = _to_float(_dig(embedded, "coord", "lon"))
+                if (stamp and (not other or stamp > other) and lat is not None and lon is not None
+                        and abs(lat) <= 90 and abs(lon) <= 180 and (abs(lat) > .001 or abs(lon) > .001)):
+                    loc, selected = embedded, "vehicle status"
             diag["selected"] = selected
             if isinstance(loc, dict) and loc:
                 if isinstance(getattr(vehicle, "data", None), dict):
@@ -750,6 +768,7 @@ class BluelinkClient:
             vehicle = vm.vehicles[vid]
             mode = "force" if force else "cached"
             snapshot = _extract_snapshot(vehicle, mode=mode)
+            self._last_gps_diag["fix_time"] = (snapshot.get("location") or {}).get("location_time")
             maintenance = self._fetch_maintenance(
                 vm,
                 vid,

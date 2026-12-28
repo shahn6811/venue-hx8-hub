@@ -380,6 +380,25 @@ def test_force_location_fallback_and_gpsdetail():
     assert snap["location"]["lon"] == 83.5774
     assert snap["location"]["location_time"] == "2026-12-28 17:15:00"
 
+    # HTTP 400 must not replace a fresher embedded fix with the parking cache.
+    def rejected(url, **kwargs):
+        if url.endswith("/location"):
+            response = make_resp({"resCode": "1234", "message": "private"})
+            response.status_code = 400
+            return response
+        if url.endswith("/ccs2/carstatus"):
+            return make_resp({"resMsg": {"vehicleLocation": {
+                "coord": {"lat": 20, "lon": 80}, "time": "20261228180000"}}})
+        return fake_get(url, **kwargs)
+
+    api.session.get.side_effect = rejected
+    fallback = bc.BluelinkClient()
+    fallback._safe_ccs2_call(vm, veh, force=True)
+    assert fallback._last_gps_diag["live_status"] == "http_400"
+    assert fallback._last_gps_diag["live_code"] == "1234"
+    assert "private" not in str(fallback._last_gps_diag)
+    assert bc._extract_snapshot(veh, mode="force")["location"]["location_time"] == "2026-12-28 18:00:00"
+
     # 3. Async wake ack (no resMsg on /ccs2/carstatus) reads /latest ONCE (no 2nd wake) AND still queries /location
     called_urls.clear()
     async_client = bc.BluelinkClient()
