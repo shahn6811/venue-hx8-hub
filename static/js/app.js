@@ -302,7 +302,7 @@ const _parkGeoCache = {};
 const _parkGeoPending = new Set();
 
 function resolveParkPlaceLabel(lat, lon) {
-  const key = `${Number(lat).toFixed(3)},${Number(lon).toFixed(3)}`;
+  const key = `${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
   if (_parkGeoCache[key]) return _parkGeoCache[key];
   if (!demoMode && navigator.onLine && !_parkGeoPending.has(key)) {
     _parkGeoPending.add(key);
@@ -407,7 +407,18 @@ function renderOverview() {
         locLabel = "Parked";
       }
       $("kpiDust").textContent = locLabel;
-      $("kpiDustSub").textContent = sm.parking?.location_time ? relativeAge(sm.parking.location_time) : "—";
+      const locTs = sm.parking?.location_time;
+      const lagMin = (locTs && latest.vehicle_time)
+        ? Math.round((parseIstMs(latest.vehicle_time) - parseIstMs(locTs)) / 60000)
+        : 0;
+      const isGpsStale = Number.isFinite(lagMin) && lagMin > 30;
+      $("kpiDustSub").textContent = locTs
+        ? `${relativeAge(locTs)}${isGpsStale ? " · stale" : ""}`
+        : "—";
+      $("kpiDustSub").className = `text-[10px] truncate ${isGpsStale ? "text-warn" : "text-muted"}`;
+      $("kpiDustSub").title = isGpsStale
+        ? `Hyundai /location/park is ${lagMin} min behind vehicle status (${relativeAge(latest.vehicle_time)}). Tap Wake Car or use Phone GPS to update.`
+        : (locTs ? `GPS updated ${locTs}` : "");
     } else {
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Speed";
       $("kpiSpeed").textContent = fmtSpeed(latest.wheel_speed_kmh ?? latest.gps_speed_kmh ?? 0);
@@ -417,6 +428,8 @@ function renderOverview() {
       const hvacActive = latest.ignition1 === 1 || latest.driving_ready || (latest.fine_dust_pm !== null && latest.fine_dust_pm > 0);
       $("kpiDust").textContent = hvacActive && latest.fine_dust_pm !== null ? `${latest.fine_dust_pm} PM` : "HVAC Off";
       $("kpiDustSub").textContent = hvacActive && latest.hvac_temp_c !== null ? `L${latest.fine_dust_level ?? "?"} · ${latest.hvac_temp_c}°C` : "Standby";
+      $("kpiDustSub").className = "text-[10px] text-muted truncate";
+      $("kpiDustSub").title = "";
     }
   } else {
     $("kpiOdo").textContent = "—";

@@ -283,7 +283,7 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
 
     raw_lat = _to_float(_dig(loc_raw, "coord", "lat"))
     raw_lon = _to_float(_dig(loc_raw, "coord", "lon"))
-    raw_time = _format_location_time(loc_raw.get("time"), assume_utc=False)
+    raw_time = _format_location_time(loc_raw.get("time"), assume_utc=bool(loc_raw.get("_assume_utc")))
     if raw_lat is not None and raw_lon is not None and (abs(raw_lat) > 0.001 or abs(raw_lon) > 0.001):
         candidates.append((raw_time, raw_lat, raw_lon))
 
@@ -516,28 +516,40 @@ class BluelinkClient:
             logger.warning("Bluelink maintenance alert fetch failed (%s)", type(exc).__name__)
         return self._cached_maintenance
 
-    def _fetch_location_safe(self, api: Any, token: Any, vehicle: Any, ccs2: int) -> Optional[Dict[str, Any]]:
-        """Fetch /location/park with an explicit timeout and safe metadata-only logging."""
-        url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/location/park"
+    def _fetch_location_safe(
+        self,
+        api: Any,
+        token: Any,
+        vehicle: Any,
+        ccs2: int,
+        endpoint: str = "location/park",
+        assume_utc: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch /location/park (or live /location on force=True) with explicit timeout and safe metadata-only logging."""
+        url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/{endpoint}"
         headers = api._get_authenticated_headers(token, ccs2)
         try:
             resp = api.session.get(url, headers=headers, timeout=15)
             if resp.status_code != 200:
-                logger.warning("Hyundai /location/park returned HTTP %s", resp.status_code)
+                logger.warning("Hyundai /%s returned HTTP %s", endpoint, resp.status_code)
                 return None
             data = resp.json()
             if not isinstance(data, dict):
                 return None
             res_msg = data.get("resMsg")
-            if isinstance(res_msg, dict) and _dig(res_msg, "coord", "lat") is not None:
-                return res_msg
+            loc_obj = (res_msg.get("gpsDetail") or res_msg) if isinstance(res_msg, dict) else None
+            if isinstance(loc_obj, dict) and _dig(loc_obj, "coord", "lat") is not None:
+                out = dict(loc_obj)
+                if assume_utc:
+                    out["_assume_utc"] = True
+                return out
             logger.warning(
-                "Hyundai /location/park omitted coord.lat (keys=%s, retCode=%s, resCode=%s)",
-                sorted(data.keys()), data.get("retCode") or "none", data.get("resCode") or "none",
+                "Hyundai /%s omitted coord.lat (keys=%s, retCode=%s, resCode=%s)",
+                endpoint, sorted(data.keys()), data.get("retCode") or "none", data.get("resCode") or "none",
             )
             return None
         except Exception as exc:
-            logger.warning("Hyundai /location/park failed (%s)", type(exc).__name__)
+            logger.warning("Hyundai /%s failed (%s)", endpoint, type(exc).__name__)
             return None
 
     def _safe_ccs2_call(self, vm: VehicleManager, vehicle: Any, force: bool) -> None:
@@ -581,11 +593,20 @@ class BluelinkClient:
 
         if isinstance(res_msg, dict) and res_msg:
             api._update_vehicle_properties(vehicle, res_msg)
-            loc = self._fetch_location_safe(api, vm.token, vehicle, ccs2)
+            loc = self._fetch_location_safe(api, vm.token, vehicle, ccs2, endpoint="location/park", assume_utc=False)
+            if force:
+                # Only call live /location on an explicit Wake Car (never on cached polls!).
+                live_loc = self._fetch_location_safe(api, vm.token, vehicle, ccs2, endpoint="location", assume_utc=True)
+                if live_loc:
+                    park_ts = _format_location_time(loc.get("time"), assume_utc=False) if loc else None
+                    live_ts = _format_location_time(live_loc.get("time"), assume_utc=True)
+                    if not loc or (live_ts and (not park_ts or live_ts > park_ts)):
+                        loc = live_loc
             if isinstance(loc, dict) and loc:
                 if isinstance(getattr(vehicle, "data", None), dict):
                     vehicle.data["vehicleLocation"] = loc
-                api._update_vehicle_location(vehicle, loc)
+                if not loc.get("_assume_utc"):
+                    api._update_vehicle_location(vehicle, loc)
             return
 
         # Log ONLY safe envelope keys/codes (never payload, VIN, token, or coordinates).

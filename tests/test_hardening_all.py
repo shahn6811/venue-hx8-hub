@@ -315,3 +315,67 @@ def test_location_timestamp_and_reverse_geocode(monkeypatch):
     res_cached = hub_app.vault.reverse_geocode(25.4101, 83.5602)
     assert res_cached["cached"] is True
     assert len(calls) == 1
+
+
+def test_force_location_fallback_and_gpsdetail():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import bluelink_client as bc
+
+    client = bc.BluelinkClient()
+    called_urls = []
+
+    def make_resp(payload):
+        r = MagicMock()
+        r.status_code = 200
+        r.json.return_value = payload
+        return r
+
+    def fake_get(url, headers=None, timeout=15):
+        called_urls.append(url)
+        if url.endswith("/ccs2/carstatus/latest") or url.endswith("/ccs2/carstatus"):
+            return make_resp({"retCode": "S", "resMsg": {"Date": "20261228120000.000"}})
+        if url.endswith("/location/park"):
+            return make_resp({
+                "retCode": "S",
+                "resMsg": {
+                    "coord": {"lat": 25.43, "lon": 83.66},
+                    "time": "20261228120000",  # 12:00 IST (stale)
+                },
+            })
+        if url.endswith("/location"):
+            return make_resp({
+                "retCode": "S",
+                "resMsg": {
+                    "gpsDetail": {
+                        "coord": {"lat": 25.5812, "lon": 83.5774},
+                        "time": "20261228114500",  # 11:45 UTC == 17:15 IST (fresh!)
+                    }
+                },
+            })
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    api = MagicMock()
+    api.SPA_API_URL = "https://example.invalid/"
+    api._get_authenticated_headers.return_value = {}
+    api.session.get.side_effect = fake_get
+    api._update_vehicle_properties.side_effect = lambda v, state: setattr(v, "data", dict(state))
+    vm = SimpleNamespace(api=api, token=MagicMock())
+    veh = SimpleNamespace(id="v1", ccu_ccs2_protocol_support=1, data={})
+
+    # 1. Cached poll MUST NOT call live /location (zero extra 12V wakes)
+    called_urls.clear()
+    client._safe_ccs2_call(vm, veh, force=False)
+    assert any(u.endswith("/location/park") for u in called_urls)
+    assert not any(u.endswith("/location") for u in called_urls)
+
+    # 2. Explicit force=True unwraps gpsDetail from /location, converts UTC->IST, beats stale /location/park
+    called_urls.clear()
+    veh = SimpleNamespace(id="v1", ccu_ccs2_protocol_support=1, data={})
+    client._safe_ccs2_call(vm, veh, force=True)
+    assert any(u.endswith("/location/park") for u in called_urls)
+    assert any(u.endswith("/location") for u in called_urls)
+    snap = bc._extract_snapshot(veh, mode="force")
+    assert snap["location"]["lat"] == 25.5812
+    assert snap["location"]["lon"] == 83.5774
+    assert snap["location"]["location_time"] == "2026-12-28 17:15:00"
