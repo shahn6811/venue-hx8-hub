@@ -92,12 +92,12 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, o
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-center gap-2 min-w-0">
                     <span class="text-muted">${icon(KIND_ICONS[it.kind] || "clock", 14)}</span>
-                    <strong class="text-primary font-semibold truncate">${esc(maskText(it.title))}</strong>
+                    <strong class="text-primary font-semibold truncate">${esc(maskText(String(it.title || "").replace(/\bFuelio\b/gi, "CSV")))}</strong>
                     ${it.badge ? `<span class="badge ${badgeCls}">${esc(it.badge)}</span>` : ""}
                   </div>
                   <span class="text-[11px] text-muted tabular-nums">${esc(String(it.timestamp || "").slice(11, 16) || String(it.timestamp || "").slice(0, 10))}</span>
                 </div>
-                ${it.subtitle ? `<div class="text-secondary mt-1 truncate">${esc(it.kind === "fuel" ? maskStation(it.subtitle) : maskText(it.subtitle))}</div>` : ""}
+                ${it.subtitle ? `<div class="text-secondary mt-1 truncate">${esc((it.kind === "fuel" ? maskStation(it.subtitle) : maskText(it.subtitle)).replace(/\bFuelio\b/gi, "CSV"))}</div>` : ""}
                 ${chips.length ? `<div class="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[11px] text-muted tabular-nums">${chips.map((c) => `<span>${esc(c)}</span>`).join("")}</div>` : ""}
               </div>
             </div>`;
