@@ -177,3 +177,23 @@ def test_snapshot_failure_rolls_back_prior_links(sandbox):
         batch.publish(conn)
     with sandbox.connect() as conn:
         assert conn.execute("SELECT journey_id FROM location_points").fetchone()[0] == 7
+
+
+def test_poll_reports_newest_persisted_vehicle_pin(sandbox, monkeypatch):
+    old = "2025-12-20 11:00:00"
+    current = "2025-12-20 12:00:00"
+    for status_time, pin in [("2025-12-20 13:00:00", current), ("2025-12-20 14:00:00", old)]:
+        hub.store.record_snapshot({
+            "vehicle_time": status_time, "fetched_at": status_time, "source": "cached",
+            "odometer_km": 1000, "sleep_mode": 1,
+            "location": {"lat": 20.0, "lon": 70.0, "location_time": pin},
+        })
+    diag = {"park_status": "ok", "selected": "park", "fix_time": old}
+    monkeypatch.setattr(hub, "_last_alert_dashboard", {"dash": None})
+    monkeypatch.setattr(hub.poller, "poll_once", Mock(return_value={"ok": True, "gps_diag": diag}))
+    response = hub.app.test_client().post("/api/poll", json={"force": False})
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["dashboard"]["latest"]["location_time"] == current
+    assert data["result"]["gps_diag"] == {**diag, "fix_time": current, "selected": "previous"}
+    assert diag["fix_time"] == old

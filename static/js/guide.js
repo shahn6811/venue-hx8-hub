@@ -267,7 +267,7 @@ function buildTopics(data) {
       how: [
         "Tier 1 shows 3 focused hero cards: Fuel & Real Range (10-segment tank bar + MID vs Real), Odometer & True Tank Avg, and 12V Battery Arc with warning tick.",
         "When Parked or Sleeping, the two compact context tiles inside the 12V card switch from dead zeros (0.0 km/h, HVAC Off) to high-utility Security (Locked/Unlocked/Panel open) and Location (Geofence / Last GPS age).",
-        "Tier 2 displays the editorial Annual Snapshot strip (links straight to Year in Review); Tier 3 splits Fuel Summary and Trip Log (with '% of odo tracked'), followed by trend charts, the Live Telemetry Chart (6h/24h/7d/All), and the mini Live Location map.",
+        "Tier 2 displays the editorial Annual Snapshot strip (links straight to Year in Review); Tier 3 splits Fuel Summary and Trip Log (with '% of odo tracked'), followed by trend charts, the Live Telemetry Chart (6h/24h/7d/All), and the GPS history map.",
       ],
       formula: "if activity in ('parked', 'sleeping') → show Security + Location\nelse → show Wheel/GPS Speed + Cabin PM2.5 / HVAC",
       note: "The 2-tap Quick Action strip (+ Log Fill-Up, Glovebox, Tyre PSI, Find Parked Car) stays pinned right above the hero cards.",

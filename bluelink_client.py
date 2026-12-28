@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
+import math
 import os
 import threading
 import time
@@ -118,52 +119,74 @@ def _clean_pressure(val: Any) -> Optional[float]:
     return round(f, 1)
 
 
-def _format_location_time(loc_dt: Any, assume_utc: bool = False) -> Optional[str]:
-    if isinstance(loc_dt, datetime):
-        if loc_dt.year <= 2001:
-            return None
-        if loc_dt.tzinfo is not None:
-            return loc_dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
-        dt_aware = loc_dt.replace(tzinfo=timezone.utc if assume_utc else IST)
-        return dt_aware.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
-    if isinstance(loc_dt, dict) and loc_dt.get("Year"):
-        try:
-            dt_obj = datetime(
-                year=int(loc_dt["Year"]),
-                month=int(loc_dt["Mon"]),
-                day=int(loc_dt["Day"]),
-                hour=int(loc_dt["Hour"]),
-                minute=int(loc_dt["Min"]),
-                second=int(loc_dt["Sec"]),
-                tzinfo=IST,
-            )
-            return None if dt_obj.year <= 2001 else dt_obj.strftime("%Y-%m-%d %H:%M:%S")
-        except (TypeError, ValueError, KeyError):
-            return None
-    if isinstance(loc_dt, str):
-        s = loc_dt.strip()
-        if not s:
-            return None
-        if s.isdigit() and len(s) >= 14:
-            try:
-                dt_obj = datetime.strptime(s[:14], "%Y%m%d%H%M%S")
-                if dt_obj.year <= 2001:
-                    return None
-                dt_aware = dt_obj.replace(tzinfo=timezone.utc if assume_utc else IST)
-                return dt_aware.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
-            except ValueError:
+def _format_location_time(loc_dt: Any) -> Optional[str]:
+    """Normalize Indian GPS timestamps. Reject undated or malformed fixes."""
+    try:
+        if isinstance(loc_dt, datetime):
+            dt = loc_dt
+        elif isinstance(loc_dt, dict):
+            fields = ("Year", "Mon", "Day", "Hour", "Min", "Sec")
+            dt = datetime(*(int(loc_dt[key]) for key in fields))
+        elif isinstance(loc_dt, str):
+            stamp = loc_dt.strip()
+            if stamp.isascii() and stamp.isdigit() and len(stamp) in (14, 17):
+                dt = datetime.strptime(stamp[:14], "%Y%m%d%H%M%S")
+            elif stamp[:14].isdigit() and stamp[14:15] == "." and stamp[15:].isdigit():
+                dt = datetime.strptime(stamp[:14], "%Y%m%d%H%M%S")
+            elif len(stamp) >= 15 and ("T" in stamp or " " in stamp):
+                dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            else:
                 return None
-        try:
-            iso = s.replace("Z", "+00:00")
-            dt_obj = datetime.fromisoformat(iso)
-            if dt_obj.year <= 2001:
-                return None
-            if dt_obj.tzinfo is None:
-                dt_obj = dt_obj.replace(tzinfo=timezone.utc if assume_utc else IST)
-            return dt_obj.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            return s
-    return None
+        else:
+            return None
+        if dt.year <= 2001:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=IST)
+        return dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _gps_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _vehicle_fix(vehicle: Any, root: dict, park: Optional[dict] = None):
+    """Select one whole, dated fix. Never borrow status time or another fix's speed."""
+    candidates = []
+
+    def add(source, stamp, latitude, longitude, alt=None, heading=None, speed=None):
+        ts = _format_location_time(stamp)
+        lat, lon = _gps_number(latitude), _gps_number(longitude)
+        if (not ts or lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180
+                or (abs(lat) <= 0.001 and abs(lon) <= 0.001)):
+            return
+        candidates.append((source, {
+            "location_time": ts, "lat": lat, "lon": lon, "alt_m": _gps_number(alt),
+            "heading_deg": _gps_number(heading), "gps_speed_kmh": _gps_number(speed),
+        }))
+
+    for path in (("Location",), ("state", "Location"), ("state", "Vehicle", "Location")):
+        loc = _dig(root, *path)
+        add("status", _dig(loc, "TimeStamp"), _dig(loc, "GeoCoord", "Latitude"),
+            _dig(loc, "GeoCoord", "Longitude"), _dig(loc, "GeoCoord", "Altitude"),
+            _dig(loc, "Heading"), _dig(loc, "Speed", "Value"))
+
+    for source, loc in (("status", root.get("vehicleLocation")), ("park", park)):
+        loc = _dig(loc, "gpsDetail") or loc
+        add(source, _dig(loc, "time"), _dig(loc, "coord", "lat"), _dig(loc, "coord", "lon"),
+            _dig(loc, "coord", "alt"), _dig(loc, "head"), _dig(loc, "speed", "value"))
+
+    add("previous", getattr(vehicle, "location_last_updated_at", None),
+        getattr(vehicle, "location_latitude", None), getattr(vehicle, "location_longitude", None))
+    return max(candidates, key=lambda item: item[1]["location_time"], default=("none", None))
 
 
 def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
@@ -269,38 +292,7 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
     if wheel_speed is not None:
         wheel_speed = round(wheel_speed, 2)
 
-    loc_raw = _dig(root, "vehicleLocation", default={}) or {}
-    ccs_loc = _dig(root, "Location", default={}) or {}
-
-    candidates = []
-    v_lat = _to_float(getattr(vehicle, "location_latitude", None))
-    v_lon = _to_float(getattr(vehicle, "location_longitude", None))
-    v_time = _format_location_time(getattr(vehicle, "location_last_updated_at", None), assume_utc=False)
-    if v_lat is not None and v_lon is not None and (abs(v_lat) > 0.001 or abs(v_lon) > 0.001):
-        candidates.append((v_time, v_lat, v_lon))
-
-    ccs_lat = _to_float(_dig(ccs_loc, "GeoCoord", "Latitude"))
-    ccs_lon = _to_float(_dig(ccs_loc, "GeoCoord", "Longitude"))
-    ccs_time = _format_location_time(_dig(ccs_loc, "TimeStamp"), assume_utc=False)
-    if ccs_lat is not None and ccs_lon is not None and (abs(ccs_lat) > 0.001 or abs(ccs_lon) > 0.001):
-        candidates.append((ccs_time, ccs_lat, ccs_lon))
-
-    raw_lat = _to_float(_dig(loc_raw, "coord", "lat"))
-    raw_lon = _to_float(_dig(loc_raw, "coord", "lon"))
-    raw_time = _format_location_time(loc_raw.get("time"), assume_utc=bool(loc_raw.get("_assume_utc")))
-    if raw_lat is not None and raw_lon is not None and (abs(raw_lat) > 0.001 or abs(raw_lon) > 0.001):
-        candidates.append((raw_time, raw_lat, raw_lon))
-
-    lat = lon = loc_time = None
-    dated = [c for c in candidates if c[0] is not None]
-    if dated:
-        loc_time, lat, lon = max(dated, key=lambda c: c[0])
-    elif candidates:
-        loc_time, lat, lon = candidates[0]
-
-    alt_m = _to_float(_dig(loc_raw, "coord", "alt") or _dig(ccs_loc, "GeoCoord", "Altitude"))
-    heading_deg = _to_float(_dig(loc_raw, "head") or _dig(ccs_loc, "Heading"))
-    gps_speed_kmh = _to_float(_dig(loc_raw, "speed", "value") or _dig(ccs_loc, "Speed", "Value"))
+    _, fix = _vehicle_fix(vehicle, root, root.get("_india_park"))
 
     lamp_warnings = {
         "headlamp_system": bool(_dig(lights, "Front", "HeadLamp", "SystemWarning", default=0)),
@@ -377,16 +369,7 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
         "windows": windows,
         "tires": tires,
         "lamp_warnings": lamp_warnings,
-        "location": {
-            "lat": lat,
-            "lon": lon,
-            "alt_m": round(alt_m, 1) if alt_m is not None else None,
-            "heading_deg": round(heading_deg, 1) if heading_deg is not None else None,
-            "gps_speed_kmh": round(gps_speed_kmh, 1) if gps_speed_kmh is not None else None,
-            "location_time": loc_time,
-        }
-        if lat is not None and lon is not None
-        else None,
+        "location": fix,
         "raw_vehicle": _sanitize(veh),
     }
 
@@ -529,73 +512,41 @@ class BluelinkClient:
         token: Any,
         vehicle: Any,
         ccs2: int,
-        endpoint: str = "location/park",
-        assume_utc: bool = False,
         diag_out: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Fetch /location/park (or live /location on force=True) with explicit timeout and safe metadata-only logging."""
-        url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/{endpoint}"
-        headers = api._get_authenticated_headers(token, ccs2)
-        prefix = "live" if endpoint == "location" else "park"
+        """The India client reads parked GPS. Do not send the EU /location request."""
+        diag = diag_out if diag_out is not None else {}
+        url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/location/park"
         try:
-            resp = api.session.get(url, headers=headers, timeout=15)
+            resp = api.session.get(url, headers=api._get_authenticated_headers(token, ccs2), timeout=15)
+            try:
+                data = resp.json()
+            except ValueError:
+                data = None
+            code = str(_dig(data, "resCode", default=""))
+            if code.isascii() and code.isdigit() and 3 <= len(code) <= 6:
+                diag["park_code"] = code
             if resp.status_code != 200:
-                logger.warning("Hyundai /%s returned HTTP %s", endpoint, resp.status_code)
-                if diag_out is not None:
-                    diag_out[f"{prefix}_status"] = f"http_{resp.status_code}"
-                    # Keep only short numeric Hyundai result codes, never raw error messages.
-                    try:
-                        body = resp.json()
-                    except ValueError:
-                        body = None
-                    code = str(body.get("resCode", "")) if isinstance(body, dict) else ""
-                    if code.isascii() and code.isdigit() and 3 <= len(code) <= 6:
-                        diag_out[f"{prefix}_code"] = code
+                diag["park_status"] = f"http_{resp.status_code}"
                 return None
-            data = resp.json()
-            if not isinstance(data, dict):
-                if diag_out is not None:
-                    diag_out[f"{prefix}_status"] = "non_object"
+            if not isinstance(data, dict) or data.get("retCode") == "F" or data.get("error"):
+                diag["park_status"] = "rejected" if isinstance(data, dict) else "invalid_response"
                 return None
-            res_msg = data.get("resMsg")
-            loc_obj = (res_msg.get("gpsDetail") or res_msg) if isinstance(res_msg, dict) else None
-            if isinstance(loc_obj, dict) and _dig(loc_obj, "coord", "lat") is not None:
-                out = dict(loc_obj)
-                if assume_utc:
-                    out["_assume_utc"] = True
-                if diag_out is not None:
-                    diag_out[f"{prefix}_status"] = "ok"
-                    diag_out[f"{prefix}_time"] = _format_location_time(out.get("time"), assume_utc=assume_utc)
-                return out
-            logger.warning(
-                "Hyundai /%s omitted coord.lat (keys=%s, retCode=%s, resCode=%s)",
-                endpoint, sorted(data.keys()), data.get("retCode") or "none", data.get("resCode") or "none",
-            )
-            if diag_out is not None:
-                rc = data.get("resCode") or data.get("retCode") or "no_coord"
-                diag_out[f"{prefix}_status"] = f"no_coord_{rc}"
-            return None
+            msg = data.get("resMsg")
+            loc = _dig(msg, "gpsDetail") or msg
+            _, fix = _vehicle_fix(None, {}, loc)
+            if not fix:
+                diag["park_status"] = "no_valid_fix"
+                return None
+            diag.update(park_status="ok", park_time=fix["location_time"])
+            return loc
         except Exception as exc:
-            logger.warning("Hyundai /%s failed (%s)", endpoint, type(exc).__name__)
-            if diag_out is not None:
-                diag_out[f"{prefix}_status"] = f"err_{type(exc).__name__}"
+            logger.warning("Parking lookup failed (%s)", type(exc).__name__)
+            diag["park_status"] = "lookup_failed"
             return None
 
-    def _safe_ccs2_call(
-        self,
-        vm: VehicleManager,
-        vehicle: Any,
-        force: bool,
-        fetch_live_location: Optional[bool] = None,
-    ) -> None:
-        """
-        Directly invoke Hyundai India CCS2 endpoints with strict envelope validation.
-        - Eliminates raw KeyError('resMsg') from KiaUvoApiIN._get_maintenance_alert()
-          and /ccs2/carstatus async wake acks.
-        - Guarantees at most ONE wake request to /ccs2/carstatus (never retries wakes).
-        - Preserves live GET /location lookup on async wake acks without re-waking carstatus.
-        """
-        do_live_loc = force if fetch_live_location is None else fetch_live_location
+    def _safe_ccs2_call(self, vm: VehicleManager, vehicle: Any, force: bool) -> None:
+        """Explicit status refresh may return an acknowledgement. Never repeat it for GPS."""
         diag: Dict[str, Any] = getattr(self, "_last_gps_diag", None)
         if not isinstance(diag, dict):
             diag = {}
@@ -613,20 +564,34 @@ class BluelinkClient:
             raise APIError("HTTP 429 rate limit from Hyundai Bluelink")
         if resp.status_code >= 500:
             raise APIError(f"HTTP {resp.status_code} from Hyundai Bluelink")
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError:
+            if resp.status_code >= 400:
+                raise APIError(f"Vehicle status HTTP {resp.status_code}") from None
+            raise
+        if resp.status_code >= 400:
+            # A failed status request is neither a GPS error nor an async acknowledgement.
+            code = str(_dig(data, "resCode", default=""))
+            if code == "7501":
+                raise AuthenticationError("Bluelink auth error (resCode=7501)")
+            detail = f" (resCode={code})" if code.isascii() and code.isdigit() and 3 <= len(code) <= 6 else ""
+            raise APIError(f"Vehicle status HTTP {resp.status_code}{detail}")
         if not isinstance(data, dict):
             raise ValueError("Non-object JSON from Hyundai Bluelink")
 
         ret_code = str(data.get("retCode") or "")
         res_code = str(data.get("resCode") or "")
+        if not (res_code.isascii() and res_code.isdigit() and 3 <= len(res_code) <= 6):
+            res_code = ""
         res_msg = data.get("resMsg")
         err_field = data.get("error")
 
         if err_field:
             err_str = str(err_field)
             if "token" in err_str.lower() and "expired" in err_str.lower():
-                raise AuthenticationError(err_str)
-            raise APIError(f"Bluelink error: {err_str}")
+                raise AuthenticationError("Bluelink token expired")
+            raise APIError("Bluelink returned an error envelope.")
 
         if ret_code == "F":
             if res_code == "7501":
@@ -637,50 +602,23 @@ class BluelinkClient:
 
         if isinstance(res_msg, dict) and res_msg:
             api._update_vehicle_properties(vehicle, res_msg)
-            loc = self._fetch_location_safe(
-                api, vm.token, vehicle, ccs2, endpoint="location/park", assume_utc=False, diag_out=diag
-            )
-            selected = "location/park" if loc else "none"
-            if do_live_loc:
-                # Only call live /location on an explicit Wake Car (never on cached polls!).
-                live_loc = self._fetch_location_safe(
-                    api, vm.token, vehicle, ccs2, endpoint="location", assume_utc=True, diag_out=diag
-                )
-                if live_loc:
-                    park_ts = _format_location_time(loc.get("time"), assume_utc=False) if loc else None
-                    live_ts = _format_location_time(live_loc.get("time"), assume_utc=True)
-                    if not loc or (live_ts and (not park_ts or live_ts > park_ts)):
-                        loc = live_loc
-                        selected = "location"
-            # A status payload can already contain a newer fix than the parking cache.
-            embedded = _dig(getattr(vehicle, "data", None) or {}, "vehicleLocation")
-            if isinstance(embedded, dict):
-                stamp = _format_location_time(embedded.get("time"), assume_utc=False)
-                other = _format_location_time(loc.get("time"), assume_utc=bool(loc.get("_assume_utc"))) if loc else None
-                lat = _to_float(_dig(embedded, "coord", "lat"))
-                lon = _to_float(_dig(embedded, "coord", "lon"))
-                if (stamp and (not other or stamp > other) and lat is not None and lon is not None
-                        and abs(lat) <= 90 and abs(lon) <= 180 and (abs(lat) > .001 or abs(lon) > .001)):
-                    loc, selected = embedded, "vehicle status"
-            diag["selected"] = selected
-            if isinstance(loc, dict) and loc:
-                if isinstance(getattr(vehicle, "data", None), dict):
-                    vehicle.data["vehicleLocation"] = loc
-                if not loc.get("_assume_utc"):
-                    api._update_vehicle_location(vehicle, loc)
+            park = self._fetch_location_safe(api, vm.token, vehicle, ccs2, diag_out=diag)
+            # Preserve embedded GPS separately; the SDK's setter can overwrite it and
+            # accepts only compact timestamps, even when an offset ISO fix is valid.
+            if isinstance(getattr(vehicle, "data", None), dict):
+                vehicle.data["_india_park"] = park
+            source, fix = _vehicle_fix(vehicle, res_msg, park)
+            diag.update(mode="last_known", selected=source,
+                        fix_time=fix["location_time"] if fix else None)
             return
 
-        # Log ONLY safe envelope keys/codes (never payload, VIN, token, or coordinates).
-        logger.warning(
-            "Hyundai CCS2 %s omitted resMsg (keys=%s, retCode=%s, resCode=%s)",
-            suffix, sorted(data.keys()), ret_code or "none", res_code or "none",
-        )
+        logger.warning("CCS2 omitted status (code=%s)", res_code or "none")
         if force:
             # Async wake accepted or empty ack — NEVER send a second wake!
-            # Read the cloud cache once instead, preserving live /location lookup.
+            # Read cached vehicle status once. GPS remains an independent parking lookup.
             diag["async_ack"] = True
             time.sleep(2.0)
-            self._safe_ccs2_call(vm, vehicle, force=False, fetch_live_location=True)
+            self._safe_ccs2_call(vm, vehicle, force=False)
             return
         raise KeyError("resMsg")
 
@@ -692,24 +630,17 @@ class BluelinkClient:
             and hasattr(api, "_update_vehicle_properties")
             and bool(getattr(vm, "vehicles", None))
         )
-        if use_safe_ccs2:
-            did_any = False
-            for vehicle in vm.vehicles.values():
-                if (getattr(vehicle, "ccu_ccs2_protocol_support", 0) or 0) != 0:
-                    self._safe_ccs2_call(vm, vehicle, force=force)
-                    did_any = True
-                elif force:
-                    vm.force_refresh_vehicle_state(vehicle.id)
-                    did_any = True
-                else:
-                    vm.update_vehicle_with_cached_state(vehicle.id)
-                    did_any = True
-            if did_any:
-                return
-        if force:
-            vm.force_refresh_all_vehicles_states()
+        # The hub stores only the primary vehicle. Keep GPS diagnostics and
+        # commands scoped to that same vehicle even on multi-car accounts.
+        if not vm.vehicles:
+            raise RuntimeError("No primary vehicle available.")
+        vehicle = next(iter(vm.vehicles.values()))
+        if use_safe_ccs2 and getattr(vehicle, "ccu_ccs2_protocol_support", 0):
+            self._safe_ccs2_call(vm, vehicle, force=force)
+        elif force:
+            vm.force_refresh_vehicle_state(vehicle.id)
         else:
-            vm.update_all_vehicles_with_cached_state()
+            vm.update_vehicle_with_cached_state(vehicle.id)
 
     def fetch_telemetry(self, force: bool = False, refresh_maintenance: bool = False) -> Dict[str, Any]:
         """
@@ -750,7 +681,7 @@ class BluelinkClient:
                     raise RuntimeError(
                         "Connection dropped during Wake Car — NOT auto-retrying to prevent double-waking the 12V modem. Wait and check Refresh (cached) first."
                     ) from exc
-                logger.warning("Transient Bluelink error on cached fetch (%s), retrying once: %s", type(exc).__name__, exc)
+                logger.warning("Transient cached fetch error (%s), retrying once", type(exc).__name__)
                 self._vm = None
                 try:
                     vm = self._ensure_vm()

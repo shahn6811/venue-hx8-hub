@@ -344,8 +344,12 @@ function renderOverview() {
   if (parkBtn) {
     const showPark = Boolean(sm.parking?.is_parked && sm.parking?.google_maps_url && !isPrivacyMode());
     parkBtn.classList.toggle("hidden", !showPark);
-    if (showPark) parkBtn.href = sm.parking.google_maps_url;
-    else parkBtn.removeAttribute("href");
+    if (showPark) {
+      parkBtn.href = sm.parking.google_maps_url;
+      parkBtn.textContent = "Last vehicle pin →";
+      parkBtn.title = sm.parking.location_time ? "Vehicle GPS · " + sm.parking.location_time + " IST" : "Time unknown";
+    }
+    else { parkBtn.removeAttribute("href"); parkBtn.removeAttribute("title"); }
   }
 
   if (latest) {
@@ -398,7 +402,7 @@ function renderOverview() {
       $("kpiSpeed").textContent = unlocked ? "UNLOCKED" : (latest.all_locked === true ? "Locked" : "Unknown");
       $("kpiSpeed").className = `text-sm font-semibold tabular-nums mt-0.5 ${unlocked || panelOpen || latest.doors_ok === false ? "text-danger" : latest.all_locked === true ? "text-ok" : "text-muted"}`;
       $("kpiSpeedSub").textContent = latest.doors_ok === false ? "Door open" : panelOpen ? "Panel / window open" : (latest.doors_ok === true ? "All doors shut" : "Awaiting door state");
-      if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Location";
+      if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Vehicle GPS";
       let locLabel = "No GPS";
       if (sm.parking?.geofence && !isPrivacyMode()) {
         locLabel = sm.parking.geofence;
@@ -642,7 +646,7 @@ function renderSmart() {
   const pk = sm.parking;
   $("smParkState").textContent = pk ? (pk.geofence && !isPrivacyMode() ? `At ${pk.geofence}` : pk.is_parked ? "Parked" : "Moving") : "No GPS";
   const lockTxt = pk ? (pk.locked === false ? "Unlocked" : (pk.locked === true ? "Locked" : "Lock unknown")) : "—";
-  $("smParkSub").textContent = pk ? `${pk.location_time || "—"} · ${lockTxt}` : "—";
+  $("smParkSub").textContent = pk ? `Last vehicle fix · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}` : "—";
   $("smParkMapLink").classList.toggle("hidden", !pk || isPrivacyMode());
   if (pk && !isPrivacyMode()) $("smParkMapLink").href = pk.google_maps_url;
   else $("smParkMapLink").removeAttribute("href");
@@ -1656,14 +1660,17 @@ async function triggerPoll(force = false, refreshMaint = false) {
       showToast(j.result.reason || "Auto-poll is paused.", "info");
     } else {
       const gd = j.result?.gps_diag;
-      const gpsHint = gd
-        ? (gd.live_status && gd.live_status !== "ok"
-          ? ` · Live GPS unavailable (${gd.live_status}${gd.live_code ? "/" + gd.live_code : ""}). ${gd.fix_time ? "Last fix: " + gd.fix_time + " IST" : "No dated fix returned"}`
-          : (gd.selected && force ? ` · GPS ${gd.selected}` : ""))
-        : "";
+      const parkFailed = gd?.park_status && gd.park_status !== "ok";
+      const result = j.result;
+      const headline = result?.inserted ? "New vehicle reading" :
+        result?.location_inserted && gd?.selected !== "previous" ? "Location updated" :
+        gd?.async_ack ? "Status requested · cache unchanged" : "Cloud cache unchanged";
+      const fix = gd?.fix_time ? `Last vehicle fix · ${gd.fix_time} IST` : "No dated vehicle fix";
+      const gpsHint = gd ? ` · ${parkFailed ? "Parking lookup unavailable · " : ""}${fix}` : "";
+      const updated = result?.inserted || (result?.location_inserted && gd?.selected !== "previous");
       showToast(
-        r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : j.result.location_inserted ? "Location updated" : "Cloud cache unchanged"} · ${j.result.vehicle_time || ""}${gpsHint}` : (j.result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
-        r.ok && j.result?.ok && (!gd?.live_status || gd.live_status === "ok") ? "success" : "warning"
+        r.ok && result?.ok ? headline + gpsHint : (result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
+        !r.ok || !result?.ok || parkFailed ? "warning" : updated ? "success" : "info"
       );
     }
   } catch {

@@ -353,14 +353,16 @@ def test_bluelink_no_double_wake_and_circuit_breaker():
 
     cli = bc.BluelinkClient()
     vm = MagicMock()
-    vm.force_refresh_all_vehicles_states.side_effect = TimeoutError("read timeout")
+    vm.vehicles = {"primary": MagicMock(id="primary")}
+    vm.force_refresh_vehicle_state.side_effect = TimeoutError("read timeout")
     with patch.object(cli, "_ensure_vm", return_value=vm):
         with pytest.raises(RuntimeError, match="NOT auto-retrying"):
             cli.fetch_telemetry(force=True)
-    assert vm.force_refresh_all_vehicles_states.call_count == 1
+    assert vm.force_refresh_vehicle_state.call_count == 1
 
     vm2 = MagicMock()
-    vm2.update_all_vehicles_with_cached_state.side_effect = AuthenticationError("bad token")
+    vm2.vehicles = {"primary": MagicMock(id="primary")}
+    vm2.update_vehicle_with_cached_state.side_effect = AuthenticationError("bad token")
     with patch.object(cli, "_ensure_vm", return_value=vm2):
         for _ in range(3):
             with pytest.raises(RuntimeError):
@@ -620,20 +622,21 @@ def test_bluelink_resmsg_keyerror_retries_cached_only():
 
     cli = bc.BluelinkClient()
     vm_bad = MagicMock()
-    vm_bad.update_all_vehicles_with_cached_state.side_effect = KeyError("resMsg")
-    vm_bad.force_refresh_all_vehicles_states.side_effect = KeyError("resMsg")
+    vm_bad.vehicles = {"primary": MagicMock(id="primary")}
+    vm_bad.update_vehicle_with_cached_state.side_effect = KeyError("resMsg")
+    vm_bad.force_refresh_vehicle_state.side_effect = KeyError("resMsg")
 
     # Cached fetch retries once with a fresh session, then gives a readable error
     with patch.object(cli, "_ensure_vm", return_value=vm_bad):
         with pytest.raises(RuntimeError, match="incomplete response"):
             cli.fetch_telemetry(force=False)
-    assert vm_bad.update_all_vehicles_with_cached_state.call_count == 2
+    assert vm_bad.update_vehicle_with_cached_state.call_count == 2
 
     # Force wake NEVER retries on KeyError('resMsg')
     with patch.object(cli, "_ensure_vm", return_value=vm_bad):
         with pytest.raises(RuntimeError, match="NOT auto-retrying"):
             cli.fetch_telemetry(force=True)
-    assert vm_bad.force_refresh_all_vehicles_states.call_count == 1
+    assert vm_bad.force_refresh_vehicle_state.call_count == 1
 
 
 def test_turso_adapter_and_passcode_auth_gate():

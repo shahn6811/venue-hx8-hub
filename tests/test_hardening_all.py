@@ -268,6 +268,7 @@ def test_location_timestamp_and_reverse_geocode(monkeypatch):
 
     # 1. Naive YYYYMMDDHHMMSS is IST (Hyundai IN /location/park), ISO Z converts UTC->IST, 2000 sentinel ignored
     assert bc._format_location_time("20261228170000") == "2026-12-28 17:00:00"
+    assert bc._format_location_time("20261228170000.000") == "2026-12-28 17:00:00"
     assert bc._format_location_time("2026-12-28T11:30:00Z") == "2026-12-28 17:00:00"
     assert bc._format_location_time(datetime(2000, 1, 1, 0, 0, 0, tzinfo=bc.IST)) is None
     assert bc._format_location_time(
@@ -317,112 +318,97 @@ def test_location_timestamp_and_reverse_geocode(monkeypatch):
     assert len(calls) == 1
 
 
-def test_force_location_fallback_and_gpsdetail():
+def test_india_gps_request_contract(monkeypatch):
+    """No EU live location call on any path, including explicit async refresh."""
     from types import SimpleNamespace
-    from unittest.mock import MagicMock
+    from unittest.mock import Mock
     import bluelink_client as bc
 
+    monkeypatch.setattr(bc.time, "sleep", lambda _: None)
+    for force, ack in [(False, False), (True, False), (True, True)]:
+        calls = []
+        def get(url, headers, timeout):
+            suffix = url.split("/vehicles/primary/")[-1]
+            calls.append(suffix)
+            if suffix == "ccs2/carstatus" and ack:
+                payload = {"msgId": "fixture", "retCode":"S", "resCode":"0000"}
+            elif suffix == "location/park":
+                payload = {"retCode":"S", "resMsg":{"gpsDetail":{
+                    "coord":{"lat":20,"lon":70}, "time":"20261228120000"}}}
+            elif suffix in ("ccs2/carstatus/latest", "ccs2/carstatus"):
+                payload = {"resMsg":{"state":{"Vehicle":{"Date":"20261228180000.000"}}}}
+            else:
+                raise AssertionError("Unexpected provider path")
+            return Mock(status_code=200, json=lambda: payload)
+
+        api = Mock(SPA_API_URL="https://fixture.invalid/")
+        api.session.get.side_effect = get
+        api._update_vehicle_properties.side_effect = lambda v, data: setattr(v, "data", data)
+        primary = SimpleNamespace(id="primary", ccu_ccs2_protocol_support=1)
+        vm = SimpleNamespace(api=api, token=None, vehicles={"primary":primary,"secondary":Mock()})
+        client = bc.BluelinkClient()
+        client._run_fetch(vm, force=force)
+        expected = ["ccs2/carstatus"] if force else []
+        if ack or not force:
+            expected.append("ccs2/carstatus/latest")
+        assert calls == expected + ["location/park"]
+        assert client._last_gps_diag.get("async_ack", False) == ack
+        assert client._last_gps_diag["selected"] == "park"
+        assert bc._extract_snapshot(primary, "cached")["location"]["location_time"] == "2026-12-28 12:00:00"
+
+
+def test_park_rejection_is_redacted_and_keeps_embedded_fix():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import bluelink_client as bc
+
+    api = Mock(SPA_API_URL="https://fixture.invalid/")
+    vehicle = SimpleNamespace(id="primary")
+    api._update_vehicle_properties.side_effect = lambda v, data: setattr(v, "data", data)
+    api.session.get.side_effect = [
+        Mock(status_code=200, json=lambda: {"resMsg":{"vehicleLocation":{
+            "coord":{"lat":20,"lon":70}, "time":"2026-12-28T11:30:00Z"}}}),
+        Mock(status_code=400, json=lambda: {"resCode":"1234","message":"private"}),
+    ]
     client = bc.BluelinkClient()
-    called_urls = []
+    client._safe_ccs2_call(SimpleNamespace(api=api,token=None), vehicle, force=False)
+    assert client._last_gps_diag == {"mode":"last_known", "park_status":"http_400",
+        "park_code":"1234", "selected":"status", "fix_time":"2026-12-28 17:00:00"}
+    assert bc._extract_snapshot(vehicle, "cached")["location"]["lat"] == 20
 
-    def make_resp(payload):
-        r = MagicMock()
-        r.status_code = 200
-        r.json.return_value = payload
-        return r
 
-    def fake_get(url, headers=None, timeout=15):
-        called_urls.append(url)
-        if url.endswith("/ccs2/carstatus/latest") or url.endswith("/ccs2/carstatus"):
-            return make_resp({"retCode": "S", "resMsg": {"Date": "20261228120000.000"}})
-        if url.endswith("/location/park"):
-            return make_resp({
-                "retCode": "S",
-                "resMsg": {
-                    "coord": {"lat": 25.43, "lon": 83.66},
-                    "time": "20261228120000",  # 12:00 IST (stale)
-                },
-            })
-        if url.endswith("/location"):
-            return make_resp({
-                "retCode": "S",
-                "resMsg": {
-                    "gpsDetail": {
-                        "coord": {"lat": 25.5812, "lon": 83.5774},
-                        "time": "20261228114500",  # 11:45 UTC == 17:15 IST (fresh!)
-                    }
-                },
-            })
-        raise AssertionError(f"Unexpected URL: {url}")
+def test_india_validates_whole_fixes_and_keeps_zero_speed():
+    import bluelink_client as bc
+    status = {"state":{"Location":{"TimeStamp":"20261228120000",
+        "GeoCoord":{"Latitude":20,"Longitude":70,"Altitude":8},
+        "Speed":{"Value":0}}}}
+    park = {"coord":{"lat":21,"lon":71,"alt":99},"time":"20261228110000","speed":{"value":50}}
+    source, fix = bc._vehicle_fix(None, status, park)
+    assert (source,fix["alt_m"],fix["gps_speed_kmh"]) == ("status",8,0)
+    park["time"] = "20261228130000"
+    assert bc._vehicle_fix(None, status, park)[0] == "park"
+    for invalid in [None, "unavailable", "2026-12-28", "20261228129900", {"Year": 2026}]:
+        park["time"] = invalid
+        assert bc._vehicle_fix(None, status, park)[0] == "status"
+    park["time"] = "20261228130000"
+    for invalid in [None, "NaN", 181, True]:
+        park["coord"]["lon"] = invalid
+        assert bc._vehicle_fix(None, status, park)[0] == "status"
+    assert bc._vehicle_fix(None, {}, {"coord":{"lat":20,"lon":70}}) == ("none",None)
 
-    api = MagicMock()
-    api.SPA_API_URL = "https://example.invalid/"
-    api._get_authenticated_headers.return_value = {}
-    api.session.get.side_effect = fake_get
-    api._update_vehicle_properties.side_effect = lambda v, state: setattr(v, "data", dict(state))
-    vm = SimpleNamespace(api=api, token=MagicMock())
-    veh = SimpleNamespace(id="v1", ccu_ccs2_protocol_support=1, data={})
 
-    # 1. Cached poll MUST NOT call live /location (zero extra 12V wakes)
-    called_urls.clear()
-    client._safe_ccs2_call(vm, veh, force=False)
-    assert any(u.endswith("/location/park") for u in called_urls)
-    assert not any(u.endswith("/location") for u in called_urls)
+def test_status_http_400_is_not_a_gps_failure_or_async_ack():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import bluelink_client as bc
+    import pytest
 
-    # 2. Explicit force=True unwraps gpsDetail from /location, converts UTC->IST, beats stale /location/park
-    called_urls.clear()
-    veh = SimpleNamespace(id="v1", ccu_ccs2_protocol_support=1, data={})
-    client._safe_ccs2_call(vm, veh, force=True)
-    assert any(u.endswith("/location/park") for u in called_urls)
-    assert any(u.endswith("/location") for u in called_urls)
-    snap = bc._extract_snapshot(veh, mode="force")
-    assert snap["location"]["lat"] == 25.5812
-    assert snap["location"]["lon"] == 83.5774
-    assert snap["location"]["location_time"] == "2026-12-28 17:15:00"
-
-    # HTTP 400 must not replace a fresher embedded fix with the parking cache.
-    def rejected(url, **kwargs):
-        if url.endswith("/location"):
-            response = make_resp({"resCode": "1234", "message": "private"})
-            response.status_code = 400
-            return response
-        if url.endswith("/ccs2/carstatus"):
-            return make_resp({"resMsg": {"vehicleLocation": {
-                "coord": {"lat": 20, "lon": 80}, "time": "20261228180000"}}})
-        return fake_get(url, **kwargs)
-
-    api.session.get.side_effect = rejected
-    fallback = bc.BluelinkClient()
-    fallback._safe_ccs2_call(vm, veh, force=True)
-    assert fallback._last_gps_diag["live_status"] == "http_400"
-    assert fallback._last_gps_diag["live_code"] == "1234"
-    assert "private" not in str(fallback._last_gps_diag)
-    assert bc._extract_snapshot(veh, mode="force")["location"]["location_time"] == "2026-12-28 18:00:00"
-
-    # 3. Async wake ack (no resMsg on /ccs2/carstatus) reads /latest ONCE (no 2nd wake) AND still queries /location
-    called_urls.clear()
-    async_client = bc.BluelinkClient()
-    async_client._last_gps_diag = {}
-    orig_sleep = bc.time.sleep
-    bc.time.sleep = lambda _s: None
-    try:
-        def fake_async_get(url, headers=None, timeout=15):
-            called_urls.append(url)
-            if url.endswith("/ccs2/carstatus"):
-                return make_resp({"msgId": "ack-1", "retCode": "S", "resCode": "0000"})
-            return fake_get(url, headers=headers, timeout=timeout)
-
-        api.session.get.side_effect = fake_async_get
-        veh_async = SimpleNamespace(id="v1", ccu_ccs2_protocol_support=1, data={})
-        async_client._safe_ccs2_call(vm, veh_async, force=True)
-    finally:
-        bc.time.sleep = orig_sleep
-
-    assert sum(1 for u in called_urls if u.endswith("/ccs2/carstatus")) == 1
-    assert any(u.endswith("/ccs2/carstatus/latest") for u in called_urls)
-    assert any(u.endswith("/location") for u in called_urls)
-    assert async_client._last_gps_diag.get("async_ack") is True
-    assert async_client._last_gps_diag.get("selected") == "location"
-    snap_async = bc._extract_snapshot(veh_async, mode="force")
-    assert snap_async["location"]["lat"] == 25.5812
-    assert snap_async["location"]["location_time"] == "2026-12-28 17:15:00"
+    api = Mock(SPA_API_URL="https://fixture.invalid/")
+    vm = SimpleNamespace(api=api, token=None)
+    api.session.get.return_value = Mock(status_code=400, json=lambda: {"resCode":"4004", "message":"private"})
+    client = bc.BluelinkClient()
+    with pytest.raises(bc.APIError, match=r"Vehicle status HTTP 400 .*4004") as error:
+        client._safe_ccs2_call(vm, SimpleNamespace(id="primary"), force=True)
+    assert "private" not in str(error.value)
+    assert api.session.get.call_count == 1
+    assert not client._last_gps_diag

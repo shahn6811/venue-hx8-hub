@@ -424,7 +424,7 @@
             </div>
             <div class="card p-5 space-y-2.5 flex flex-col">
               <div class="flex items-center justify-between">
-                <h2 class="text-sm font-semibold text-primary">Live Location</h2>
+                <h2 class="text-sm font-semibold text-primary">GPS history</h2>
                 <span id="miniMapMeta" class="text-[11px] text-muted tabular-nums">—</span>
               </div>
               <div id="overviewMap" class="h-[260px] w-full flex-1 themed-tiles"></div>
@@ -1100,7 +1100,7 @@
                 <span class="badge badge-ok">FREE · NO PRO PAYWALL</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end">
-                <div><label class="text-[10.5px] text-muted">From (blank = Car GPS)</label><input id="rpOrigin" placeholder="Current Car GPS" class="app-input" /></div>
+                <div><label class="text-[10.5px] text-muted">From (blank = Car GPS)</label><input id="rpOrigin" placeholder="Last vehicle fix" class="app-input" /></div>
                 <div><label class="text-[10.5px] text-muted">Destination *</label><input id="rpDest" placeholder="e.g. Lonavala / Goa / Pune" class="app-input" /></div>
                 <label class="flex items-center gap-1.5 text-primary pb-2 cursor-pointer"><input id="rpRoundTrip" type="checkbox" /><span>Round trip</span></label>
                 <button id="runRoutePlanBtn" type="button" class="btn btn-primary btn-sm">Find Route &amp; Pumps</button>
@@ -1291,7 +1291,7 @@
               </div>
               <div class="card-subtle p-3.5 space-y-1">
                 <strong class="text-primary block">Why is my map pin behind my odometer?</strong>
-                <span class="text-muted leading-relaxed">Hyundai India's CCU frequently updates odometer and fuel while sending GPS coordinates only on key-off/park. The GPS lag badge shows exact minutes behind.</span>
+                <span class="text-muted leading-relaxed">Vehicle status and parking GPS update separately. Find Car uses the newest dated vehicle fix. Phone GPS records your journey separately. Use the official Bluelink app for live tracking.</span>
               </div>
               <div class="card-subtle p-3.5 space-y-1">
                 <strong class="text-primary block">Why can't I see live tyre PSI from Bluelink?</strong>
@@ -1369,7 +1369,7 @@
         </div>
       </div>
       <div class="p-5 space-y-4 text-xs text-secondary leading-relaxed">
-        <p>Normal <strong>Refresh</strong> and <strong>Auto: ON</strong> read Hyundai's cloud cache with <strong>zero</strong> battery impact. Only use <strong>Wake Car</strong> when you need an immediate live status from a sleeping car.</p>
+        <p>Normal <strong>Refresh</strong> and <strong>Auto: ON</strong> read Hyundai's cloud cache with <strong>zero</strong> battery impact. <strong>Wake Car</strong> requests vehicle status. It does not request live GPS. The last known position may stay unchanged.</p>
         <div id="wakeLastMeta" class="text-[11px] text-muted tabular-nums">—</div>
         <div class="flex justify-end gap-2">
           <button id="wakeConfirmCancelBtn" type="button" class="btn btn-sm">Cancel</button>

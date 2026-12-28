@@ -924,6 +924,14 @@ def api_poll():
         _last_alert_dashboard["dash"] = None
     else:
         dash_out = _build_dashboard()
+    # A status refresh may carry an older parking fix than the persisted pin.
+    # Describe the actual dashboard fix instead of announcing a GPS regression.
+    if result.get("gps_diag"):
+        diag = dict(result["gps_diag"])
+        persisted = (dash_out.get("latest") or {}).get("location_time")
+        if persisted and persisted > (diag.get("fix_time") or ""):
+            diag.update(fix_time=persisted, selected="previous")
+        result = {**result, "gps_diag": diag}
     code = 200 if result.get("ok") else (429 if result.get("cooldown_remaining_s") else 502)
     return jsonify({"result": result, "dashboard": dash_out}), code
 
