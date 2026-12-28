@@ -1113,7 +1113,7 @@ def _save_refuel_payload(refuel_id: int | None = None):
     try:
         row = fuelio.save_refuel_full(body, refuel_id=refuel_id, operation=g.operation, attachment=attachment)
         return row
-    except (LookupError, ValueError, TypeError, sqlite3.IntegrityError):
+    except Exception:
         if attachment:
             db_mgr.delete_file_blob(stored)
             (db_mgr.uploads_dir / stored).unlink(missing_ok=True)
@@ -1276,12 +1276,12 @@ def api_document_create():
             data["mime_type"] = safe_mime
         doc = vault.save_document(data, operation=g.operation)
         return jsonify({"document": doc, "dashboard": _build_dashboard()}), 201
-    except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
+    except Exception as exc:
         if saved_path and saved_path.exists():
             saved_path.unlink(missing_ok=True)
         if saved_blob:
             db_mgr.delete_file_blob(saved_blob)
-        if isinstance(exc, sqlite3.IntegrityError):
+        if not isinstance(exc, (ValueError, TypeError)):
             raise
         return jsonify({"error": str(exc)}), 400
 
@@ -1756,10 +1756,7 @@ def api_fastag_webhook():
     raw_body = request.get_json(silent=True)
     body = raw_body if isinstance(raw_body, dict) else {}
     # Reject query-string ?key= secrets so tokens never leak into proxy/access logs.
-    provided_key = (
-        request.headers.get("X-Fastag-Key", "").strip()
-        or str(body.get("key") or request.form.get("key") or "").strip()
-    )
+    provided_key = request.headers.get("X-Fastag-Key", "").strip()
     authorized = _has_valid_api_token() or bool(session.get("venue_auth")) or (
         stored_key and provided_key and hmac.compare_digest(provided_key, stored_key)
     )
@@ -1800,7 +1797,7 @@ def api_fastag_webhook():
             "is_income": False, "notes": "Auto-logged via FASTag webhook",
         }, operation=(event_id, request.path, event_id))
     except sqlite3.IntegrityError:
-        with db_mgr.connect() as conn:
+        with db_mgr._lock, db_mgr.connect() as conn:
             if not conn.execute("SELECT 1 FROM idempotency_keys WHERE key=?", (event_id,)).fetchone():
                 raise
         return jsonify(ok=True, is_debit=True, saved=False, duplicate=True, parsed=parsed)
