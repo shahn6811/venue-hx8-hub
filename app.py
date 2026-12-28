@@ -251,6 +251,12 @@ def _serve_safe_file(directory: Path, filename: str, kind: str = "upload") -> Re
 
 def _get_client_ip() -> str:
     # Trust proxy headers only when deployed behind a known reverse proxy (Vercel or explicit opt-in).
+    if os.environ.get("VERCEL"):
+        vercel_fwd = (request.headers.get("X-Vercel-Forwarded-For") or "").strip()
+        if vercel_fwd:
+            parts = [p.strip() for p in vercel_fwd.split(",") if p.strip()]
+            if parts:
+                return parts[0][:64]
     if os.environ.get("VERCEL") or os.environ.get("VENUE_TRUST_PROXY") == "1":
         real_ip = (request.headers.get("X-Real-IP") or "").strip()
         if real_ip:
@@ -453,9 +459,10 @@ def _security_guard():
         if origin:
             origin_host = urlparse(origin).netloc.lower()
             allowed_hosts = {request.host.lower()}
-            fwd_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip().lower()
-            if fwd_host:
-                allowed_hosts.add(fwd_host)
+            if os.environ.get("VERCEL") or os.environ.get("VENUE_TRUST_PROXY") == "1":
+                fwd_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip().lower()
+                if fwd_host:
+                    allowed_hosts.add(fwd_host)
             if origin_host and origin_host not in allowed_hosts:
                 return jsonify({"error": "Origin mismatch blocked."}), 403
     return None

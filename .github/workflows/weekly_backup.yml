@@ -30,18 +30,41 @@ jobs:
           curl -fsS --retry 2 --retry-delay 3 --max-time 120 \
             -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
             "${BASE}/api/export/json" -o "$OUT"
-          curl -fsS --retry 2 --retry-delay 3 --max-time 120 \
-            -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
-            "${BASE}/api/export/blobs?limit=100&offset=0" -o "$BLOBS"
-          python3 - <<PY
-          import json
-          d = json.load(open("${OUT}", encoding="utf-8"))
+          BASE_URL="$BASE" OUT_FILE="$OUT" BLOBS_FILE="$BLOBS" python3 - <<'PY'
+          import json, os, urllib.request
+
+          base = os.environ["BASE_URL"]
+          token = os.environ["VENUE_API_TOKEN"]
+          out_file = os.environ["OUT_FILE"]
+          blobs_file = os.environ["BLOBS_FILE"]
+
+          items = []
+          total = None
+          offset = 0
+          limit = 100
+          while True:
+              req = urllib.request.Request(
+                  f"{base}/api/export/blobs?limit={limit}&offset={offset}",
+                  headers={"Authorization": f"Bearer {token}"},
+              )
+              with urllib.request.urlopen(req, timeout=120) as resp:
+                  page = json.loads(resp.read().decode("utf-8"))
+              batch = page.get("items") or []
+              total = int(page.get("total", len(items) + len(batch)))
+              items.extend(batch)
+              if not batch or len(items) >= total:
+                  break
+              offset += len(batch)
+
+          with open(blobs_file, "w", encoding="utf-8") as fh:
+              json.dump({"items": items, "total": total}, fh)
+
+          d = json.load(open(out_file, encoding="utf-8"))
           snaps = len(d.get("snapshots") or [])
           fills = len((d.get("fuelio") or {}).get("refuels") or [])
-          b = json.load(open("${BLOBS}", encoding="utf-8"))
-          print(f"Backup verified: snapshots={snaps}, refuels={fills}, blobs={len(b.get('items') or [])}/{b.get('total', 0)}")
+          print(f"Backup verified: snapshots={snaps}, refuels={fills}, blobs={len(items)}/{total}")
           assert "fuelio" in d and fills >= 0
-          assert "items" in b
+          assert len(items) == total, f"Incomplete blob backup: got {len(items)} of {total}"
           PY
           ls -lh "$OUT" "$BLOBS"
           echo "BACKUP_FILE=$OUT" >> "$GITHUB_ENV"
