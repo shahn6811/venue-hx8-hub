@@ -1633,8 +1633,14 @@ async function triggerPoll(force = false, refreshMaint = false) {
     if (j.result?.skipped) {
       showToast(j.result.reason || "Auto-poll is paused.", "info");
     } else {
+      const gd = j.result?.gps_diag;
+      const gpsHint = gd
+        ? (gd.live_status && gd.live_status !== "ok"
+          ? ` · GPS ${gd.selected || "none"} (live: ${gd.live_status})`
+          : (gd.selected && force ? ` · GPS ${gd.selected}` : ""))
+        : "";
       showToast(
-        r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : "Cloud cache unchanged"} · ${j.result.vehicle_time || ""}` : (j.result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
+        r.ok && j.result?.ok ? `${j.result.inserted ? "New reading saved" : "Cloud cache unchanged"} · ${j.result.vehicle_time || ""}${gpsHint}` : (j.result?.error || j.error || `Refresh failed (HTTP ${r.status}).`),
         r.ok ? "success" : "warning"
       );
     }

@@ -379,3 +379,31 @@ def test_force_location_fallback_and_gpsdetail():
     assert snap["location"]["lat"] == 25.5812
     assert snap["location"]["lon"] == 83.5774
     assert snap["location"]["location_time"] == "2026-12-28 17:15:00"
+
+    # 3. Async wake ack (no resMsg on /ccs2/carstatus) reads /latest ONCE (no 2nd wake) AND still queries /location
+    called_urls.clear()
+    async_client = bc.BluelinkClient()
+    async_client._last_gps_diag = {}
+    orig_sleep = bc.time.sleep
+    bc.time.sleep = lambda _s: None
+    try:
+        def fake_async_get(url, headers=None, timeout=15):
+            called_urls.append(url)
+            if url.endswith("/ccs2/carstatus"):
+                return make_resp({"msgId": "ack-1", "retCode": "S", "resCode": "0000"})
+            return fake_get(url, headers=headers, timeout=timeout)
+
+        api.session.get.side_effect = fake_async_get
+        veh_async = SimpleNamespace(id="v1", ccu_ccs2_protocol_support=1, data={})
+        async_client._safe_ccs2_call(vm, veh_async, force=True)
+    finally:
+        bc.time.sleep = orig_sleep
+
+    assert sum(1 for u in called_urls if u.endswith("/ccs2/carstatus")) == 1
+    assert any(u.endswith("/ccs2/carstatus/latest") for u in called_urls)
+    assert any(u.endswith("/location") for u in called_urls)
+    assert async_client._last_gps_diag.get("async_ack") is True
+    assert async_client._last_gps_diag.get("selected") == "location"
+    snap_async = bc._extract_snapshot(veh_async, mode="force")
+    assert snap_async["location"]["lat"] == 25.5812
+    assert snap_async["location"]["location_time"] == "2026-12-28 17:15:00"

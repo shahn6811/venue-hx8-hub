@@ -158,6 +158,8 @@ class AdaptivePoller:
                 "mode": "force" if force else "cached",
                 **recorded,
             }
+            if res.get("gps_diag"):
+                self._last_result["gps_diag"] = res["gps_diag"]
             if self._alert_callback is not None:
                 try:
                     self._alert_callback()

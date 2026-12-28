@@ -524,17 +524,23 @@ class BluelinkClient:
         ccs2: int,
         endpoint: str = "location/park",
         assume_utc: bool = False,
+        diag_out: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Fetch /location/park (or live /location on force=True) with explicit timeout and safe metadata-only logging."""
         url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/{endpoint}"
         headers = api._get_authenticated_headers(token, ccs2)
+        prefix = "live" if endpoint == "location" else "park"
         try:
             resp = api.session.get(url, headers=headers, timeout=15)
             if resp.status_code != 200:
                 logger.warning("Hyundai /%s returned HTTP %s", endpoint, resp.status_code)
+                if diag_out is not None:
+                    diag_out[f"{prefix}_status"] = f"http_{resp.status_code}"
                 return None
             data = resp.json()
             if not isinstance(data, dict):
+                if diag_out is not None:
+                    diag_out[f"{prefix}_status"] = "non_object"
                 return None
             res_msg = data.get("resMsg")
             loc_obj = (res_msg.get("gpsDetail") or res_msg) if isinstance(res_msg, dict) else None
@@ -542,23 +548,44 @@ class BluelinkClient:
                 out = dict(loc_obj)
                 if assume_utc:
                     out["_assume_utc"] = True
+                if diag_out is not None:
+                    diag_out[f"{prefix}_status"] = "ok"
+                    diag_out[f"{prefix}_time"] = _format_location_time(out.get("time"), assume_utc=assume_utc)
                 return out
             logger.warning(
                 "Hyundai /%s omitted coord.lat (keys=%s, retCode=%s, resCode=%s)",
                 endpoint, sorted(data.keys()), data.get("retCode") or "none", data.get("resCode") or "none",
             )
+            if diag_out is not None:
+                rc = data.get("resCode") or data.get("retCode") or "no_coord"
+                diag_out[f"{prefix}_status"] = f"no_coord_{rc}"
             return None
         except Exception as exc:
             logger.warning("Hyundai /%s failed (%s)", endpoint, type(exc).__name__)
+            if diag_out is not None:
+                diag_out[f"{prefix}_status"] = f"err_{type(exc).__name__}"
             return None
 
-    def _safe_ccs2_call(self, vm: VehicleManager, vehicle: Any, force: bool) -> None:
+    def _safe_ccs2_call(
+        self,
+        vm: VehicleManager,
+        vehicle: Any,
+        force: bool,
+        fetch_live_location: Optional[bool] = None,
+    ) -> None:
         """
         Directly invoke Hyundai India CCS2 endpoints with strict envelope validation.
         - Eliminates raw KeyError('resMsg') from KiaUvoApiIN._get_maintenance_alert()
           and /ccs2/carstatus async wake acks.
         - Guarantees at most ONE wake request to /ccs2/carstatus (never retries wakes).
+        - Preserves live GET /location lookup on async wake acks without re-waking carstatus.
         """
+        do_live_loc = force if fetch_live_location is None else fetch_live_location
+        diag: Dict[str, Any] = getattr(self, "_last_gps_diag", None)
+        if not isinstance(diag, dict):
+            diag = {}
+            self._last_gps_diag = diag
+
         api = vm.api
         ccs2 = getattr(vehicle, "ccu_ccs2_protocol_support", 1) or 1
         headers = api._get_authenticated_headers(vm.token, ccs2)
@@ -593,15 +620,22 @@ class BluelinkClient:
 
         if isinstance(res_msg, dict) and res_msg:
             api._update_vehicle_properties(vehicle, res_msg)
-            loc = self._fetch_location_safe(api, vm.token, vehicle, ccs2, endpoint="location/park", assume_utc=False)
-            if force:
+            loc = self._fetch_location_safe(
+                api, vm.token, vehicle, ccs2, endpoint="location/park", assume_utc=False, diag_out=diag
+            )
+            selected = "location/park" if loc else "none"
+            if do_live_loc:
                 # Only call live /location on an explicit Wake Car (never on cached polls!).
-                live_loc = self._fetch_location_safe(api, vm.token, vehicle, ccs2, endpoint="location", assume_utc=True)
+                live_loc = self._fetch_location_safe(
+                    api, vm.token, vehicle, ccs2, endpoint="location", assume_utc=True, diag_out=diag
+                )
                 if live_loc:
                     park_ts = _format_location_time(loc.get("time"), assume_utc=False) if loc else None
                     live_ts = _format_location_time(live_loc.get("time"), assume_utc=True)
                     if not loc or (live_ts and (not park_ts or live_ts > park_ts)):
                         loc = live_loc
+                        selected = "location"
+            diag["selected"] = selected
             if isinstance(loc, dict) and loc:
                 if isinstance(getattr(vehicle, "data", None), dict):
                     vehicle.data["vehicleLocation"] = loc
@@ -616,9 +650,10 @@ class BluelinkClient:
         )
         if force:
             # Async wake accepted or empty ack — NEVER send a second wake!
-            # Read the cloud cache once instead to pick up any freshly landed state.
+            # Read the cloud cache once instead, preserving live /location lookup.
+            diag["async_ack"] = True
             time.sleep(2.0)
-            self._safe_ccs2_call(vm, vehicle, force=False)
+            self._safe_ccs2_call(vm, vehicle, force=False, fetch_live_location=True)
             return
         raise KeyError("resMsg")
 
@@ -655,6 +690,7 @@ class BluelinkClient:
         Never retries force=True on timeout/connection drop to avoid double-waking the 12V modem.
         """
         with self._lock:
+            self._last_gps_diag = {}
             self._check_circuit_breaker()
             vm = self._ensure_vm()
             try:
@@ -723,6 +759,7 @@ class BluelinkClient:
             return {
                 "snapshot": snapshot,
                 "maintenance": maintenance,
+                "gps_diag": dict(getattr(self, "_last_gps_diag", {}) or {}),
                 "vehicle_meta": {
                     "name": getattr(vehicle, "name", "Venue") or "Venue",
                     "model": getattr(vehicle, "model", "Venue HX8") or "Venue HX8",
