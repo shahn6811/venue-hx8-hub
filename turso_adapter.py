@@ -238,13 +238,22 @@ class TursoConnection:
         retry_read = all(r.get("type") == "execute" and
                          r["stmt"]["sql"].lstrip().upper().startswith("SELECT ")
                          for r in requests_list)
+        last_exc: Optional[Exception] = None
         for attempt in range(2 if retry_read else 1):
-            resp = self._session.post(self.endpoint, json=payload, timeout=self.timeout)
+            try:
+                resp = self._session.post(self.endpoint, json=payload, timeout=self.timeout)
+            except requests.RequestException as exc:
+                last_exc = exc
+                if attempt == 0 and retry_read:
+                    time.sleep(0.35)
+                    continue
+                raise sqlite3.OperationalError(f"Turso request failed: {type(exc).__name__}: {exc}") from exc
             if resp.status_code in (502, 503, 504) and attempt == 0 and retry_read:
                 time.sleep(0.35)
                 continue
             break
-        assert resp is not None
+        if resp is None:
+            raise sqlite3.OperationalError(f"Turso request failed: {last_exc}")
         if resp.status_code in (401, 403):
             raise sqlite3.OperationalError(f"Turso auth failed (HTTP {resp.status_code}) — check TURSO_AUTH_TOKEN.")
         if not resp.ok:
@@ -264,7 +273,8 @@ class TursoConnection:
                 for error in batch["step_errors"]:
                     if error:
                         msg = str(error.get("message", "batch failed"))
-                        if "constraint" in msg.lower() or "unique" in msg.lower():
+                        low = msg.lower()
+                        if "constraint" in low or "unique" in low or "foreign key" in low:
                             raise sqlite3.IntegrityError(msg)
                         raise sqlite3.OperationalError(msg)
                 out.extend(batch["step_results"][:-1])  # omit skipped rollback
