@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.9.0";
+const CACHE_VERSION = "venue-hub-v3.9.1";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -133,7 +133,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((resp) => {
-          if (resp.ok && url.origin === self.location.origin) {
+        if (resp.ok && !resp.redirected && url.origin === self.location.origin) {
             const copy = resp.clone();
             caches.open(CACHE_VERSION).then((c) => c.put(req, copy));
           }
