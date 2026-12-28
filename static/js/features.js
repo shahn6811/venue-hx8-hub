@@ -139,7 +139,7 @@ export function renderHomeSmartStrip(data) {
       </div>`);
   }
 
-  const pNote = data.parking_note || readLocalJson(PARK_KEY, null);
+  const pNote = data.demo_mode ? data.parking_note : (data.parking_note || readLocalJson(PARK_KEY, null));
   if (flags.parking_note !== false && pNote && (pNote.pillar || pNote.note || pNote.timer_ends_at)) {
     const timerTxt = pNote.timer_ends_at ? ` · ${formatTimerLeft(pNote.timer_ends_at)}` : "";
     parts.push(`
@@ -226,9 +226,10 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   renderSmartExtras(data);
 
   // Sync offline localStorage mirrors
-  if (data.parking_note) writeLocalJson(PARK_KEY, data.parking_note);
-  if (data.emergency_card) writeLocalJson(EM_KEY, data.emergency_card);
-
+ if (!data.demo_mode) {
+   if (data.parking_note) writeLocalJson(PARK_KEY, data.parking_note);
+    if (data.emergency_card) writeLocalJson(EM_KEY, data.emergency_card);
+ }
   // Feature Flags toggle grid
   const reg = data.feature_registry || [];
   const flagHost = $("featureFlagsList");
@@ -303,7 +304,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   }
 
   // Parking note form
-  const pn = data.parking_note || readLocalJson(PARK_KEY, null);
+  const pn = data.demo_mode ? data.parking_note : (data.parking_note || readLocalJson(PARK_KEY, null));
   if (pn && $("parkPillarInput") && document.activeElement !== $("parkPillarInput") && document.activeElement !== $("parkNoteInput")) {
     $("parkPillarInput").value = pn.pillar || "";
     $("parkNoteInput").value = pn.note || "";
