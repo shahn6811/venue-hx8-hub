@@ -474,6 +474,18 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     }
   });
 
+  for (const id of ["tagValue", "tagSnippet"]) {
+    $(id)?.addEventListener("click", async () => {
+      if (state.data?.demo_mode) return showToast("Exit demo mode first.", "info");
+      try {
+        const response = await fetch("/api/webhooks/fastag/config", {cache:"no-store"});
+        const { key } = await response.json();
+        if (!response.ok || !key) return showToast("Generate a key first.", "warning");
+        await navigator.clipboard.writeText(id === "tagValue" ? key : "X-Fastag-Key: " + key);
+        showToast("Copied privately. Paste into request headers.", "success");
+      } catch { showToast("Check clipboard access and try again.", "warning"); }
+    });
+  }
   // FASTag webhook key, copy & test
   $("fastagRotateKeyBtn")?.addEventListener("click", async () => {
     if (state.data?.demo_mode) return showToast("Exit Demo Mode to rotate FASTag webhook key.", "info");

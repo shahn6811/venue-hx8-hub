@@ -768,7 +768,7 @@ def logout_page():
 
 @app.get("/")
 def index():
-    return render_template("index.html", app_version=APP_VERSION, build_sha=BUILD_SHA)
+    return render_template("index.html", app_version=APP_VERSION, build_sha=BUILD_SHA, cloud_storage=is_turso_enabled())
 
 
 @app.get("/phone-gps")
@@ -1710,6 +1710,11 @@ def _record_idempotency(resp: Response) -> Response:
 
 @app.get("/api/webhooks/fastag/config")
 def api_fastag_config():
+    @after_this_request
+    def private_config(response):
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     key = str(store.get_runtime_meta("fastag_webhook_key", "") or "")
     base = _external_base_url()
     return jsonify({

@@ -1518,7 +1518,7 @@ async function runCmdSearch(q) {
     { label: "Add Fill-Up", act: () => openRefuelModal(null) },
     { label: "Open Car Life Timeline", act: () => switchTab("timeline") },
     { label: "Open Digital Glovebox", act: () => switchTab("vault") },
-    { label: "Download Full ZIP Backup", act: () => { window.location.href = "/api/backup/zip"; } },
+    ...($("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : ["json","blobs"].map(type => ({label:"Download "+type.toUpperCase(),act:()=>location.assign("/api/export/"+type)}))),
   ];
   let html = "";
   if (q.trim() && !demoMode) {
@@ -2379,7 +2379,7 @@ function wireEvents() {
       showToast("Network error while importing CSV.", "danger");
     } finally { btn.disabled = false; }
   };
-  $("restoreZipBtn").onclick = async () => {
+  if ($("restoreZipBtn")) $("restoreZipBtn").onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to restore a backup.", "info");
     const f = $("restoreZipFile").files[0];
     if (!f) return showToast("Choose a .zip backup archive first.", "warning");

@@ -1029,3 +1029,14 @@ section[id^="tab-"]:not(.hidden) {
   body { background: #fff !important; color: #000 !important; }
   .card { box-shadow: none !important; border-color: #cbd5e1 !important; }
 }
+
+/* Touch targets and wrapping for the data and automation cards. */
+#backupTools, #backupTools .file-drop-row, [data-flag="fastag_webhook"] {min-width:0;overflow-wrap:anywhere}
+#backupTools input,#tagTools input {min-width:0;max-width:100%;box-sizing:border-box}
+#tagTools .btn,#backupTools .btn {min-height:44px;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#tagTools .btn {flex:1 1 145px}
+@media(max-width:540px){
+ #backupTools .btn,#tagTools .btn {flex:1 1 45%;font-size:12px;padding:8px;line-height:1.35}
+ [data-flag="fastag_webhook"] > .justify-between {gap:8px;flex-wrap:wrap}
+ #backupTools,[data-flag="fastag_webhook"] {padding:14px}
+}

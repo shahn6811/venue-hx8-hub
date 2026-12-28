@@ -940,13 +940,13 @@
               <div id="calcOutput" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
             </div>
 
-            <div class="card p-5 space-y-3">
-              <h3 class="text-sm font-semibold text-primary">Lifetime Backups, Restore &amp; CSV Import</h3>
+            <div id="backupTools" class="card p-5 space-y-3">
+              <h3 class="text-sm font-semibold text-primary">Backups &amp; CSV Import</h3>
               <div id="backupStatusSummary" class="text-xs text-muted tabular-nums">—</div>
               <div class="flex flex-wrap gap-2 text-xs">
-                <a href="/api/backup/zip" class="btn btn-primary btn-sm">Full Backup (.zip)</a>
-                <a href="/api/export/db" class="btn btn-sm">SQLite .db</a>
-                <a href="/api/export/json" class="btn btn-sm">JSON</a>
+{% if not cloud_storage %}                <a href="/api/backup/zip" class="btn btn-primary btn-sm">Full Backup (.zip)</a>
+                <a href="/api/export/db" class="btn btn-sm">SQLite .db</a>{% else %}<a class="btn btn-sm" href="/api/export/blobs" download>Download Blobs</a>{% endif %}
+                <a href="/api/export/json" class="btn btn-sm" download>Download JSON</a>
                 <a href="/api/export/csv/snapshots" class="btn btn-sm">Snapshots CSV</a>
                 <a href="/api/export/csv/journeys" class="btn btn-sm">Trips CSV</a>
                 <a href="/api/export/csv/refuels" class="btn btn-sm">Fuel CSV</a>
@@ -958,11 +958,11 @@
                   <input id="fuelioCsvFile" type="file" accept=".csv,.txt" class="text-[11px] text-muted w-full" />
                   <button id="importFuelioBtn" type="button" class="btn btn-sm w-full">Import CSV</button>
                 </div>
-                <div class="file-drop-row">
+{% if not cloud_storage %}                <div class="file-drop-row">
                   <div class="font-semibold text-primary">Restore Full ZIP Archive</div>
                   <input id="restoreZipFile" type="file" accept=".zip" class="text-[11px] text-muted w-full" />
                   <button id="restoreZipBtn" type="button" class="btn btn-warn btn-sm w-full">Restore ZIP</button>
-                </div>
+                </div>{% else %}<p class="text-xs text-muted">Turso · Save both files together. JSON contains records and Blobs contains attachments.</p>{% endif %}
               </div>
             </div>
           </div>
@@ -1145,11 +1145,11 @@
                 <span id="fastagStatusBadge" class="badge">NOT SET</span>
               </div>
               <p class="text-xs text-muted">Forward bank/FASTag debit SMS via iOS Shortcuts or Android MacroDroid as JSON <code>{"text": "..."}</code> (POST).</p>
-              <div class="flex gap-2">
-                <input id="fastagUrlOut" readonly placeholder="Click Generate Key to create webhook URL" class="app-input text-[11px]" />
-                <button id="fastagCopyUrlBtn" type="button" class="btn btn-sm shrink-0">Copy</button>
+<div id="tagTools" class="flex flex-wrap gap-2">
+                <input id="fastagUrlOut" readonly style="flex:1 1 100%;min-width:0" placeholder="Click Generate Key to create webhook URL" class="app-input text-[11px]" />
+                <button id="fastagCopyUrlBtn" type="button" class="btn btn-sm shrink-0">Copy webhook URL</button><button class="btn btn-sm" id="tagValue">Copy X-Fastag-Key value</button><button class="btn btn-sm" id="tagSnippet">Copy header snippet</button>
                 <button id="fastagRotateKeyBtn" type="button" class="btn btn-sm shrink-0">Generate Key</button>
-              </div>
+              </div><p class="text-xs text-muted">In Shortcuts or MacroDroid, set X-Fastag-Key under request headers. Keep the clipboard private.</p>
               <textarea id="fastagSampleSms" rows="2" placeholder="Test SMS: Rs.85 debited from FASTag at Khalapur Toll Plaza on 26-12-2026" class="app-input text-xs"></textarea>
               <button id="fastagTestBtn" type="button" class="btn btn-sm">Test Parse &amp; Log Toll</button>
             </div>
