@@ -55,6 +55,7 @@ from vault_store import CarSuperAppStore
 
 logger = setup_logger(LOGS_DIR)
 STARTED_AT = time.time()
+BUILD_SHA = (os.environ.get("VERCEL_GIT_COMMIT_SHA") or os.environ.get("GITHUB_SHA") or "").strip()[:7] or "local"
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB for PDFs / receipt photos / backups
@@ -767,7 +768,7 @@ def logout_page():
 
 @app.get("/")
 def index():
-    return render_template("index.html", app_version=APP_VERSION)
+    return render_template("index.html", app_version=APP_VERSION, build_sha=BUILD_SHA)
 
 
 @app.get("/phone-gps")
@@ -785,6 +786,7 @@ def api_health():
             "ok": db_mgr.integrity_status in ("ok", "turso-managed"),
             "app": APP_NAME,
             "version": APP_VERSION,
+            "build_sha": BUILD_SHA,
             "uptime_s": round(time.time() - STARTED_AT, 1),
             "auth_required": True,
             "passcode_enabled": True,
@@ -793,6 +795,7 @@ def api_health():
         "ok": db_mgr.integrity_status in ("ok", "turso-managed"),
         "app": APP_NAME,
         "version": APP_VERSION,
+        "build_sha": BUILD_SHA,
         "storage": "turso" if is_turso_enabled() else "sqlite",
         "uptime_s": round(time.time() - STARTED_AT, 1),
         "weak_secret_key": bool(passcode and not _flask_secret_env),
