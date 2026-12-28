@@ -499,6 +499,9 @@ class BluelinkClient:
             url = f"{api.SPA_API_URL}vehicles/{vid}/setting/alert/maintenance"
             headers = api._get_authenticated_headers(vm.token, ccs2)
             resp = api.session.get(url, headers=headers, timeout=15)
+            if resp.status_code != 200:
+                logger.warning("Bluelink maintenance alert returned HTTP %s", resp.status_code)
+                return self._cached_maintenance
             data = resp.json()
             items = _dig(data, "resMsg", "mainList", default=[]) or []
             parsed = []
@@ -608,6 +611,8 @@ class BluelinkClient:
             raise AuthenticationError(f"HTTP {resp.status_code} from Hyundai Bluelink")
         if resp.status_code == 429:
             raise APIError("HTTP 429 rate limit from Hyundai Bluelink")
+        if resp.status_code >= 500:
+            raise APIError(f"HTTP {resp.status_code} from Hyundai Bluelink")
         data = resp.json()
         if not isinstance(data, dict):
             raise ValueError("Non-object JSON from Hyundai Bluelink")
