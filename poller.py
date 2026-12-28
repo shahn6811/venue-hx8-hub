@@ -152,9 +152,23 @@ class AdaptivePoller:
             self.store.maybe_rotate_daily_backup(keep_days=30)
             self._last_heartbeat = datetime.now(IST)
 
-            # Check official /tripinfo once per 12h so we detect if Hyundai enables it.
-            if (time.monotonic() - self._last_tripinfo_check) > 12 * 3600:
+           # Check official /tripinfo once per 12h so we detect if Hyundai enables it.
+            now_ist = datetime.now(IST)
+            tripinfo_due = (time.monotonic() - self._last_tripinfo_check) > 12 * 3600
+            if tripinfo_due:
+                last_ti_str = self.store.get_runtime_meta("last_tripinfo_check_at")
+                if last_ti_str:
+                    try:
+                        from time_utils import parse_dt
+                        last_ti_dt = parse_dt(str(last_ti_str))
+                        if last_ti_dt is not None and (now_ist - last_ti_dt).total_seconds() < 12 * 3600:
+                            tripinfo_due = False
+                            self._last_tripinfo_check = time.monotonic()
+                    except Exception as exc:
+                        logger.warning("Failed parsing last_tripinfo_check_at meta: %s", type(exc).__name__)
+            if tripinfo_due:
                 self._last_tripinfo_check = time.monotonic()
+                self.store.set_runtime_meta("last_tripinfo_check_at", now_ist.strftime("%Y-%m-%d %H:%M:%S"))
                 try:
                     tinfo = self.client.fetch_official_trips()
                     self.store.set_runtime_meta("tripinfo_available", bool(tinfo.get("available")))
