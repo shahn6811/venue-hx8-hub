@@ -188,6 +188,14 @@ class TelemetryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_vehicle_position ON telemetry_snapshots(location_time);
 
+                CREATE TABLE IF NOT EXISTS phone_fixes (
+                    trip TEXT NOT NULL, t INTEGER NOT NULL,
+                    lat REAL NOT NULL, lon REAL NOT NULL, accuracy REAL NOT NULL,
+                    speed REAL NOT NULL, ended INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (trip, t)
+                );
+                CREATE INDEX IF NOT EXISTS idx_phone_time ON phone_fixes(t);
+
                 CREATE TABLE IF NOT EXISTS journeys (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     start_time TEXT NOT NULL UNIQUE,

@@ -86,6 +86,7 @@ function enterDemoMode() {
   if (dashboardAbort) dashboardAbort.abort();
   dashboardSeq += 1;
   demoMode = true;
+  document.querySelectorAll('a[href="/phone-gps"]').forEach(link => link.hidden = true);
   $("demoRibbon")?.classList.remove("hidden");
   $("onboardingModal")?.classList.add("hidden");
   applyDashboard(buildDemoDashboard());
@@ -94,6 +95,7 @@ function enterDemoMode() {
 
 function exitDemoMode() {
   demoMode = false;
+  document.querySelectorAll('a[href="/phone-gps"]').forEach(link => link.hidden = false);
   $("demoRibbon")?.classList.add("hidden");
   hideBanner();
   fetchDashboard();
@@ -1747,6 +1749,7 @@ function wireEvents() {
       return;
     }
     try {
+      localStorage.setItem('hub-signout', String(Date.now()));
       navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_ALL_CACHES" });
       if (window.caches) {
         const ks = await caches.keys();

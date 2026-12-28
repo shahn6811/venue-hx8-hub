@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="strict-origin" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org"
+    />
+    <link rel="stylesheet" href="vendor/leaflet.css" />
+    <style>
+      body,
+      #trackMap {
+        margin: 0;
+        width: 100%;
+        height: 100vh;
+        background: #161c29;
+        color: #c1cbdb;
+        font: 14px system-ui;
+      }
+      .leaflet-tooltip {
+        font-weight: 600;
+      }
+    </style>
+    <script defer src="vendor/leaflet.js"></script>
+    <script defer src="js/hybrid-map.js"></script>
+  </head>
+  <body>
+    <div id="trackMap">Waiting for a recorded location</div>
+  </body>
+</html>

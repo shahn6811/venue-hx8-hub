@@ -49,6 +49,8 @@ from smart_features import (
     parse_receipt_text,
     render_service_brief_html,
 )
+from itsdangerous import BadData, URLSafeTimedSerializer
+from hybrid_gps import read_track, save_points
 from telemetry_store import TelemetryStore
 from time_utils import IST
 from vault_store import CarSuperAppStore
@@ -420,6 +422,19 @@ def _has_valid_api_token() -> bool:
     return _verify_mobile_token(provided)
 
 
+def _phone_signer():
+    credential = os.environ.get("VENUE_PASSCODE", "").strip() or os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
+    return URLSafeTimedSerializer(_mobile_token_key(credential), salt="phone-upload-v1")
+
+
+def _valid_phone_upload(ticket):
+    try:
+        data = _phone_signer().loads(ticket, max_age=30*86400)
+        return data["exp"] > time.time() and not _is_jti_revoked(data["jti"])
+    except (BadData, TypeError, KeyError):
+        return False
+
+
 @app.before_request
 def _security_guard():
     path = request.path
@@ -431,7 +446,15 @@ def _security_guard():
         return None
 
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
-    if passcode:
+    token = os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
+    if path.startswith("/api/tracking"):
+        if not passcode and not token and (os.environ.get("VERCEL") or not _is_loopback(request.remote_addr or "")):
+            return jsonify(error="Protect the hub before sharing phone trips."), 403
+    ticket = request.headers.get("X-Phone-Upload", "")
+    upload = bool(path == "/api/tracking" and request.method == "POST" and ticket)
+    if upload and not _valid_phone_upload(ticket):
+        return jsonify(error="Tracking access expired. Enable tracking again."), 401
+    if passcode and not upload:
         authed = (
             bool(session.get("venue_auth"))
             or (path.startswith("/api/") and (_has_valid_api_token() or _verify_signed_download(path)))
@@ -444,8 +467,7 @@ def _security_guard():
     if not path.startswith("/api/"):
         return None
 
-    token = os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
-    if token and not session.get("venue_auth"):
+    if token and not upload and not session.get("venue_auth"):
         if not (_has_valid_api_token() or _verify_signed_download(path)):
             return jsonify({"error": "Unauthorized — provide valid Bearer token."}), 401
     elif not token and not passcode and not _is_loopback(request.remote_addr or "") and path in _ADMIN_API_PATHS:
@@ -481,12 +503,14 @@ def _optimize_response(resp: Response) -> Response:
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https://*.tile.openstreetmap.org; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; "
             "font-src 'self' data:; "
             "connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'self'"
         )
 
+    if request.path.startswith("/api/tracking"):
+        resp.headers["Cache-Control"] = "private, no-store"
     if request.path.startswith("/static/vendor/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=86400")
     elif request.path.startswith("/static/"):
@@ -1041,6 +1065,34 @@ def api_journey_road_route(journey_id: int):
 
 
 # -------------------- Live Phone GPS & OBD-II Ingestion --------------------
+@app.post("/api/tracking/permit")
+def tracking_permit():
+    # A background process only needs permission to submit GPS. The app's full
+    # session stays in its original, locked-device-inaccessible secure store.
+    token = _extract_bearer_token()
+    if not token or not _has_valid_api_token():
+        return jsonify(error="Sign in on this phone first."), 401
+    expires = int(time.time()) + 30*86400
+    parts = token.split(".")
+    jti = secrets.token_hex(8)
+    if len(parts) == 4 and parts[0] == "vm1" and parts[1].isdigit():
+        expires = min(int(parts[1]), expires)
+        jti = parts[2]
+    return jsonify(permit=_phone_signer().dumps({"exp": expires, "jti": jti}), expires=expires)
+
+
+@app.route("/api/tracking", methods=["GET", "POST"])
+def hybrid_tracking():
+    try:
+        if request.method == "POST":
+            if (request.content_length or 0) > 32768:
+                return jsonify(error="Phone batch too large."), 413
+            return jsonify(save_points(db_mgr, _json_dict().get("points")))
+        return jsonify(read_track(db_mgr, request.args.get("trip")))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+
 @app.post("/api/location/push")
 def api_location_push():
     body = _json_dict()

@@ -197,3 +197,63 @@ def test_poll_reports_newest_persisted_vehicle_pin(sandbox, monkeypatch):
     assert data["dashboard"]["latest"]["location_time"] == current
     assert data["result"]["gps_diag"] == {**diag, "fix_time": current, "selected": "previous"}
     assert diag["fix_time"] == old
+
+
+def test_hybrid_api_isolated_offline_replay_expiry_and_history(sandbox, monkeypatch):
+    import time
+    now = int(time.time()*1000)
+    client = hub.app.test_client()
+    poll = Mock(side_effect=AssertionError("tracking must never poll"))
+    monkeypatch.setattr(hub.poller, "poll_once", poll)
+    hub.store.record_snapshot(dict(vehicle_time="2025-12-20 12:00:00", fetched_at="2025-12-20 12:00:00",
+        source="cached", odometer_km=1200, sleep_mode=1, location=dict(lat=20,lon=70,location_time="2025-12-20 12:00:00")))
+    first = dict(trip="phone_fixture_01", t=now-60000, lat=21, lon=71, a=12, s=30)
+    last = dict(first, t=now-10000, lon=71.01)
+    def post(points):
+        return client.post("/api/tracking", json={"points":points})
+    def view():
+        response = client.get("/api/tracking")
+        assert response.status_code == 200
+        assert "no-store" in response.headers["Cache-Control"]
+        return response.get_json()
+    assert view()["current"] is None
+    for invalid in [dict(a=55),dict(t=now+40000),dict(lat=True),dict(s=-1),dict(t=0),dict(trip="bad"),dict(end=1)]:
+        assert post([first,dict(last, **invalid)]).status_code == 400
+    assert post([first]*61).status_code == 400
+    assert not view()["route"]
+    assert post([first]).status_code == 200
+    assert view()["current"]["state"] == "stale"
+    assert post([last,first]).status_code == 200
+    assert view()["current"]["state"] == "live"
+    assert view()["current"]["fixes"] == 2
+    assert view()["vehicle"]["lon"] == 70 and view()["route"][-1]["lon"] == 71.01
+    assert post([dict(last,end=True),last]).status_code == 200
+    assert view()["current"]["state"] == "ended"
+    assert post([dict(last,trip="phone_fixture_02",t=now)]).status_code == 200
+    assert view()["current"]["trip"] == "phone_fixture_02"
+    assert client.get("/api/tracking?trip=phone_fixture_01").get_json()["current"]["state"] == "ended"
+    with sandbox.connect() as conn:
+        conn.execute("UPDATE phone_fixes SET t=t-200000")
+        assert conn.execute("SELECT count(*) FROM location_points WHERE point_source='phone'").fetchone()[0] == 0
+    assert view()["current"]["state"] == "ended"
+    assert hub.store.get_dashboard_payload()["latest"]["lon"] == 70
+    poll.assert_not_called()
+
+
+def test_phone_permit_is_write_only_and_revoked_on_logout(sandbox, monkeypatch):
+    import time
+    monkeypatch.setenv("VENUE_PASSCODE","fixture")
+    client = hub.app.test_client()
+    auth = {"Authorization":"Bearer " + hub._issue_mobile_token("fixture")}
+    assert client.get("/api/tracking").status_code == 401
+    assert client.post("/api/tracking/permit").status_code == 401
+    permit = client.post("/api/tracking/permit", headers=auth).get_json()["permit"]
+    upload = {"X-Phone-Upload":permit}
+    sample = dict(trip="phone_fixture_01",t=int(time.time()*1000),lat=20,lon=71,s=36,a=4)
+    assert client.get("/api/tracking",headers=upload).status_code == 401
+    assert client.get("/api/dashboard",headers=upload).status_code == 401
+    assert client.post("/api/tracking/permit",headers=upload).status_code == 401
+    assert client.post("/api/tracking",json={"points":[sample]},headers=upload).status_code == 200
+    assert client.post("/api/tracking",json={"points":[sample]},headers={**upload,"Origin":"https://elsewhere.invalid"}).status_code == 403
+    assert client.post("/api/auth/logout",headers=auth).status_code == 200
+    assert client.post("/api/tracking",json={"points":[sample]},headers=upload).status_code == 401

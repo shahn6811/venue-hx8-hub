@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.9.2";
+const CACHE_VERSION = "venue-hub-v3.10.0";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -16,6 +16,7 @@ const SHELL_ASSETS = [
   "/static/vendor/images/marker-icon-2x.png",
   "/static/vendor/images/marker-shadow.png",
   "/static/css/styles.css",
+  "/static/css/hybrid.css",
   "/static/icons/icon.svg",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
@@ -31,6 +32,9 @@ const SHELL_ASSETS = [
   "/static/js/features.js",
   "/static/js/guide.js",
   "/static/js/app.js",
+  "/static/js/trip-detector.js",
+  "/static/js/hybrid.js",
+  "/static/js/hybrid-map.js",
   "/phone-gps"
 ];
 
@@ -93,6 +97,8 @@ self.addEventListener("fetch", (event) => {
 
   // Never cache live polls, secrets, auth, trash, raw payloads, exports, backups, or uploads
   if (
+    url.hostname === "tile.openstreetmap.org" ||
+    url.pathname.startsWith("/api/tracking") ||
     url.pathname.startsWith("/api/poll") ||
     url.pathname.startsWith("/api/webhooks/") ||
     url.pathname.startsWith("/api/auth/") ||

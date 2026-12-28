@@ -1,0 +1,74 @@
+"""Phone-only trip stream. No vehicle client, polling, geocoding or journey rebuilds."""
+import math
+import re
+import time
+
+DAY = 86400000
+TRIP = re.compile(r"[a-zA-Z0-9_-]{12,64}")
+
+
+def _number(value, low, high):
+    return type(value) in (int, float) and low <= value <= high and math.isfinite(value)
+
+
+def save_points(db, points):
+    now = int(time.time() * 1000)
+    if not isinstance(points, list) or not 1 <= len(points) <= 60:
+        raise ValueError("Expected 1 to 60 phone fixes.")
+    args = []
+    for p in points:
+        if (not isinstance(p, dict) or not isinstance(p.get("trip"), str)
+                or not TRIP.fullmatch(p["trip"]) or type(p.get("t")) is not int
+                or not now - 7*DAY <= p["t"] <= now + 30000
+                or not _number(p.get("lat"), -90, 90) or not _number(p.get("lon"), -180, 180)
+                or (p["lat"] == 0 and p["lon"] == 0)
+                or not _number(p.get("a"), 0, 50)
+                or not _number(p.get("s"), 0, 250)
+                or type(p.get("end", False)) is not bool):
+            raise ValueError("Invalid, inaccurate or expired phone fix.")
+        args.extend((p["trip"], p["t"], round(p["lat"], 6), round(p["lon"], 6),
+                     round(p["a"], 1), round(p["s"], 1), int(p.get("end", False))))
+    # Atomic, idempotent replay, even when a stop reaches the hub before its original sample.
+    sql = ("INSERT INTO phone_fixes(trip,t,lat,lon,accuracy,speed,ended) VALUES "
+           + ",".join(["(?,?,?,?,?,?,?)"] * len(points))
+           + " ON CONFLICT(trip,t) DO UPDATE SET ended=max(phone_fixes.ended,excluded.ended)")
+    with db._lock, db.connect() as conn:
+        statements = [(sql, args), ("DELETE FROM phone_fixes WHERE t < ?", (now - 30*DAY,))]
+        if hasattr(conn, "execute_batch"):
+            conn.execute_batch(statements)
+        else:
+            for query, params in statements:
+                conn.execute(query, params)
+    return {"accepted": len(points)}
+
+
+def read_track(db, selected=None):
+    if selected and not TRIP.fullmatch(selected):
+        raise ValueError("Invalid trip id.")
+    now = int(time.time()*1000)
+    since = now - 30*DAY
+    with db._lock, db.connect() as conn:
+        vehicle = conn.execute("""
+            SELECT lat, lon, location_time FROM telemetry_snapshots
+            WHERE location_time IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL
+            ORDER BY location_time DESC LIMIT 1""").fetchone()
+        trips = [dict(row) for row in conn.execute("""
+            SELECT trip, min(t) AS start, max(t) AS last, max(ended) AS ended, count(*) AS fixes
+            FROM phone_fixes WHERE t>=? GROUP BY trip ORDER BY last DESC LIMIT 20""", (since,)).fetchall()]
+        current = next((r for r in trips if r["trip"] == selected), None) if selected else (trips[0] if trips else None)
+        route = []
+        if current:
+            # Downsample long routes for the viewer. Always include the final pin.
+            step = max(1, math.ceil(current["fixes"] / 500))
+            route = [dict(r) for r in conn.execute("""
+                SELECT t, lat, lon, accuracy, speed FROM (
+                   SELECT t, lat, lon, accuracy, speed, row_number() OVER (ORDER BY t) AS n
+                   FROM phone_fixes WHERE trip=? AND t>=? AND t<=?
+                ) WHERE (n-1) % ? = 0 OR t=? ORDER BY t""",
+                (current["trip"], since, current["last"], step, current["last"])).fetchall()]
+    for r in trips:
+        age = now - r["last"]
+        r["state"] = ("ended" if r.pop("ended") or age >= 180000 else
+                      "stale" if age > 45000 else "live")
+    return {"now": now, "vehicle": dict(vehicle) if vehicle else None, "trips": trips,
+            "current": current, "route": route}

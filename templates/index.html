@@ -108,9 +108,9 @@
           <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
           <span class="nav-text">Setup &amp; Demo</span>
         </button>
-        <a href="/phone-gps" target="_blank" class="nav-item" title="Phone Live GPS">
+        <a href="/phone-gps" target="_blank" rel="noopener" class="nav-item" title="Hybrid GPS">
           <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg>
-          <span class="nav-text">Phone Live GPS</span>
+          <span class="nav-text">Hybrid GPS</span>
         </a>
         <button id="openTrashBtn" type="button" class="nav-item" title="Trash / Undo">
           <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
@@ -230,6 +230,7 @@
             <button id="quickAddFuelBtn" type="button" class="btn btn-primary btn-sm">+ Log Fill-Up</button>
             <button type="button" class="btn btn-sm" data-goto="vault">Glovebox (RC / INS / PUC)</button>
             <button type="button" class="btn btn-sm" data-goto="vault">Tyre PSI</button>
+            <a class="btn btn-sm" href="/phone-gps">Hybrid GPS</a>
             <a id="quickParkMapsBtn" href="#" target="_blank" rel="noopener noreferrer" class="hidden btn btn-sm">Find Parked Car →</a>
           </div>
           <div id="activeJourneyBanner" class="hidden card p-4 flex flex-wrap items-center justify-between gap-3" style="border-color:var(--ok-border);background:var(--ok-bg)">
@@ -1291,7 +1292,7 @@
               </div>
               <div class="card-subtle p-3.5 space-y-1">
                 <strong class="text-primary block">Why is my map pin behind my odometer?</strong>
-                <span class="text-muted leading-relaxed">Vehicle status and parking GPS update separately. Find Car uses the newest dated vehicle fix. Phone GPS records your journey separately. Use the official Bluelink app for live tracking.</span>
+                <span class="text-muted leading-relaxed">Vehicle status and parking GPS update separately. Find Car uses the newest dated vehicle fix. Hybrid GPS follows a consenting phone separately. Use Bluelink for live vehicle tracking.</span>
               </div>
               <div class="card-subtle p-3.5 space-y-1">
                 <strong class="text-primary block">Why can't I see live tyre PSI from Bluelink?</strong>
@@ -1350,7 +1351,7 @@
         <button id="drawerWakeBtn" type="button" class="btn btn-wake justify-start col-span-2">Wake Car (12V Warning)</button>
         <button id="drawerSetupBtn" type="button" class="btn justify-start">Setup &amp; Demo</button>
         <button id="drawerTrashBtn" type="button" class="btn justify-start">Trash / Undo</button>
-        <a href="/phone-gps" target="_blank" class="btn justify-start col-span-2">Phone Live GPS Companion</a>
+        <a href="/phone-gps" target="_blank" rel="noopener" class="btn justify-start col-span-2">Hybrid GPS</a>
         <button id="drawerSignOutBtn" type="button" class="hidden btn btn-ghost-danger justify-start col-span-2">Sign Out / Lock</button>
       </div>
     </div>

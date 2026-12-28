@@ -328,7 +328,7 @@ function buildTopics(data) {
         "Nearby Stations queries the free OpenStreetMap Overpass API around either your phone's GPS or your car's parked GPS (radius up to 30 km, cached 10 min).",
         "On-Route Pumps finds fuel stations inside a corridor along any selected trip's coordinates (interpolating waypoints when only start/end exist).",
         "Visited Stations automatically aggregates fill count, liters, total spend, and latest ₹/L from your Fuel Log. Sparse trip pins can draw an estimated road path via free OSRM routing (honestly labeled as estimated).",
-        "Phone Live GPS (/phone-gps) streams high-accuracy phone coordinates to your hub while driving if Hyundai's CCU lags GPS.",
+        "Hybrid GPS (/phone-gps) shows phone trips and the saved vehicle pin separately. The visible page can detect drives. Enable background recording in the mobile app for screen-locked trips.",
       ],
       formula: "Overpass query: node/way[amenity=fuel](around:radius_m, lat, lon) · cached 600s",
       note: "Privacy Mode hides station names, GPS coordinates, and Open in Maps links across all station views.",
