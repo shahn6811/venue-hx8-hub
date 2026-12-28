@@ -1174,7 +1174,7 @@ function renderVault() {
   const lt = tyres[0];
   $("tyreDiagram").innerHTML = [
     ["Front Left (Pass)", lt?.fl_psi, lt?.fl_tread_mm],
-    ["Front Right (Driver)", lt?.fr_psi, lt?.fr_tread_mm],
+    ["Front Right (Drv)", lt?.fr_psi, lt?.fr_tread_mm],
     ["Rear Left", lt?.rl_psi, lt?.rl_tread_mm],
     ["Rear Right", lt?.rr_psi, lt?.rr_tread_mm],
   ].map(([l, psi, mm]) => statusTile(l, psi != null ? `${psi} PSI` : "No log", psi == null || (psi >= 30 && psi <= 38), mm != null ? `Tread ${mm} mm` : "—")).join("");
@@ -1311,12 +1311,12 @@ function renderReports() {
     ["Longest Trip", yir.longest_trip ? fmtDist(yir.longest_trip.distance_km, 1) : "—"],
   ].map(([l, v]) => `<div class="rounded-xl p-3" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.10)"><div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">${esc(l)}</div><div class="text-base font-semibold text-white tabular-nums mt-0.5">${esc(v)}</div></div>`).join("");
   const bk = state.data.backups || {};
-  $("backupStatusSummary").textContent = `Schema v${bk.schema_version} · Integrity: ${bk.integrity} · DB: ${(bk.db_size_bytes / 1024).toFixed(1)} KB · Daily: ${bk.daily_count} · Weekly ZIP: ${bk.weekly_count}`;
+  $("backupStatusSummary").textContent = bk.storage === "turso" ? `Schema v${bk.schema_version} · Storage: Turso Cloud (${bk.integrity})` : `Schema v${bk.schema_version} · Integrity: ${bk.integrity} · DB: ${(bk.db_size_bytes / 1024).toFixed(1)} KB · Daily: ${bk.daily_count} · Weekly ZIP: ${bk.weekly_count}`;
   runMultiCalc();
   $("eventsTimeline").innerHTML = (state.data.events || []).map((ev) => `
     <div class="card-subtle px-3 py-2">
-      <div class="flex justify-between text-[10.5px] text-muted"><span class="uppercase font-semibold tracking-wide">${esc(ev.event_type)}</span><span class="tabular-nums">${esc(ev.event_time)}</span></div>
-      <div class="text-primary mt-0.5 leading-snug">${esc(ev.message)}</div>
+      <div class="flex justify-between text-[10.5px] text-muted"><span class="uppercase font-semibold tracking-wide">${esc(String(ev.event_type || "").replace(/^fuelio_import$/i, "csv_import"))}</span><span class="tabular-nums">${esc(ev.event_time)}</span></div>
+      <div class="text-primary mt-0.5 leading-snug">${esc(String(ev.message || "").replace(/\bFuelio\b/gi, "CSV"))}</div>
     </div>`).join("");
 }
 
