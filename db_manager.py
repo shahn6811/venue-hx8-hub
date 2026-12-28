@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -586,6 +587,8 @@ class DatabaseManager:
             with zipfile.ZipFile(zip_path, "r") as zf:
                 total_size = 0
                 for info in zf.infolist():
+                    if stat.S_ISLNK(info.external_attr >> 16):
+                        raise ValueError(f"Unsafe symlink in archive: {info.filename}")
                     if info.file_size > 200 * 1024 * 1024:
                         raise ValueError(f"Archive member too large: {info.filename}")
                     total_size += max(0, info.file_size)

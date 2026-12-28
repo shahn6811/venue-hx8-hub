@@ -167,6 +167,7 @@ export async function flushQueue(onSynced) {
       return { synced: 0, rejected: 0, authExpired: false };
     }
     if (!db) return { synced: 0, rejected: 0, authExpired: false };
+try {
     const items = await new Promise((resolve) => {
       const tx = db.transaction(STORE, "readonly");
       const req = tx.objectStore(STORE).getAll();
@@ -211,6 +212,9 @@ export async function flushQueue(onSynced) {
     if (synced > 0 || rejected > 0) window.dispatchEvent(new Event("venue-queue-changed"));
     if (synced > 0 && onSynced) onSynced(synced);
     return { synced, rejected, authExpired };
+    } finally {
+      db.close();
+}
   })();
   try {
     return await flushInFlight;
