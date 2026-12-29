@@ -121,6 +121,7 @@
       {% endif %}
 
       <form method="POST" action="/login" style="display:flex;flex-direction:column;gap:14px">
+        <input type="hidden" name="next" value="{{ next_url or '/' }}" />
         <div style="display:flex;flex-direction:column;gap:6px">
           <label for="passcode" class="micro-label">Owner Passcode</label>
           <div class="pw-wrap">
