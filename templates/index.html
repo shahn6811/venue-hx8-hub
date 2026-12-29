@@ -974,8 +974,8 @@
               <div id="backupStatusSummary" class="text-xs text-muted tabular-nums">—</div>
               <div class="flex flex-wrap gap-2 text-xs">
 {% if not cloud_storage %}                <a href="/api/backup/zip" class="btn btn-primary btn-sm">Full Backup (.zip)</a>
-                <a href="/api/export/db" class="btn btn-sm">SQLite .db</a>{% else %}<a class="btn btn-sm" href="/api/export/blobs" download>Download Blobs</a>{% endif %}
-                <a href="/api/export/json" class="btn btn-sm" download>Download JSON</a>
+                <a href="/api/export/db" class="btn btn-sm">SQLite .db</a>{% endif %}
+                <a href="/api/export/json" class="btn btn-sm" download>Full JSON with files</a>
                 <a href="/api/export/csv/snapshots" class="btn btn-sm">Snapshots CSV</a>
                 <a href="/api/export/csv/journeys" class="btn btn-sm">Trips CSV</a>
                 <a href="/api/export/csv/refuels" class="btn btn-sm">Fuel CSV</a>
@@ -991,7 +991,7 @@
                   <div class="font-semibold text-primary">Restore Full ZIP Archive</div>
                   <input id="restoreZipFile" type="file" accept=".zip" class="text-[11px] text-muted w-full" />
                   <button id="restoreZipBtn" type="button" class="btn btn-warn btn-sm w-full">Restore ZIP</button>
-                </div>{% else %}<p class="text-xs text-muted">Cloud DB · Save both files together. JSON contains records and Blobs contains attachments.</p>{% endif %}
+                </div>{% else %}<p class="text-xs text-muted">One JSON file includes all records and attachments. Keep it private.</p>{% endif %}
               </div>
             </div>
           </div>
@@ -1184,7 +1184,7 @@
             </div>
 
             <div data-flag="offsite_backups" class="card p-4 text-xs text-muted">
-              <strong class="text-primary">Automated Off-Site Backups:</strong> GitHub Actions workflow <code>.github/workflows/weekly_backup.yml</code> exports a verified JSON snapshot from <code>/api/export/json</code> every Sunday at 03:00 IST and stores it for 90 days as a private Actions artifact.
+              <strong class="text-primary">Automated Off-Site Backups:</strong> GitHub Actions workflow <code>.github/workflows/weekly_backup.yml</code> exports and test-restores a JSON snapshot from <code>/api/export/json</code> every Sunday at 03:00 IST and stores it for 90 days as a private Actions artifact.
             </div>
           </div>
         </section>

@@ -35,7 +35,7 @@ from config import (
 )
 
 from time_utils import IST
-from scripts.recovery import publish, check_files, tables
+from scripts.recovery import publish, check_files, tables, digest_json
 logger = logging.getLogger("venue_hub")
 
 SOFT_DELETE_TABLES = {
@@ -407,7 +407,7 @@ class DatabaseManager:
             total = int(conn.execute("SELECT COUNT(*) FROM file_blobs").fetchone()[0])
             rows = conn.execute(
                 "SELECT filename, kind, mime_type, original_name, size_bytes, sha256, data, created_at "
-                "FROM file_blobs ORDER BY created_at ASC LIMIT ? OFFSET ?",
+                "FROM file_blobs ORDER BY created_at ASC, filename ASC LIMIT ? OFFSET ?",
                 (lim, off),
             ).fetchall()
         items = []
@@ -729,30 +729,37 @@ class DatabaseManager:
             return {"ok": True, "safety_backup": safety.name}
 
     def export_full_backup_json(self) -> Dict[str, Any]:
-        """Lossless export of all tables (except file_blobs, which export via /api/export/blobs)."""
-        tables_data: Dict[str, Dict[str, Any]] = {}
-        row_counts: Dict[str, int] = {}
+        """Capture metadata and records in one transaction. Files are addressed by digest."""
+        tables_data, row_counts = {}, {}
+        catalog = ("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL "
+                   "AND name NOT LIKE 'sqlite_%' ORDER BY type DESC,name")
         with self._lock, self.connect() as conn:
-            objs = conn.execute(
-                "SELECT type, name, sql FROM sqlite_master "
-                "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
-                "ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
-            ).fetchall()
-            ddl = [{"type": o["type"], "name": o["name"], "sql": o["sql"]} for o in objs]
-            rev_row = conn.execute("SELECT value FROM app_meta WHERE key = 'db_schema_rev'").fetchone() if any(o["type"] == "table" and o["name"] == "app_meta" for o in objs) else None
-            schema_rev = str(rev_row["value"]).strip('"') if rev_row and rev_row["value"] is not None else str(self.schema_version)
-            for o in objs:
-                if o["type"] != "table":
-                    continue
-                tbl = o["name"]
-                if tbl == "file_blobs":
-                    blob_cnt = int(conn.execute('SELECT COUNT(*) FROM "file_blobs"').fetchone()[0])
-                    row_counts[tbl] = blob_cnt
-                    continue
-                rows = conn.execute(f'SELECT * FROM "{tbl}"').fetchall()
-                cols = list(rows[0].keys()) if rows else [
-                    r["name"] for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
-                ]
+            remote = hasattr(conn, "execute_batch")
+            if not remote:
+                conn.execute("BEGIN")
+            ddl = [dict(row) for row in conn.execute(catalog).fetchall()]
+            names = [o["name"] for o in ddl if o["type"] == "table" and o["name"] != "file_blobs"]
+            queries = [catalog, "SELECT name,seq FROM sqlite_sequence",
+                       "SELECT filename,kind,mime_type,original_name,size_bytes,sha256,created_at "
+                       "FROM file_blobs ORDER BY filename"]
+            queries += ['SELECT * FROM "' + t.replace('"', '""') + '"' for t in names]
+            if remote:
+                results = conn.execute_batch([(q, ()) for q in queries])
+                def cursors():
+                    for result in results:
+                        cursor = conn.cursor()
+                        cursor._populate(result)
+                        yield cursor
+                batch = cursors()
+            else:
+                batch = (conn.execute(q) for q in queries)
+            if [dict(row) for row in next(batch).fetchall()] != ddl:
+                raise ValueError("Schema changed during backup. Retry.")
+            sequences = {r[0]: r[1] for r in next(batch).fetchall()}
+            inventory = [dict(r) for r in next(batch).fetchall()]
+            for tbl, cursor in zip(names, batch):
+                cols = [d[0] for d in cursor.description]
+                rows = cursor.fetchall()
                 serial_rows = []
                 for r in rows:
                     vals = []
@@ -766,9 +773,31 @@ class DatabaseManager:
                     serial_rows.append(vals)
                 tables_data[tbl] = {"columns": cols, "rows": serial_rows}
                 row_counts[tbl] = len(serial_rows)
-        canonical = json.dumps(tables_data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        digest = hashlib.sha256(canonical).hexdigest()
-        return {
+            indexed = {item["filename"]: item for item in inventory}
+            for table, kind, folder in (("documents", "document", self.documents_dir),
+                                        ("attachments", "upload", self.uploads_dir)):
+                group = tables_data.get(table)
+                if not group:
+                    continue
+                for row in group["rows"]:
+                    record = dict(zip(group["columns"], row))
+                    name = record.get("filename")
+                    if not name or name in indexed:
+                        continue
+                    path = folder / name
+                    if remote or Path(name).name != name or not path.is_file() or path.is_symlink():
+                        raise ValueError("Missing attachment")
+                    indexed[name] = dict(filename=name, kind=kind, original_name=record.get("original_name"),
+                                         mime_type=record.get("mime_type"), size_bytes=path.stat().st_size,
+                                         sha256=_sha256_file(path), created_at=record.get("created_at", ""))
+            inventory = sorted(indexed.values(), key=lambda item: item["filename"])
+            row_counts["file_blobs"] = len(inventory)
+        meta = tables_data.get("app_meta", {})
+        schema_rev = next((str(r[1]).strip('"') for r in meta.get("rows", []) if r[0] == "db_schema_rev"),
+                          str(self.schema_version))
+        payload = {
+            "files": inventory,
+            "sequences": sequences,
             "format": "venue-hx8-full-backup-v1",
             "app": "Venue HX8 Hub",
             "app_version": APP_VERSION,
@@ -776,11 +805,50 @@ class DatabaseManager:
             "schema_rev": schema_rev,
             "created_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
             "storage": "turso" if is_turso_enabled() else "sqlite",
-            "sha256_tables": digest,
+            "sha256_tables": digest_json(tables_data),
             "row_counts": row_counts,
             "ddl": ddl,
             "tables": tables_data,
         }
+
+        payload["manifest_sha256"] = digest_json(payload)
+        return payload
+
+    def stream_backup(self, payload):
+        """A missing or changed file aborts the stream before the JSON closing delimiter."""
+        import base64
+        yield b'{"backup":'
+        for part in json.JSONEncoder(ensure_ascii=False).iterencode(payload):
+            yield part.encode()
+        yield b',"items":['
+        chunk = 192 * 1024  # multiple of three for concatenated base64
+        for index, item in enumerate(payload["files"]):
+            name, size = item["filename"], item["size_bytes"]
+            if index:
+                yield b','
+            yield json.dumps(item).encode()[:-1] + b',"data_b64":"'
+            digest = hashlib.sha256()
+            with self.connect() as conn:
+                for offset in range(0, size, chunk):
+                    row = conn.execute("SELECT substr(data,?,?) FROM file_blobs WHERE filename=? AND sha256=?",
+                                       (offset + 1, chunk, name, item["sha256"])).fetchone()
+                    if row:
+                        data = bytes(row[0])
+                    elif not is_turso_enabled() and Path(name).name == name:
+                        folder = self.documents_dir if item["kind"] == "document" else self.uploads_dir
+                        with (folder / name).open("rb") as fh:
+                            fh.seek(offset)
+                            data = fh.read(chunk)
+                    else:
+                        raise ValueError("File changed during backup")
+                    if len(data) != min(size - offset, chunk):
+                        raise ValueError("File size changed during backup")
+                    digest.update(data)
+                    yield base64.b64encode(data)
+            if digest.hexdigest() != item["sha256"]:
+                raise ValueError("File digest changed during backup")
+            yield b'"}'
+        yield b']}'
 
     def get_backup_summary(self) -> Dict[str, Any]:
         if is_turso_enabled():

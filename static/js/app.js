@@ -1823,7 +1823,7 @@ async function runCmdSearch(q) {
     { label: "Add Fill-Up", act: () => openRefuelModal(null) },
     { label: "Open Car Life Timeline", act: () => switchTab("timeline") },
     { label: "Open Digital Glovebox", act: () => switchTab("vault") },
-    ...($("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : ["json","blobs"].map(type => ({label:"Download "+type.toUpperCase(),act:()=>location.assign("/api/export/"+type)}))),
+    ...($("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : [{label:"Download full JSON with files",act:()=>location.assign("/api/export/json")}]),
   ];
   let html = "";
   if (q.trim() && !demoMode) {
@@ -2946,6 +2946,7 @@ function wireEvents() {
       const r = await fetch("/api/backup/restore", { method: "POST", body: fd });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (r.ok && j.reload) return location.reload();
       if (r.ok && j.dashboard) { $("restoreZipFile").value = ""; applyDashboard(j.dashboard); showToast(`Restored! Safety backup: ${j.safety_backup}`, "success"); }
       else showToast(j.error || `Restore failed (HTTP ${r.status}).`, "danger");
     } catch {

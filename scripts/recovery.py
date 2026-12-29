@@ -60,3 +60,11 @@ def publish(stage, target):
                                 "DO UPDATE SET value=max(value,excluded.value)", last)
         check(src)
         src.backup(dst)
+
+
+def digest_json(obj):
+    import json
+    digest = hashlib.sha256()
+    for part in json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False).iterencode(obj):
+        digest.update(part.encode())
+    return digest.hexdigest()

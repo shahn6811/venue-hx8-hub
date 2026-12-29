@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Export verified JSON backup from Venue HX8 Hub
         env:
           APP_URL: ${{ secrets.APP_URL }}
@@ -26,65 +29,25 @@ jobs:
           BASE="${TARGET_URL%/}"
           STAMP="$(date -u +%Y-%m-%d)"
           OUT="venue-hx8-backup-${STAMP}.json"
-          BLOBS="venue-hx8-blobs-${STAMP}.json"
           curl -fsS --retry 2 --retry-delay 3 --max-time 120 \
             -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
             "${BASE}/api/export/backup" -o "$OUT"
-          BASE_URL="$BASE" OUT_FILE="$OUT" BLOBS_FILE="$BLOBS" python3 - <<'PY'
-          import hashlib, json, os, urllib.request
-
-          base = os.environ["BASE_URL"]
-          token = os.environ["VENUE_API_TOKEN"]
-          out_file = os.environ["OUT_FILE"]
-          blobs_file = os.environ["BLOBS_FILE"]
-
-          items = []
-          total = None
-          offset = 0
-          limit = 100
-          while True:
-              req = urllib.request.Request(
-                  f"{base}/api/export/blobs?limit={limit}&offset={offset}",
-                  headers={"Authorization": f"Bearer {token}"},
-              )
-              with urllib.request.urlopen(req, timeout=120) as resp:
-                  page = json.loads(resp.read().decode("utf-8"))
-              batch = page.get("items") or []
-              total = int(page.get("total", len(items) + len(batch)))
-              items.extend(batch)
-              if not batch or len(items) >= total:
-                  break
-              offset += len(batch)
-
-          with open(blobs_file, "w", encoding="utf-8") as fh:
-              json.dump({"items": items, "total": total}, fh)
-
-          d = json.load(open(out_file, encoding="utf-8"))
-          assert d.get("format") == "venue-hx8-full-backup-v1", f"Unexpected backup format: {d.get('format')}"
-          tables = d.get("tables") or {}
-          counts = d.get("row_counts") or {}
-          canonical = json.dumps(tables, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-          actual_sha = hashlib.sha256(canonical).hexdigest()
-          assert actual_sha == d.get("sha256_tables"), "Backup tables SHA-256 mismatch"
-          for tbl, td in tables.items():
-              assert len(td.get("rows") or []) == counts.get(tbl), f"Row count mismatch for {tbl}"
-          assert len(items) == total, f"Incomplete blob backup: got {len(items)} of {total}"
-          if "file_blobs" in counts:
-              assert len(items) == counts["file_blobs"], f"Blob count mismatch: {len(items)} vs {counts['file_blobs']}"
-          snaps = counts.get("telemetry_snapshots", 0)
-          fills = counts.get("refuel_events", 0)
-          print(f"Backup verified: format={d['format']}, tables={len(tables)}, snapshots={snaps}, refuels={fills}, blobs={len(items)}/{total}")
-          PY
-          ls -lh "$OUT" "$BLOBS"
+          python3 scripts/restore_json_backup.py "$OUT" "$RUNNER_TEMP/rehearsal.db"
           echo "BACKUP_FILE=$OUT" >> "$GITHUB_ENV"
-          echo "BLOBS_FILE=$BLOBS" >> "$GITHUB_ENV"
 
-      - name: Upload 90-day private backup artifact
+      - name: Upload verified backup
         uses: actions/upload-artifact@v4
         with:
           name: venue-hx8-weekly-backup
-          path: |
-            ${{ env.BACKUP_FILE }}
-            ${{ env.BLOBS_FILE }}
+          path: ${{ env.BACKUP_FILE }}
           retention-days: 90
           if-no-files-found: error
+
+      - name: Record successful restore and archival
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+          VENUE_API_TOKEN: ${{ secrets.VENUE_API_TOKEN }}
+        run: |
+          BASE="${APP_URL:-$RENDER_APP_URL}"
+          curl -fsS --retry 2 --max-time 30 -X POST -H "Authorization: Bearer ${VENUE_API_TOKEN}" "${BASE%/}/api/backup/verified" -o /dev/null

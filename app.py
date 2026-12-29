@@ -149,6 +149,9 @@ _ADMIN_API_PATHS = {
     "/api/trash/purge",
     "/api/export/db",
     "/api/export/backup",
+    "/api/export/json",
+    "/api/export/blobs",
+    "/api/backup/verified",
     "/api/backup/zip",
     "/api/webhooks/fastag/rotate-key",
     "/api/auth/revoke-all",
@@ -538,6 +541,7 @@ def _optimize_response(resp: Response) -> Response:
     if (
         "gzip" in accept_enc
         and resp.status_code == 200
+        and not resp.is_streamed
         and not resp.direct_passthrough
         and "Content-Encoding" not in resp.headers
         and compressible
@@ -2276,24 +2280,22 @@ def api_export_csv(kind: str):
 
 
 @app.get("/api/export/json")
-def api_export_json():
-    if request.args.get("full") == "1":
-        return Response(
-            json.dumps(db_mgr.export_full_backup_json(), ensure_ascii=False),
-            mimetype="application/json",
-            headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'},
-        )
-    return Response(json.dumps(_build_dashboard(limit=0), indent=2), mimetype="application/json", headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'})
-
-
 @app.get("/api/export/backup")
 def api_export_backup():
-    """Lossless full-table backup JSON (all rows across all tables except file_blobs)."""
-    return Response(
-        json.dumps(db_mgr.export_full_backup_json(), ensure_ascii=False),
-        mimetype="application/json",
-        headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'},
-    )
+    payload = db_mgr.export_full_backup_json()
+    return Response(db_mgr.stream_backup(payload), mimetype="application/json", headers={
+        "Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"',
+        "Cache-Control": "private, no-store",
+    })
+
+
+@app.post("/api/backup/verified")
+def verified_backup():
+    configured = os.environ.get("VENUE_API_TOKEN", "").strip()
+    if not configured or not hmac.compare_digest(configured, _extract_bearer_token()):
+        return jsonify(error="Backup automation only"), 403
+    store.set_runtime_meta("backup_verified_at", datetime.now(IST).isoformat(timespec="seconds"))
+    return jsonify(ok=True)
 
 
 @app.get("/api/export/blobs")
@@ -2305,6 +2307,19 @@ def api_export_blobs():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify(db_mgr.list_file_blobs(limit=limit, offset=offset))
+
+
+def _temporary_download(path, **options):
+    try:
+        response = send_file(path, **options)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    # Werkzeug closes the file wrapper before running response close callbacks.
+    response.direct_passthrough = False
+    response.call_on_close(lambda: path.unlink(missing_ok=True))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @app.get("/api/export/db")
@@ -2322,12 +2337,7 @@ def api_export_db():
         tmp_path.unlink(missing_ok=True)
         raise
 
-    @after_this_request
-    def _cleanup(resp):
-        tmp_path.unlink(missing_ok=True)
-        return resp
-
-    return send_file(tmp_path, as_attachment=True, download_name="venue_hx8_telemetry.db")
+    return _temporary_download(tmp_path, as_attachment=True, download_name="venue_hx8_telemetry.db")
 
 
 @app.get("/api/backup/zip")
@@ -2345,12 +2355,7 @@ def api_backup_zip():
         tmp_path.unlink(missing_ok=True)
         raise
 
-    @after_this_request
-    def _cleanup(resp):
-        tmp_path.unlink(missing_ok=True)
-        return resp
-
-    return send_file(tmp_path, as_attachment=True, download_name="venue_hx8_full_backup.zip")
+    return _temporary_download(tmp_path, as_attachment=True, download_name="venue_hx8_full_backup.zip")
 
 
 @app.post("/api/backup/restore")
