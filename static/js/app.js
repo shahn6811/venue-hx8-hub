@@ -516,6 +516,7 @@ function renderOverview() {
         locLabel = "Parked";
       }
       $("kpiDust").textContent = locLabel;
+      $("kpiDust").title = locLabel;
       const locTs = sm.parking?.location_time;
       const lagMin = (locTs && latest.vehicle_time)
         ? Math.round((parseIstMs(latest.vehicle_time) - parseIstMs(locTs)) / 60000)
@@ -664,7 +665,12 @@ function renderOverview() {
   if (prevType && pTypes.some((p) => p.fuel_type === prevType)) tpSel.value = prevType;
   renderPriceTrendChart();
   renderMainChart();
-  renderOverviewMap(d.recent_points);
+  const mapPts = (d.recent_points && d.recent_points.length)
+    ? d.recent_points
+    : (latest && latest.lat != null && latest.lon != null && latest.location_time
+      ? [{ lat: latest.lat, lon: latest.lon, location_time: latest.location_time, point_source: latest.location_source || "vehicle" }]
+      : []);
+  renderOverviewMap(mapPts);
 }
 
 function renderPriceTrendChart() {

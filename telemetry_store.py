@@ -1639,7 +1639,7 @@ class TelemetryStore:
             recent_points = [
                 dict(r) for r in conn.execute(
                     "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, journey_id, point_source "
-                    "FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') ORDER BY location_time DESC LIMIT 200"
+                    "FROM location_points WHERE point_source='vehicle' AND datetime(location_time) <= datetime('now','+335 minutes') ORDER BY location_time DESC LIMIT 200"
                 ).fetchall()
             ]
             recent_points.reverse()
@@ -1657,6 +1657,10 @@ class TelemetryStore:
                 if vehicle_fix:
                     latest_snap.update(dict(vehicle_fix))
                     latest_snap["location_source"] = "vehicle"
+                    if not recent_points:
+                        vf = dict(vehicle_fix)
+                        vf["point_source"] = "vehicle"
+                        recent_points = [vf]
 
             analytics = self._compute_analytics(conn, all_snaps, journeys, refuels, settings, tank_capacity_override=tank_capacity_override)
             vehicle_meta = self._get_meta(conn, "vehicle_meta", {
