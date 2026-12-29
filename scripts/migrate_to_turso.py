@@ -58,7 +58,22 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
             dst.executescript(";\n".join(ddl_stmts) + ";")
 
         # 2. Copy rows table-by-table in transactional batches & verify row counts
-        tables = [o["name"] for o in objs if o["type"] == "table"]
+        raw_tables = sorted(o["name"] for o in objs if o["type"] == "table")
+        deps = {t: set() for t in raw_tables}
+        for t in raw_tables:
+            for fk in src.execute(f'PRAGMA foreign_key_list("{t}")').fetchall():
+                parent = fk["table"]
+                if parent in deps and parent != t:
+                    deps[t].add(parent)
+        tables: list[str] = []
+        remaining = set(raw_tables)
+        while remaining:
+            ready = sorted(t for t in remaining if not (deps[t] & remaining))
+            if not ready:
+                tables.extend(sorted(remaining))
+                break
+            tables.extend(ready)
+            remaining -= set(ready)
         total_rows = 0
         for tbl in tables:
             rows = src.execute(f'SELECT * FROM "{tbl}"').fetchall()
@@ -70,8 +85,9 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
             col_list = ", ".join(f'"{c}"' for c in cols)
             placeholders = ", ".join(["?"] * len(cols))
             sql = f'INSERT INTO "{tbl}" ({col_list}) VALUES ({placeholders})'
-            for i in range(0, len(rows), 50):
-                batch = [(sql, tuple(r[c] for c in cols)) for r in rows[i:i + 50]]
+            step = 1 if tbl == "file_blobs" else 50
+            for i in range(0, len(rows), step):
+                batch = [(sql, tuple(r[c] for c in cols)) for r in rows[i:i + step]]
                 if hasattr(dst, "execute_batch"):
                     dst.execute_batch(batch)
                 else:
