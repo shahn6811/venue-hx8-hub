@@ -1264,15 +1264,18 @@ function renderStations() {
   const f = state.data.fuelio;
   $("visitedStationsList").innerHTML = (f.visited_stations || []).length
     ? (f.visited_stations || []).map((s) => `
-    <div class="card-subtle px-3 py-2.5">
-      <div class="font-medium text-primary">${esc(maskStation(s.name))}</div>
-      <div class="text-[11px] text-muted tabular-nums mt-0.5">${s.visits}× · ${fmtVol(s.total_liters, 1)} · ${fmtPricePerVol(s.last_price_l)}</div>
+    <div class="st-row-card">
+      <div class="min-w-0">
+        <div class="font-medium text-primary truncate">${esc(maskStation(s.name))}</div>
+        <div class="text-[11px] text-muted tabular-nums mt-0.5">${s.visits}× · ${fmtVol(s.total_liters, 1)}</div>
+      </div>
+      <span class="badge badge-ok tabular-nums shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
     </div>`).join("")
     : '<div class="text-muted py-2">No visited stations yet.</div>';
   $("favStationsList").innerHTML = (f.fav_stations || []).map((s) => `
-    <div class="card-subtle px-3 py-2 flex justify-between items-center">
-      <span class="font-medium text-primary">${esc(maskStation(s.name))}</span>
-      <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+    <div class="st-row-card">
+      <span class="font-medium text-primary truncate">${esc(maskStation(s.name))}</span>
+      <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
     </div>`).join("") || '<div class="text-muted py-2">No favorites yet.</div>';
   $("favStationsList").querySelectorAll("[data-del-fav]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit favorite stations.", "info");
@@ -2778,10 +2781,10 @@ function wireEvents() {
       const hasCoords = Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon));
       const mapsUrl = hasCoords ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.lat},${s.lon}`)}` : "";
       const distLbl = isRoute ? `${fmtDist(s.distance_from_route_km ?? s.distance_km, 2)} off route` : fmtDist(s.distance_km, 1);
-      return `<div class="card-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      return `<div class="st-row-card flex-wrap">
         <div class="min-w-0">
           <div class="text-primary font-medium truncate">${esc(s.name)}</div>
-          <div class="text-[11px] text-muted tabular-nums">${esc(distLbl)}</div>
+          <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(distLbl)}</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
           ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Maps →</a>` : ""}

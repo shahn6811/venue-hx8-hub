@@ -2216,6 +2216,61 @@ section[id^="tab-"]:not(.hidden) {
   .veh-card:hover { transform: translateY(-1px); border-color: var(--border-strong); }
 }
 
+/* Phase U8 — Petrol Stations & Map Services */
+.st-hero-card {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 20px;
+  border-radius: 18px;
+  background: var(--surface);
+  background-image: var(--surface-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--surface-bevel), var(--shadow-sm);
+}
+.st-hero-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 46% 120% at 8% 0%, rgba(16, 185, 129, 0.12), transparent 66%),
+    radial-gradient(ellipse 42% 120% at 92% 100%, rgba(99, 102, 241, 0.12), transparent 66%);
+}
+[data-theme="light"] .st-hero-card::before {
+  background:
+    radial-gradient(ellipse 46% 120% at 8% 0%, rgba(5, 150, 105, 0.07), transparent 66%),
+    radial-gradient(ellipse 42% 120% at 92% 100%, rgba(79, 70, 229, 0.06), transparent 66%);
+}
+.st-hero-card > * { position: relative; z-index: 1; }
+.st-map-frame {
+  height: 420px;
+  width: 100%;
+  border-radius: 13px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.st-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  transition: border-color 140ms var(--ease-out);
+}
+.st-row-card:hover { border-color: var(--border-strong); }
+@media (max-width: 767px) {
+  .st-hero-card { padding: 14px 16px; }
+  .st-map-frame { height: 320px; }
+}
+
 /* Mobile Floating Frosted-Glass Dock */
 .mobile-bottom-nav {
   display: none;

@@ -862,32 +862,51 @@
 
         <!-- ==================== TAB: PETROL STATIONS ==================== -->
         <section id="tab-stations" class="hidden space-y-4">
-          <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
-            <div><h2 class="text-sm font-semibold text-primary">Petrol Stations &amp; On-Route Finder</h2><p class="text-xs text-muted mt-0.5">Visited pumps, favorites, nearby OpenStreetMap search &amp; route corridor lookup</p></div>
+          <div class="st-hero-card">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="vault-icon-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+              </span>
+              <div class="min-w-0">
+                <h2 class="text-sm font-semibold text-primary">Petrol Stations &amp; On-Route Finder</h2>
+                <p class="text-xs text-muted mt-0.5">Visited pumps, favorites, nearby OpenStreetMap search &amp; route corridor lookup</p>
+              </div>
+            </div>
             <div class="flex flex-wrap gap-2">
-              <button id="findNearbyStationsBtn" type="button" class="btn btn-primary">Find Nearby Car</button>
-              <select id="onRouteTripSelect" class="app-input" style="width:auto;max-width:220px"></select>
-              <button id="findOnRouteBtn" type="button" class="btn btn-ok">Stations on Route</button>
+              <button id="findNearbyStationsBtn" type="button" class="btn btn-primary btn-sm">Find Nearby Car</button>
+              <select id="onRouteTripSelect" aria-label="Select trip for on-route search" class="app-input" style="width:auto;max-width:220px"></select>
+              <button id="findOnRouteBtn" type="button" class="btn btn-ok btn-sm">Stations on Route</button>
             </div>
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card xl:col-span-2 p-5 space-y-3">
-              <div id="stationsMap" class="h-[420px] w-full themed-tiles"></div>
-              <div id="osmResultsBox" class="hidden space-y-2 pt-3 border-t" style="border-color:var(--border)">
+              <div class="st-map-frame">
+                <div id="stationsMap" class="themed-tiles" style="height:100%;width:100%"></div>
+              </div>
+              <div id="osmResultsBox" class="hidden space-y-2.5 pt-3 border-t" style="border-color:var(--border)">
                 <div class="flex justify-between items-center"><h3 id="osmResultsTitle" class="micro-label text-accent">Results</h3><button id="clearOsmResultsBtn" type="button" class="btn btn-sm">Clear</button></div>
                 <div id="osmResultsList" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs max-h-56 overflow-y-auto"></div>
               </div>
             </div>
             <div class="space-y-4">
-              <div class="card p-5 space-y-3"><h3 class="text-sm font-semibold text-primary">Visited Stations</h3><div id="visitedStationsList" class="space-y-2 max-h-60 overflow-y-auto text-xs"></div></div>
               <div class="card p-5 space-y-3">
-                <h3 class="text-sm font-semibold text-primary">Favorites</h3>
+                <div class="fuel-chart-head">
+                  <h3 class="text-sm font-semibold text-primary">Visited Stations</h3>
+                  <span class="text-[11px] text-muted">From fill-up log</span>
+                </div>
+                <div id="visitedStationsList" class="space-y-2 max-h-60 overflow-y-auto text-xs"></div>
+              </div>
+              <div class="card p-5 space-y-3">
+                <div class="fuel-chart-head">
+                  <h3 class="text-sm font-semibold text-primary">Favorites</h3>
+                  <span class="text-[11px] text-muted">Quick-pin pumps</span>
+                </div>
                 <div id="favStationsList" class="space-y-2 max-h-36 overflow-y-auto text-xs"></div>
-                <form id="favStationForm" class="space-y-2 pt-3 border-t text-xs" style="border-color:var(--border)">
-                  <input id="favName" required placeholder="Station name" class="app-input" />
-                  <div class="grid grid-cols-2 gap-2"><input id="favBrand" placeholder="Brand" class="app-input" /><input id="favPrice" type="number" step="0.01" placeholder="₹/L" class="app-input" /></div>
-                  <div class="grid grid-cols-2 gap-2"><input id="favLat" type="number" step="any" placeholder="Lat" class="app-input" /><input id="favLon" type="number" step="any" placeholder="Lon" class="app-input" /></div>
-                  <button type="submit" class="btn w-full">+ Save Favorite</button>
+                <form id="favStationForm" class="trip-form pt-3 border-t text-xs" style="border-color:var(--border)">
+                  <input id="favName" required aria-label="Station name" placeholder="Station name" class="app-input" />
+                  <div class="grid grid-cols-2 gap-2"><input id="favBrand" aria-label="Brand" placeholder="Brand" class="app-input" /><input id="favPrice" type="number" step="0.01" aria-label="Price per liter" placeholder="₹/L" class="app-input tabular-nums" /></div>
+                  <div class="grid grid-cols-2 gap-2"><input id="favLat" type="number" step="any" aria-label="Latitude" placeholder="Lat" class="app-input tabular-nums" /><input id="favLon" type="number" step="any" aria-label="Longitude" placeholder="Lon" class="app-input tabular-nums" /></div>
+                  <button type="submit" class="btn btn-primary w-full">+ Save Favorite</button>
                 </form>
               </div>
             </div>
