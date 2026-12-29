@@ -1465,18 +1465,18 @@ async function loadTripDetail(id, source = "bluelink") {
 function renderVault() {
   const docs = state.data.documents || [];
   $("documentsGrid").innerHTML = docs.length ? docs.map((d) => `
-    <div class="card-subtle p-3.5 space-y-2">
+    <div class="vault-doc-card" data-status="${esc(d.status || "valid")}">
       <div class="flex justify-between items-start gap-2">
         <div class="min-w-0">
           <div class="font-semibold text-primary truncate">${esc(d.title)}</div>
-          <span class="badge mt-1 ${d.status === "expired" ? "badge-danger" : d.status === "expiring_soon" ? "badge-warn" : "badge-ok"}">${esc(d.doc_type)} · ${esc(d.status.replace("_", " "))}</span>
+          <span class="badge mt-1 ${d.status === "expired" ? "badge-danger" : d.status === "expiring_soon" ? "badge-warn" : "badge-ok"}">${esc(d.doc_type)} · ${esc(String(d.status || "valid").replace("_", " "))}</span>
         </div>
-        <button data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+        <button data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
       </div>
       ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(isPrivacyMode() ? "••••••" : d.doc_number)}</div>` : ""}
       ${d.expiry_date ? `<div class="text-[11px] text-muted tabular-nums">${d.days_until_expiry != null && d.days_until_expiry < 0 ? `Expired ${Math.abs(d.days_until_expiry)}d ago (${esc(d.expiry_date)})` : `Expires ${esc(d.expiry_date)}${d.days_until_expiry != null ? ` (in ${d.days_until_expiry}d)` : ""}`}</div>` : ""}
-      ${d.filename ? (isPrivacyMode() ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
-    </div>`).join("") : '<div class="text-muted col-span-2 py-4">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</div>';
+      ${d.filename ? (isPrivacyMode() ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2 pt-0.5"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
+    </div>`).join("") : '<div class="trip-empty-state" style="grid-column:1 / -1;padding:24px 16px"><span class="text-xs text-muted">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</span></div>';
   $("documentsGrid").querySelectorAll("[data-del-doc]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete documents.", "info");
     if (!confirm("Move this document to Trash? (Recoverable from Trash)")) return;
@@ -1517,14 +1517,22 @@ function renderVault() {
     ["Front Right (Drv)", latestVal("fr_psi"), latestVal("fr_tread_mm")],
     ["Rear Left", latestVal("rl_psi"), latestVal("rl_tread_mm")],
     ["Rear Right", latestVal("rr_psi"), latestVal("rr_tread_mm")],
-  ].map(([l, psi, mm]) => statusTile(l, psi != null ? `${psi} PSI` : "No log", psi == null || (psi >= 30 && psi <= 38), mm != null ? `Tread ${mm} mm` : "—")).join("");
+  ].map(([l, psi, mm]) => {
+    const tState = psi == null ? "none" : (psi >= 30 && psi <= 38) ? "ok" : "warn";
+    return `
+    <div class="tyre-wheel-card" data-state="${tState}">
+      <div class="micro-label">${esc(l)}</div>
+      <div class="tyre-wheel-val" style="${tState === "warn" ? "color:var(--danger-text)" : ""}">${psi != null ? `${esc(psi)} PSI` : "No log"}</div>
+      <div class="text-[10.5px] text-muted mt-1 tabular-nums">${mm != null ? `Tread ${esc(mm)} mm` : "—"}</div>
+    </div>`;
+  }).join("");
   $("tyreHistoryList").innerHTML = tyres.map((t) => {
     const spare = t.spare_psi != null ? ` · Spare ${t.spare_psi} PSI` : "";
     const psiSum = [t.fl_psi, t.fr_psi, t.rl_psi, t.rr_psi].some((v) => v != null)
       ? ` · ${t.fl_psi ?? "—"}/${t.fr_psi ?? "—"}/${t.rl_psi ?? "—"}/${t.rr_psi ?? "—"} PSI`
       : "";
     return `
-    <div class="card-subtle px-3 py-2 flex justify-between items-center gap-2">
+    <div class="tyre-history-row">
       <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(t.event_type)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km != null ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}</span>${t.notes ? `<div class="text-[10.5px] text-muted truncate">${esc(t.notes)}</div>` : ""}</div>
       <button type="button" data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
     </div>`;
@@ -1550,10 +1558,16 @@ function renderVault() {
 
 function renderHealth() {
   const latest = state.data.latest;
+  const healthTile = (label, value, st = "ok", sub = "") => `
+    <div class="health-tile" data-state="${st}">
+      <div class="micro-label">${esc(label)}</div>
+      <div class="health-tile-val">${esc(value)}</div>
+      ${sub ? `<div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(sub)}</div>` : ""}
+    </div>`;
   const flagTile = (label, flag, badText, okText) => (
     flag == null
-      ? `<div class="card-subtle p-3"><div class="micro-label">${esc(label)}</div><div class="text-sm font-semibold text-muted mt-1">Unknown</div><div class="text-[10.5px] text-muted mt-0.5">No data</div></div>`
-      : statusTile(label, flag ? badText : okText, !flag)
+      ? healthTile(label, "Unknown", "unknown", "No data")
+      : healthTile(label, flag ? badText : okText, flag ? "danger" : "ok")
   );
   if (latest) {
     const doors = latest.doors || {}, wins = latest.windows || {};
@@ -1562,12 +1576,13 @@ function renderHealth() {
       ...names.map(([k, l]) => {
         const d = doors[k] || {}, w = wins[k] || {};
         const winTxt = w.level != null && w.level > 0 ? `${w.level}%` : (w.open ? "Open" : "Shut");
-        return statusTile(l, `${d.open == null ? "Unknown" : d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${winTxt}`);
+        const doorState = (d.open || w.open) ? "danger" : d.locked === false ? "warn" : d.open == null ? "unknown" : "ok";
+        return healthTile(l, `${d.open == null ? "Unknown" : d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, doorState, `Win: ${winTxt}`);
       }),
       flagTile("Trunk", latest.trunk_open, "OPEN", "Closed"),
       flagTile("Hood", latest.hood_open, "OPEN", "Closed"),
       flagTile("Sunroof", latest.sunroof_open, "OPEN", "Closed"),
-      statusTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", true, latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : "Off"),
+      healthTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", latest.air_cleaning == null ? "unknown" : "ok", latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : "Off"),
     ].join("");
     const t = latest.tires || {}, obd = state.data.obd;
     const sysTiles = [
@@ -1576,7 +1591,7 @@ function renderHealth() {
       flagTile("Oil", latest.oil_level_warning, "LOW", "OK"), flagTile("Brake Fluid", latest.brake_fluid_warning, "LOW", "OK"),
       flagTile("Washer", latest.washer_fluid_low, "LOW", "OK"), flagTile("Key FOB", latest.fob_low_battery, "LOW", "OK"),
     ];
-    if (obd?.count) sysTiles.push(statusTile("OBD-II", `${obd.count} pts`, true, obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
+    if (obd?.count) sysTiles.push(healthTile("OBD-II", `${obd.count} pts`, "ok", obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
     $("systemsHealthGrid").innerHTML = sysTiles.join("");
   } else {
     $("doorsWindowsGrid").innerHTML = '<div class="text-muted col-span-2 py-4 text-center">Waiting for vehicle telemetry…</div>';
@@ -1588,10 +1603,10 @@ function renderHealth() {
     if (r.remaining_km != null) dueParts.push(r.remaining_km <= 0 ? `Overdue ${fmtDist(Math.abs(r.remaining_km), 0)}` : `Due in ${fmtDist(r.remaining_km, 0)}`);
     if (r.remaining_days != null) dueParts.push(r.remaining_days < 0 ? `Overdue ${Math.abs(r.remaining_days)}d` : (r.remaining_days === 0 ? "Due today" : `in ${r.remaining_days}d`));
     return `
-    <div class="card-subtle p-3.5 space-y-1.5" style="border-color:${r.status === "overdue" ? "var(--danger-border)" : r.status === "due_soon" ? "var(--warn-border)" : "var(--border)"}">
+    <div class="rem-card" data-status="${esc(r.status || "ok")}">
       <div class="flex justify-between items-start gap-2">
-        <div><div class="font-semibold text-primary">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide">${esc(r.category)} · ${esc(r.source)}</div></div>
-        ${r.source === "custom" ? `<button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>` : r.source === "bluelink" ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm">Set Serviced</button>` : ""}
+        <div class="min-w-0"><div class="font-semibold text-primary truncate">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide mt-0.5">${esc(r.category)} · ${esc(r.source)}</div></div>
+        ${r.source === "custom" ? `<button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>` : r.source === "bluelink" ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm shrink-0">Set Serviced</button>` : ""}
       </div>
       <div class="text-[11px] tabular-nums text-secondary">${dueParts.length ? dueParts.join(" · ") : "—"}</div>
     </div>`;
@@ -1633,19 +1648,22 @@ function renderHealth() {
       b.disabled = false;
     }
   });
-  $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v, idx) => `
-    <div class="card-subtle p-4 flex justify-between items-start gap-2">
-      <div>
+  $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v, idx) => {
+    const isActive = Number(v.id) === Number(state.vehicleId || 1);
+    return `
+    <div class="veh-card" data-active="${isActive}">
+      <div class="min-w-0">
         <div class="font-semibold text-primary text-[15px] flex flex-wrap items-center gap-1.5">
           <span>${esc(v.name)} ${esc(v.model)}</span>
           ${idx === 0 ? '<span class="badge badge-ok">Bluelink</span>' : ""}
-          ${Number(v.id) === Number(state.vehicleId || 1) ? '<span class="badge badge-accent">Active</span>' : ""}
+          ${isActive ? '<span class="badge badge-accent">Active</span>' : ""}
         </div>
-        <div class="text-secondary text-xs mt-0.5 tabular-nums">${isPrivacyMode() ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
-        <div class="text-muted text-xs mt-1 tabular-nums">Tank ${fmtVol(v.tank_capacity_l, 1)}</div>
+        <div class="text-secondary text-xs mt-1 tabular-nums">${isPrivacyMode() ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
+        <div class="mt-2"><span class="badge tabular-nums">Tank ${fmtVol(v.tank_capacity_l, 1)}</span></div>
       </div>
-      <button type="button" class="btn btn-sm btn-ghost" data-edit-veh="${v.id}">Edit</button>
-    </div>`).join("");
+      <button type="button" class="btn btn-sm btn-ghost shrink-0" data-edit-veh="${v.id}">Edit</button>
+    </div>`;
+  }).join("");
   $("vehiclesListGrid").querySelectorAll("[data-edit-veh]").forEach((b) => b.onclick = () => {
     const v = (state.data.fuelio.vehicles || []).find((x) => x.id === Number(b.dataset.editVeh));
     if (!v) return;

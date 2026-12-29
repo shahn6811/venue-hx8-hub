@@ -1016,20 +1016,31 @@
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card xl:col-span-2 p-5 space-y-3 order-1 xl:order-2">
               <div class="flex flex-wrap justify-between items-center gap-2">
-                <h2 class="text-sm font-semibold text-primary">Stored Documents &amp; Expiry Watch</h2>
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="vault-icon-badge" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  </span>
+                  <div>
+                    <h2 class="text-sm font-semibold text-primary">Stored Documents &amp; Expiry Watch</h2>
+                    <p class="text-[11px] text-muted">RC, insurance, PUC, warranty &amp; bills</p>
+                  </div>
+                </div>
                 <span class="badge badge-ok">Auto-cached offline</span>
               </div>
               <div id="documentsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs"></div>
             </div>
             <div class="card p-5 space-y-3 order-2 xl:order-1">
-              <h2 class="text-sm font-semibold text-primary">Add Document</h2>
-              <form id="docForm" class="space-y-2.5 text-xs">
-                <input id="docTitle" required placeholder="e.g. Comprehensive Insurance 2026-27" class="app-input" />
-                <select id="docType" class="app-input"><option>RC</option><option>Insurance</option><option>PUC</option><option>Warranty</option><option>Invoice</option><option>RSA</option><option>Service Bill</option><option>License</option><option>Other</option></select>
-                <input id="docNumber" placeholder="Policy / Document No." class="app-input" />
-                <div class="grid grid-cols-2 gap-2"><div><label class="text-[10.5px] text-muted">Issue</label><input id="docIssue" type="date" class="app-input" /></div><div><label class="text-[10.5px] text-muted">Expiry</label><input id="docExpiry" type="date" class="app-input" /></div></div>
-                <input id="docFile" type="file" accept=".pdf,image/*" class="app-input" />
-                <input id="docNotes" placeholder="Notes / insurer helpline…" class="app-input" />
+              <div>
+                <h2 class="text-sm font-semibold text-primary">Add Document</h2>
+                <p class="text-[11px] text-muted mt-0.5">Store PDFs or photos securely in your glovebox</p>
+              </div>
+              <form id="docForm" class="trip-form text-xs">
+                <div><label for="docTitle" class="micro-label pump-label">Title</label><input id="docTitle" required placeholder="e.g. Comprehensive Insurance 2026-27" class="app-input" /></div>
+                <div><label for="docType" class="text-muted block mb-1">Type</label><select id="docType" class="app-input"><option>RC</option><option>Insurance</option><option>PUC</option><option>Warranty</option><option>Invoice</option><option>RSA</option><option>Service Bill</option><option>License</option><option>Other</option></select></div>
+                <div><label for="docNumber" class="text-muted block mb-1">Policy / Document No.</label><input id="docNumber" placeholder="Policy / Document No." class="app-input tabular-nums" /></div>
+                <div class="grid grid-cols-2 gap-2"><div><label for="docIssue" class="text-[10.5px] text-muted block mb-1">Issue</label><input id="docIssue" type="date" class="app-input" /></div><div><label for="docExpiry" class="text-[10.5px] text-muted block mb-1">Expiry</label><input id="docExpiry" type="date" class="app-input" /></div></div>
+                <div><label for="docFile" class="text-muted block mb-1">Attachment (PDF / Image)</label><input id="docFile" type="file" accept=".pdf,image/*" class="app-input" /></div>
+                <input id="docNotes" aria-label="Document notes" placeholder="Notes / insurer helpline…" class="app-input" />
                 <button type="submit" class="btn btn-primary w-full">+ Save to Glovebox</button>
               </form>
             </div>
@@ -1038,36 +1049,42 @@
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card p-5 space-y-3">
               <div class="flex justify-between items-center gap-2">
-                <h2 class="text-sm font-semibold text-primary">Tyre Pressure &amp; Rotation</h2>
-                <button id="tyreSpecPresetBtn" type="button" class="btn btn-sm">33/33/32/32</button>
+                <div>
+                  <h2 class="text-sm font-semibold text-primary">Tyre Pressure &amp; Rotation</h2>
+                  <p class="text-[11px] text-muted">Cold PSI checks &amp; tread depth</p>
+                </div>
+                <button id="tyreSpecPresetBtn" type="button" class="btn btn-sm shrink-0">33/33/32/32</button>
               </div>
-              <form id="tyreForm" class="space-y-2.5 text-xs">
+              <form id="tyreForm" class="trip-form text-xs">
                 <div class="grid grid-cols-2 gap-2">
-                  <select id="tyreEventType" class="app-input"><option value="inspection">PSI Check</option><option value="air_check">Air Top-Up</option><option value="rotation">Rotation</option><option value="alignment">Alignment &amp; Balance</option><option value="balancing">Wheel Balancing</option><option value="puncture">Puncture Repair</option><option value="replacement">Replacement</option></select>
-                  <input id="tyreOdo" type="number" step="0.1" placeholder="Odo km" class="app-input" />
+                  <select id="tyreEventType" aria-label="Tyre event type" class="app-input"><option value="inspection">PSI Check</option><option value="air_check">Air Top-Up</option><option value="rotation">Rotation</option><option value="alignment">Alignment &amp; Balance</option><option value="balancing">Wheel Balancing</option><option value="puncture">Puncture Repair</option><option value="replacement">Replacement</option></select>
+                  <input id="tyreOdo" type="number" step="0.1" aria-label="Odometer km" placeholder="Odo km" class="app-input tabular-nums" />
                 </div>
                 <div class="grid grid-cols-4 gap-2">
-                  <div><label class="text-[10px] text-muted">FL</label><input id="tyreFL" type="number" step="0.5" placeholder="33" class="app-input" /></div>
-                  <div><label class="text-[10px] text-muted">FR</label><input id="tyreFR" type="number" step="0.5" placeholder="33" class="app-input" /></div>
-                  <div><label class="text-[10px] text-muted">RL</label><input id="tyreRL" type="number" step="0.5" placeholder="32" class="app-input" /></div>
-                  <div><label class="text-[10px] text-muted">RR</label><input id="tyreRR" type="number" step="0.5" placeholder="32" class="app-input" /></div>
+                  <div><label for="tyreFL" class="text-[10px] text-muted block mb-1">FL</label><input id="tyreFL" type="number" step="0.5" placeholder="33" class="app-input tabular-nums" /></div>
+                  <div><label for="tyreFR" class="text-[10px] text-muted block mb-1">FR</label><input id="tyreFR" type="number" step="0.5" placeholder="33" class="app-input tabular-nums" /></div>
+                  <div><label for="tyreRL" class="text-[10px] text-muted block mb-1">RL</label><input id="tyreRL" type="number" step="0.5" placeholder="32" class="app-input tabular-nums" /></div>
+                  <div><label for="tyreRR" class="text-[10px] text-muted block mb-1">RR</label><input id="tyreRR" type="number" step="0.5" placeholder="32" class="app-input tabular-nums" /></div>
                 </div>
-                <details class="card-subtle p-2.5 space-y-2">
-                  <summary class="text-[11.5px] font-medium text-muted cursor-pointer">Spare PSI, tread depth (mm) &amp; notes</summary>
-                  <div class="pt-2"><label class="text-[10px] text-muted">Spare PSI</label><input id="tyreSpare" type="number" step="0.5" placeholder="35" class="app-input" /></div>
+                <details class="pump-accordion space-y-2">
+                  <summary class="text-muted">Spare PSI, tread depth (mm) &amp; notes</summary>
+                  <div class="pump-accordion-body"><label for="tyreSpare" class="text-[10px] text-muted block mb-1">Spare PSI</label><input id="tyreSpare" type="number" step="0.5" placeholder="35" class="app-input tabular-nums" /></div>
                   <div class="grid grid-cols-4 gap-2">
-                    <div><label class="text-[10px] text-muted">FL mm</label><input id="treadFL" type="number" step="0.1" placeholder="6.5" class="app-input" /></div>
-                    <div><label class="text-[10px] text-muted">FR mm</label><input id="treadFR" type="number" step="0.1" placeholder="6.5" class="app-input" /></div>
-                    <div><label class="text-[10px] text-muted">RL mm</label><input id="treadRL" type="number" step="0.1" placeholder="6.8" class="app-input" /></div>
-                    <div><label class="text-[10px] text-muted">RR mm</label><input id="treadRR" type="number" step="0.1" placeholder="6.8" class="app-input" /></div>
+                    <div><label for="treadFL" class="text-[10px] text-muted block mb-1">FL mm</label><input id="treadFL" type="number" step="0.1" placeholder="6.5" class="app-input tabular-nums" /></div>
+                    <div><label for="treadFR" class="text-[10px] text-muted block mb-1">FR mm</label><input id="treadFR" type="number" step="0.1" placeholder="6.5" class="app-input tabular-nums" /></div>
+                    <div><label for="treadRL" class="text-[10px] text-muted block mb-1">RL mm</label><input id="treadRL" type="number" step="0.1" placeholder="6.8" class="app-input tabular-nums" /></div>
+                    <div><label for="treadRR" class="text-[10px] text-muted block mb-1">RR mm</label><input id="treadRR" type="number" step="0.1" placeholder="6.8" class="app-input tabular-nums" /></div>
                   </div>
-                  <input id="tyreNotes" placeholder="Nitrogen / workshop notes…" class="app-input" />
+                  <input id="tyreNotes" aria-label="Tyre notes" placeholder="Nitrogen / workshop notes…" class="app-input" />
                 </details>
                 <button type="submit" class="btn btn-primary w-full">+ Log Tyre Check</button>
               </form>
             </div>
             <div class="card xl:col-span-2 p-5 space-y-3">
-              <h2 class="text-sm font-semibold text-primary">4-Wheel Status &amp; History</h2>
+              <div class="fuel-chart-head">
+                <h2 class="text-sm font-semibold text-primary">4-Wheel Status &amp; History</h2>
+                <span class="text-[11px] text-muted">Latest logged PSI &amp; tread</span>
+              </div>
               <div id="tyreDiagram" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs"></div>
               <div id="tyreHistoryList" class="space-y-2 max-h-48 overflow-y-auto text-xs"></div>
             </div>
@@ -1077,24 +1094,52 @@
         <!-- ==================== TAB: HEALTH, REMINDERS & VEHICLES ==================== -->
         <section id="tab-health" class="hidden space-y-4">
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div class="card p-5 space-y-3"><h2 class="text-sm font-semibold text-primary">Doors, Locks, Windows &amp; Panels (RHD Mapped)</h2><div id="doorsWindowsGrid" class="grid grid-cols-2 gap-2.5 text-xs"></div></div>
-            <div class="card p-5 space-y-3"><h2 class="text-sm font-semibold text-primary">Tires, Fluids, Power &amp; OBD-II</h2><div id="systemsHealthGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs"></div></div>
+            <div class="card p-5 space-y-3">
+              <div class="flex items-center gap-2.5">
+                <span class="health-icon-badge" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </span>
+                <div>
+                  <h2 class="text-sm font-semibold text-primary">Doors, Locks, Windows &amp; Panels</h2>
+                  <p class="text-[11px] text-muted">Right-hand drive (RHD) mapped</p>
+                </div>
+              </div>
+              <div id="doorsWindowsGrid" class="grid grid-cols-2 gap-2.5 text-xs"></div>
+            </div>
+            <div class="card p-5 space-y-3">
+              <div class="flex items-center gap-2.5">
+                <span class="vault-icon-badge" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+                </span>
+                <div>
+                  <h2 class="text-sm font-semibold text-primary">Tires, Fluids, Power &amp; OBD-II</h2>
+                  <p class="text-[11px] text-muted">Reported vehicle sensor flags</p>
+                </div>
+              </div>
+              <div id="systemsHealthGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs"></div>
+            </div>
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card p-5 space-y-3">
-              <h2 class="text-sm font-semibold text-primary">Add Reminder</h2>
-              <form id="reminderForm" class="space-y-2.5 text-xs">
-                <input id="remTitle" required placeholder="Insurance Renewal, PUC, Oil…" class="app-input" />
-                <input id="remCategory" value="Service" class="app-input" />
-                <div class="grid grid-cols-2 gap-2"><input id="remDueOdo" type="number" step="0.1" placeholder="Due km" class="app-input" /><input id="remDueDate" type="date" class="app-input" /></div>
-                <div class="grid grid-cols-2 gap-2"><input id="remRepKm" type="number" placeholder="Repeat km" class="app-input" /><input id="remRepMo" type="number" placeholder="Repeat mo" class="app-input" /></div>
-                <input id="remNotes" placeholder="Notes" class="app-input" />
+              <div>
+                <h2 class="text-sm font-semibold text-primary">Add Reminder</h2>
+                <p class="text-[11px] text-muted mt-0.5">Track service intervals &amp; renewals</p>
+              </div>
+              <form id="reminderForm" class="trip-form text-xs">
+                <input id="remTitle" required aria-label="Reminder title" placeholder="Insurance Renewal, PUC, Oil…" class="app-input" />
+                <input id="remCategory" aria-label="Reminder category" value="Service" class="app-input" />
+                <div class="grid grid-cols-2 gap-2"><input id="remDueOdo" type="number" step="0.1" aria-label="Due odometer km" placeholder="Due km" class="app-input tabular-nums" /><input id="remDueDate" type="date" aria-label="Due date" class="app-input" /></div>
+                <div class="grid grid-cols-2 gap-2"><input id="remRepKm" type="number" aria-label="Repeat every km" placeholder="Repeat km" class="app-input tabular-nums" /><input id="remRepMo" type="number" aria-label="Repeat every months" placeholder="Repeat mo" class="app-input tabular-nums" /></div>
+                <input id="remNotes" aria-label="Reminder notes" placeholder="Notes" class="app-input" />
                 <button type="submit" class="btn btn-primary w-full">+ Create Reminder</button>
               </form>
             </div>
             <div class="card xl:col-span-2 p-5 space-y-3">
               <div class="flex flex-wrap justify-between items-center gap-2">
-                <h2 class="text-sm font-semibold text-primary">Unified Reminders</h2>
+                <div>
+                  <h2 class="text-sm font-semibold text-primary">Unified Reminders</h2>
+                  <p class="text-[11px] text-muted">Custom rules + Hyundai care schedules</p>
+                </div>
                 <div class="flex flex-wrap gap-1.5">
                   <button id="seedRemindersBtn" type="button" class="btn btn-sm">Load Care Defaults</button>
                   <button type="button" onclick="window.print()" class="btn btn-sm no-print">Print Service Pack</button>
@@ -1105,7 +1150,13 @@
             </div>
           </div>
           <div class="card p-5 space-y-3">
-            <div class="flex justify-between items-center"><h2 class="text-sm font-semibold text-primary">Vehicles</h2><button id="openAddVehicleBtn" type="button" class="btn btn-sm">+ Add Vehicle</button></div>
+            <div class="flex justify-between items-center">
+              <div>
+                <h2 class="text-sm font-semibold text-primary">Vehicles</h2>
+                <p class="text-[11px] text-muted">Manage profiles &amp; tank capacities</p>
+              </div>
+              <button id="openAddVehicleBtn" type="button" class="btn btn-primary btn-sm">+ Add Vehicle</button>
+            </div>
             <div id="vehiclesListGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs"></div>
           </div>
         </section>
@@ -1707,7 +1758,36 @@
     </div>
   </div>
 
-  <div id="vehicleModal" role="dialog" aria-modal="true" aria-labelledby="vehicleModalTitle" class="hidden modal-backdrop"><div class="modal-panel max-w-md"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 id="vehicleModalTitle" class="text-sm font-semibold text-primary">Add Vehicle</h3><button id="closeVehicleModalBtn" type="button" class="btn btn-sm">Close</button></div><form id="vehicleForm" class="p-5 space-y-2.5 text-xs"><input type="hidden" id="vehEditId" /><input id="vehName" required placeholder="Name" class="app-input" /><div class="grid grid-cols-2 gap-2"><input id="vehMake" value="Hyundai" class="app-input" /><input id="vehModel" placeholder="Model" class="app-input" /></div><div class="grid grid-cols-3 gap-2"><input id="vehYear" type="number" value="2026" class="app-input" /><input id="vehPlate" placeholder="Plate" class="app-input" /><input id="vehTank" type="number" step="0.5" value="45" class="app-input" /></div><button type="submit" class="btn btn-primary w-full">Save Vehicle</button></form></div></div>
+  <div id="vehicleModal" role="dialog" aria-modal="true" aria-labelledby="vehicleModalTitle" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-md max-h-[92vh] overflow-y-auto">
+      <div class="pump-sheet-head">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="trip-icon-badge" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+          </span>
+          <div class="min-w-0">
+            <h3 id="vehicleModalTitle" class="text-sm font-semibold text-primary">Add Vehicle</h3>
+            <p class="text-[11px] text-muted mt-0.5">Vehicle profile &amp; tank capacity</p>
+          </div>
+        </div>
+        <button id="closeVehicleModalBtn" type="button" class="btn btn-sm shrink-0">Close</button>
+      </div>
+      <form id="vehicleForm" class="p-5 trip-form text-xs">
+        <input type="hidden" id="vehEditId" />
+        <div><label for="vehName" class="micro-label pump-label">Name</label><input id="vehName" required placeholder="e.g. Venue HX8" class="app-input" /></div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label for="vehMake" class="text-muted block mb-1">Make</label><input id="vehMake" value="Hyundai" class="app-input" /></div>
+          <div><label for="vehModel" class="text-muted block mb-1">Model</label><input id="vehModel" placeholder="Model" class="app-input" /></div>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div><label for="vehYear" class="text-muted block mb-1">Year</label><input id="vehYear" type="number" value="2026" class="app-input tabular-nums" /></div>
+          <div><label for="vehPlate" class="text-muted block mb-1">Plate</label><input id="vehPlate" placeholder="Plate" class="app-input tabular-nums" /></div>
+          <div><label for="vehTank" class="text-muted block mb-1">Tank (L)</label><input id="vehTank" type="number" step="0.5" value="45" class="app-input tabular-nums" /></div>
+        </div>
+        <button type="submit" class="btn btn-primary w-full">Save Vehicle</button>
+      </form>
+    </div>
+  </div>
 
   <div id="rawModal" role="dialog" aria-modal="true" aria-labelledby="rawModalTitle" class="hidden modal-backdrop"><div class="modal-panel max-w-3xl max-h-[85vh] flex flex-col"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 id="rawModalTitle" class="text-sm font-semibold text-primary">Raw Snapshot</h3><button id="closeRawModalBtn" type="button" class="btn btn-sm">Close</button></div><pre id="rawModalContent" class="p-4 text-[11px] overflow-auto flex-1 tabular-nums" style="background:var(--input-bg);color:var(--text-2)"></pre></div></div>
 

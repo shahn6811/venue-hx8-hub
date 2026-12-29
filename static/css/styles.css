@@ -2071,6 +2071,151 @@ section[id^="tab-"]:not(.hidden) {
   gap: 8px;
 }
 
+/* Phase U7 — Glovebox, Tyres, Health & Vehicles */
+.vault-icon-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  border: 1px solid var(--ok-border);
+  flex-shrink: 0;
+}
+.health-icon-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--border-accent);
+  flex-shrink: 0;
+}
+.vault-doc-card {
+  position: relative;
+  overflow: hidden;
+  padding: 14px 14px 14px 18px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out);
+}
+.vault-doc-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--ok);
+}
+.vault-doc-card[data-status="expiring_soon"]::before { background: var(--warn); }
+.vault-doc-card[data-status="expired"]::before { background: var(--danger); }
+@media (hover: hover) {
+  .vault-doc-card:hover { transform: translateY(-1px); border-color: var(--border-strong); }
+}
+.tyre-wheel-card {
+  position: relative;
+  padding: 12px 13px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  transition: border-color 140ms var(--ease-out);
+}
+.tyre-wheel-card[data-state="ok"] { border-color: var(--ok-border); }
+.tyre-wheel-card[data-state="warn"] { background: var(--danger-bg); border-color: var(--danger-border); }
+.tyre-wheel-val {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.tyre-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.health-tile {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.health-tile[data-state="ok"] { border-color: var(--ok-border); }
+.health-tile[data-state="warn"] { background: var(--warn-bg); border-color: var(--warn-border); }
+.health-tile[data-state="danger"] { background: var(--danger-bg); border-color: var(--danger-border); }
+.health-tile-val {
+  font-size: 13.5px;
+  font-weight: 700;
+  margin-top: 3px;
+  color: var(--text);
+}
+.health-tile[data-state="warn"] .health-tile-val { color: var(--warn-text); }
+.health-tile[data-state="danger"] .health-tile-val { color: var(--danger-text); }
+.health-tile[data-state="unknown"] .health-tile-val { color: var(--muted); }
+.rem-card {
+  position: relative;
+  overflow: hidden;
+  padding: 13px 14px 13px 18px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rem-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--ok);
+}
+.rem-card[data-status="due_soon"] { border-color: var(--warn-border); }
+.rem-card[data-status="due_soon"]::before { background: var(--warn); }
+.rem-card[data-status="overdue"] { border-color: var(--danger-border); background: var(--danger-bg); }
+.rem-card[data-status="overdue"]::before { background: var(--danger); }
+.veh-card {
+  position: relative;
+  overflow: hidden;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out);
+}
+.veh-card[data-active="true"] {
+  border-color: var(--border-accent);
+  background: linear-gradient(135deg, var(--accent-soft), var(--surface-2));
+  box-shadow: var(--surface-bevel), var(--shadow-xs);
+}
+@media (hover: hover) {
+  .veh-card:hover { transform: translateY(-1px); border-color: var(--border-strong); }
+}
+
 /* Mobile Floating Frosted-Glass Dock */
 .mobile-bottom-nav {
   display: none;
