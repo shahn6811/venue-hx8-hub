@@ -2863,6 +2863,18 @@ function wireEvents() {
     if (await savePollingSettings(changes, "Settings saved.")) $("settingsModal").classList.add("hidden");
   };
 
+  // Backdrop click-to-close on all modals (with wakeConfirmModal focus restoration)
+  document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+    backdrop.addEventListener("click", (e) => {
+      if (e.target !== backdrop) return;
+      if (backdrop.id === "wakeConfirmModal") {
+        closeWake();
+        return;
+      }
+      backdrop.classList.add("hidden");
+    });
+  });
+
   // Power-user keyboard shortcuts (R, P, T, F, /, Ctrl/Cmd+K, Esc)
   window.addEventListener("keydown", (e) => {
     if (!$("wakeConfirmModal").classList.contains("hidden")) {
