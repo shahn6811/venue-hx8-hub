@@ -421,7 +421,8 @@ function renderOverview() {
     parkBtn.classList.toggle("hidden", !showPark);
     if (showPark) {
       parkBtn.href = sm.parking.google_maps_url;
-      parkBtn.textContent = `Vehicle location · ${relativeAge(sm.parking.location_time)}${stalePin(sm.parking) ? " · stale" : ""} →`;
+      const ageLabel = sm.parking.location_time ? `${relativeAge(sm.parking.location_time)}${stalePin(sm.parking) ? " · stale" : ""}` : "time unknown";
+      parkBtn.textContent = `Vehicle location · ${ageLabel} →`;
       parkBtn.title = sm.parking.location_time ? "Vehicle GPS · " + sm.parking.location_time + " IST" : "Time unknown";
     }
     else { parkBtn.removeAttribute("href"); parkBtn.removeAttribute("title"); }
@@ -444,15 +445,15 @@ function renderOverview() {
     if ($("kpiMidDteMini")) $("kpiMidDteMini").textContent = fmtDist(latest.range_km, 0);
     if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = sm.range_comparison?.real_world_dte_km != null ? fmtDist(sm.range_comparison.real_world_dte_km, 0) : "—";
     const rc = sm.range_comparison || {};
+    const readAge = latest.vehicle_time ? `read ${relativeAge(latest.vehicle_time)}` : "";
     $("kpiFuelSub").textContent = (rc.days_to_refuel != null && rc.predicted_refuel_date)
-      ? `Next fill ~${rc.days_to_refuel}d (${rc.predicted_refuel_date})`
+      ? `Next fill ~${rc.days_to_refuel}d (${rc.predicted_refuel_date})${readAge ? ` · ${readAge}` : ""}`
       : (fp !== null && latest.fuel_pct !== null && latest.fuel_pct !== fp
-        ? `Smoothed from raw ${latest.fuel_pct}%`
+        ? `Smoothed from raw ${latest.fuel_pct}%${readAge ? ` · ${readAge}` : ""}`
         : `Bluelink reading · ${relativeAge(latest.vehicle_time)}`);
     $("kpiFuelSub").title = (fp !== null && latest.fuel_pct !== null && latest.fuel_pct !== fp)
       ? `Smoothed from raw ${latest.fuel_pct}% (tank-slosh filtered)`
       : "Matches raw Bluelink tank sensor";
-    $("kpiFuelBar").style.width = fp !== null ? `${Math.max(0, Math.min(100, fp))}%` : "0%";
     renderTankSegments(fp ?? 0);
 
     $("kpiEcon").textContent = fmtEcon(fStats.weighted_avg_kml);
@@ -475,7 +476,10 @@ function renderOverview() {
       const panelOpen = Boolean(latest.trunk_open || latest.hood_open || latest.sunroof_open || latest.any_window_open);
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Security";
       $("kpiSpeed").textContent = unlocked ? "UNLOCKED" : (latest.all_locked === true ? "Locked" : "Unknown");
-      $("kpiSpeed").className = `text-sm font-semibold tabular-nums mt-0.5 ${unlocked || panelOpen || latest.doors_ok === false ? "text-danger" : latest.all_locked === true ? "text-ok" : "text-muted"}`;
+      const secTone = unlocked || latest.doors_ok === false
+        ? "text-danger"
+        : (panelOpen && latest.all_locked !== true ? "text-warn" : (latest.all_locked === true ? "text-ok" : "text-muted"));
+      $("kpiSpeed").className = `text-sm font-semibold tabular-nums mt-0.5 ${secTone}`;
       $("kpiSpeedSub").textContent = latest.doors_ok === false ? "Door open" : panelOpen ? "Panel / window open" : (latest.doors_ok === true ? "All doors shut" : "Awaiting door state");
       if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Vehicle GPS";
       let locLabel = "No GPS";
@@ -521,7 +525,6 @@ function renderOverview() {
     if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = "—";
     $("kpiFuelSub").textContent = "No Bluelink tank reading yet";
     $("kpiFuelSub").title = "";
-    $("kpiFuelBar").style.width = "0%";
     renderTankSegments(0);
     $("kpiEcon").textContent = fmtEcon(fStats.weighted_avg_kml);
     $("kpiEconSub").innerHTML = `Best ${esc(fmtEcon(fStats.best_kml))}<br/>MID —`;
@@ -539,20 +542,31 @@ function renderOverview() {
     if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Location";
     $("kpiDust").textContent = "No GPS";
     $("kpiDustSub").textContent = "—";
+    $("kpiDustSub").className = "text-[10px] text-muted truncate";
+    $("kpiDustSub").title = "";
   }
 
   $("homeFuelAvg").textContent = fmtEcon(fStats.weighted_avg_kml);
   $("homeFuelRange").textContent = `Best ${fmtEcon(fStats.best_kml)} · Worst ${fmtEcon(fStats.worst_kml)}`;
-  $("homeLastPrice").textContent = fStats.last_fuel_price ? fmtPricePerVol(fStats.last_fuel_price) : "—";
-  $("homeLastPriceMeta").textContent = fStats.last_fuel_type ? `${fStats.last_fuel_type} · ${fStats.last_price_days_ago ?? 0}d ago` : "—";
+  $("homeLastPrice").textContent = fStats.last_fuel_price != null ? fmtPricePerVol(fStats.last_fuel_price) : "—";
+  $("homeLastPriceMeta").textContent = fStats.last_fuel_type
+    ? `${fStats.last_fuel_type}${fStats.last_price_days_ago != null ? ` · ${fStats.last_price_days_ago}d ago` : ""}`
+    : "—";
   $("homeFuelSpend").textContent = fmtINR(fStats.total_fuel_spend);
   $("homeFuelLiters").textContent = `${fmtVol(fStats.total_fuel_liters, 2)} across ${fStats.fill_count ?? 0} fills`;
-  $("homeCostKm").textContent = fStats.fuel_cost_per_km ? fmtCostPerDist(fStats.fuel_cost_per_km) : "—";
+  $("homeCostKm").textContent = fStats.fuel_cost_per_km != null ? fmtCostPerDist(fStats.fuel_cost_per_km) : "—";
   $("homeTcoKm").textContent = !fStats.total_other_expense
     ? "Same as fuel (₹0 other)"
-    : (fStats.tco_per_km ? `All-in ${fmtCostPerDist(fStats.tco_per_km)}` : "—");
+    : (fStats.tco_per_km != null ? `All-in ${fmtCostPerDist(fStats.tco_per_km)}` : "—");
 
-  $("homePeriodSelect").innerHTML = (f.period_choices || []).map((c) => `<option value="${esc(c.id)}" ${c.id === state.period ? "selected" : ""}>${esc(c.label)}</option>`).join("");
+  const periodChoices = f.period_choices || [];
+  const periodSig = periodChoices.map((c) => `${c.id}:${c.label}`).join("|");
+  const periodSel = $("homePeriodSelect");
+  if (periodSel && periodSel.dataset.optSig !== periodSig) {
+    periodSel.innerHTML = periodChoices.map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("");
+    periodSel.dataset.optSig = periodSig;
+  }
+  if (periodSel && periodSel.value !== state.period) periodSel.value = state.period;
   const ps = f.period_trip_summary || {};
   $("homeTripCount").textContent = ps.count ?? 0;
   $("homeTripDist").textContent = fmtDist(ps.distance_km ?? 0, 1);
@@ -567,6 +581,7 @@ function renderOverview() {
 
   const effPts = f.trends?.consumption_points || [];
   if (effPts.length) {
+    $("trendEffEmpty")?.classList.add("hidden");
     $("trendEffMeta").textContent = `Last ${fmtEcon(fStats.last_kml)} · Avg ${fmtEcon(fStats.weighted_avg_kml)}`;
     renderLineChart("trendEff", "trendConsumptionChart", effPts.map((p) => String(p.date || "").slice(5)), [{
       label: state.unit === "imperial" ? "mpg" : "km/L",
@@ -579,13 +594,19 @@ function renderOverview() {
     }]);
   } else {
     $("trendEffMeta").textContent = "Need 2 full fill-ups to plot trend";
+    $("trendEffEmpty")?.classList.remove("hidden");
     destroyChart("trendEff");
   }
 
   const pTypes = f.trends?.price_by_type || [];
   const tpSel = $("trendPriceTypeSelect");
   const prevType = tpSel.value;
-  tpSel.innerHTML = pTypes.map((p) => `<option value="${esc(p.fuel_type)}">${esc(p.fuel_type)}</option>`).join("");
+  const priceSig = pTypes.map((p) => p.fuel_type).join("|");
+  tpSel.classList.toggle("hidden", pTypes.length === 0);
+  if (tpSel.dataset.optSig !== priceSig) {
+    tpSel.innerHTML = pTypes.map((p) => `<option value="${esc(p.fuel_type)}">${esc(p.fuel_type)}</option>`).join("");
+    tpSel.dataset.optSig = priceSig;
+  }
   if (prevType && pTypes.some((p) => p.fuel_type === prevType)) tpSel.value = prevType;
   renderPriceTrendChart();
   renderMainChart();
@@ -597,9 +618,11 @@ function renderPriceTrendChart() {
   const chosen = types.find((t) => t.fuel_type === $("trendPriceTypeSelect").value) || types[0];
   if (!chosen || !(chosen.points || []).length) {
     if ($("trendPriceMeta")) $("trendPriceMeta").textContent = "No fuel price history yet";
+    $("trendPriceEmpty")?.classList.remove("hidden");
     destroyChart("trendPrice");
     return;
   }
+  $("trendPriceEmpty")?.classList.add("hidden");
   $("trendPriceMeta").textContent = `Last ${fmtPricePerVol(chosen.last)} · Avg ${fmtPricePerVol(chosen.avg)} · ${chosen.change_pct > 0 ? "+" : ""}${chosen.change_pct}%`;
   renderLineChart("trendPrice", "trendPriceChart", chosen.points.map((p) => String(p.date || "").slice(5)), [{
     label: state.unit === "imperial" ? "₹/gal" : "₹/L",
@@ -1853,6 +1876,12 @@ function wireEvents() {
   });
   $("yirBannerCard")?.addEventListener("click", (e) => {
     if (!e.target.closest("button")) switchTab("reports");
+  });
+  $("yirBannerCard")?.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && !e.target.closest("button")) {
+      e.preventDefault();
+      switchTab("reports");
+    }
   });
 
   // Mobile More Drawer
