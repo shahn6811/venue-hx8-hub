@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
+import re
 from typing import Any, Callable, Dict, List, Optional
 import urllib.parse
 import urllib.request
@@ -40,10 +41,18 @@ def _read_secret(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
-def is_configured() -> bool:
+_EXPO_TOKEN_RE = re.compile(r"^Expo(?:nent)?PushToken\[[A-Za-z0-9_-]{10,128}\]$")
+
+
+def is_valid_expo_token(token: str) -> bool:
+    return bool(isinstance(token, str) and _EXPO_TOKEN_RE.fullmatch(token.strip()))
+
+
+def is_configured(expo_tokens: Optional[List[str]] = None) -> bool:
     return bool(
         _read_secret("NOTIFY_WEBHOOK_URL")
         or (_read_secret("TELEGRAM_BOT_TOKEN") and _read_secret("TELEGRAM_CHAT_ID"))
+        or (expo_tokens and any(is_valid_expo_token(t) for t in expo_tokens))
     )
 
 
@@ -54,8 +63,14 @@ def _in_quiet_hours(now: datetime, start_h: int = 22, end_h: int = 7) -> bool:
     return start_h <= h < end_h
 
 
-def send_notification(title: str, body: str, priority: str = "default") -> Dict[str, Any]:
-    """Dispatch notification via Telegram Bot API and/or Webhook (ntfy / Discord / JSON)."""
+def send_notification(
+    title: str,
+    body: str,
+    priority: str = "default",
+    *,
+    expo_tokens: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Dispatch notification via Telegram Bot API, Webhook (ntfy / Discord / JSON), and/or Expo Push."""
     sent_via: List[str] = []
     errors: List[str] = []
 
@@ -100,7 +115,33 @@ def send_notification(title: str, body: str, priority: str = "default") -> Dict[
             errors.append(f"webhook: {type(exc).__name__}")
             logger.warning("Webhook alert delivery failed: %s", type(exc).__name__)
 
-    return {"ok": bool(sent_via), "sent_via": sent_via, "errors": errors, "configured": is_configured()}
+    valid_expo = [t.strip() for t in (expo_tokens or []) if is_valid_expo_token(t)]
+    if valid_expo:
+        try:
+            messages = [
+                {
+                    "to": tok,
+                    "title": title,
+                    "body": body,
+                    "sound": None if priority == "low" else "default",
+                    "priority": "high" if priority in ("critical", "warning") else "default",
+                }
+                for tok in valid_expo[:10]
+            ]
+            req = urllib.request.Request(
+                "https://exp.host/--/api/v2/push/send",
+                data=json.dumps(messages).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                if 200 <= resp.status < 300:
+                    sent_via.append("expo_push")
+        except Exception as exc:
+            errors.append(f"expo_push: {type(exc).__name__}")
+            logger.warning("Expo Push delivery failed: %s", type(exc).__name__)
+
+    return {"ok": bool(sent_via), "sent_via": sent_via, "errors": errors, "configured": is_configured(valid_expo)}
 
 
 class CarAlertEvaluator:
@@ -133,8 +174,9 @@ class CarAlertEvaluator:
         low_12v_pct: int = 75,
         quiet_hours: bool = True,
         now: Optional[datetime] = None,
+        expo_tokens: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        if not is_configured():
+        if not is_configured(expo_tokens):
             return []
         cur_now = now or datetime.now(IST)
         quiet = quiet_hours and _in_quiet_hours(cur_now)
@@ -145,7 +187,7 @@ class CarAlertEvaluator:
                 return
             if not self._should_fire(key, cooldown_s, cur_now):
                 return
-            res = send_notification(title, body, priority=priority)
+            res = send_notification(title, body, priority=priority, expo_tokens=expo_tokens)
             if res["ok"]:
                 self._mark_fired(key, cur_now)
                 sent.append({"key": key, "title": title, "priority": priority})

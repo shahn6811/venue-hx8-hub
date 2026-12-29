@@ -23,9 +23,12 @@ def test_f15_feature_flags_strict_bool_unknown_key_and_sync(tmp_path, monkeypatc
     monkeypatch.setattr(hub_app, "vault", vs)
     client = hub_app.app.test_client()
 
-    # Registry has 20 unique keys
-    assert len(FEATURE_REGISTRY) == 20
-    assert len({x["key"] for x in FEATURE_REGISTRY}) == 20
+    # Registry has 26 unique keys (20 core + 6 default-off optional API flags)
+    assert len(FEATURE_REGISTRY) == 26
+    assert len({x["key"] for x in FEATURE_REGISTRY}) == 26
+    opt_keys = {"geo_resilience", "air_quality_compare", "enhanced_routing", "receipt_ocr", "expo_push_alerts", "sentry_telemetry"}
+    defaults = {x["key"]: x["default"] for x in FEATURE_REGISTRY}
+    assert all(defaults[k] is False for k in opt_keys)
 
     # String "false" must NOT be coerced to True via bool("false")
     assert normalize_flags({"smart_insights": "false"})["smart_insights"] is True

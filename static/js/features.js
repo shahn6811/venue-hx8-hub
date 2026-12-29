@@ -234,6 +234,19 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   // Feature Flags toggle grid
   const reg = data.feature_registry || [];
   const flagHost = $("featureFlagsList");
+  const intStat = data.integration_status || {};
+  const integrationBadge = (key) => {
+    const map = {
+      geo_resilience: intStat.geoapify ? ["Geoapify Ready", "badge-ok"] : intStat.locationiq ? ["LocationIQ Ready", "badge-ok"] : ["Zero-key Mirrors", "badge-ok"],
+      air_quality_compare: ["Zero-key Ready", "badge-ok"],
+      enhanced_routing: (intStat.ors || intStat.mappls || intStat.tollguru) ? ["Key Configured", "badge-ok"] : ["OSRM Fallback", "badge-warn"],
+      receipt_ocr: intStat.gemini_ocr ? ["Gemini Ready", "badge-ok"] : intStat.ocr_space ? ["OCR.space Ready", "badge-ok"] : ["Needs API Key", "badge-warn"],
+      expo_push_alerts: intStat.expo_push_tokens ? ["Device Registered", "badge-ok"] : ["Zero-key Relay", "badge-ok"],
+      sentry_telemetry: (intStat.sentry_dsn && intStat.sentry_sdk) ? ["Sentry Ready", "badge-ok"] : ["Needs DSN/SDK", "badge-warn"],
+    };
+    const hit = map[key];
+    return hit ? `<span class="badge ${hit[1]} text-[9.5px]">${esc(hit[0])}</span>` : "";
+  };
   if (flagHost && reg.length) {
     const groups = {};
     reg.forEach((it) => { (groups[it.group] = groups[it.group] || []).push(it); });
@@ -244,9 +257,10 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
           ${items.map((it) => `
             <label class="flex items-start justify-between gap-3 py-2.5 cursor-pointer">
               <div class="min-w-0">
-                <div class="text-xs font-semibold text-primary flex items-center gap-2">
+                <div class="text-xs font-semibold text-primary flex flex-wrap items-center gap-2">
                   <span>${esc(it.label)}</span>
                   <span class="badge text-[9.5px]">${esc(it.applies_to)}</span>
+                  ${integrationBadge(it.key)}
                 </div>
                 <div class="text-[11px] text-muted mt-0.5 leading-snug">${esc(it.description)}</div>
               </div>
@@ -361,6 +375,71 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       ["flags", "tools", "safety", "automations"].forEach((s) => $(`featSub-${s}`)?.classList.toggle("hidden", s !== sub));
       if (sub === "automations") void loadFastagWebhookUrl();
     });
+  });
+
+  // Receipt Photo OCR (feature-flagged: receipt_ocr; never auto-saves)
+  $("receiptOcrBtn")?.addEventListener("click", async () => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to scan real receipts.", "info");
+    const file = $("receiptOcrInput")?.files?.[0];
+    if (!file) return showToast("Choose a petrol bill photo first.", "warning");
+    const btn = $("receiptOcrBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await fetch("/api/receipt/ocr", { method: "POST", body: fd });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.parsed) return showToast(j.error || "OCR could not read receipt.", "warning");
+      const p = j.parsed;
+      if (p.cost_inr != null) $("refuelCost").value = p.cost_inr;
+      if (p.liters_actual != null) $("refuelLiters").value = p.liters_actual;
+      if (p.price_per_l != null) $("refuelPrice").value = p.price_per_l;
+      if (p.odometer_km != null && $("refuelOdo")) $("refuelOdo").value = p.odometer_km;
+      if (p.station) $("refuelStation").value = p.station;
+      if (p.fuel_type) $("refuelType").value = p.fuel_type;
+      if (p.event_time) $("refuelTime").value = p.event_time.slice(0, 16);
+      $("refuelCost")?.dispatchEvent(new Event("input"));
+      showToast(`Scanned ${j.fields_found} field(s) via ${j.source} (${j.confidence}). Review & save!`, "success");
+    } catch {
+      showToast("Network error while scanning receipt photo.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  // Outside AQI vs Cabin PM2.5 (feature-flagged: air_quality_compare + external_location)
+  $("refreshAqiBtn")?.addEventListener("click", async () => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode for live AQI lookup.", "info");
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode.", "info");
+    const btn = $("refreshAqiBtn");
+    const box = $("smAirQualityBody");
+    if (btn) btn.disabled = true;
+    if (box) box.textContent = "Checking outdoor air quality…";
+    try {
+      const r = await fetch("/api/air-quality", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        if (box) box.textContent = j.error || "AQI check failed.";
+        return showToast(j.error || "AQI lookup failed.", "warning");
+      }
+      const badgeCls = (j.us_aqi ?? 0) <= 50 ? "badge-ok" : (j.us_aqi ?? 0) <= 100 ? "badge-accent" : "badge-warn";
+      const deltaTxt = j.filter_reduction_pct != null ? `Cabin filter delta: ${j.filter_reduction_pct >= 0 ? `-${j.filter_reduction_pct}%` : `+${Math.abs(j.filter_reduction_pct)}%`}` : "Cabin PM2.5 reading pending";
+      if (box) {
+        box.innerHTML = `
+          <div class="flex items-baseline justify-between gap-2">
+            <div class="hero-num text-[24px] text-primary">AQI ${esc(j.us_aqi ?? "—")}</div>
+            <span class="badge ${badgeCls}">${esc(j.category || "Unknown")}</span>
+          </div>
+          <div class="text-xs text-muted mt-1.5 tabular-nums">Out PM2.5: ${esc(j.pm2_5 ?? "—")} µg/m³ · PM10: ${esc(j.pm10 ?? "—")} · Cabin: ${esc(j.cabin_pm2_5 ?? "—")} µg/m³</div>
+          <div class="text-[11px] text-secondary mt-1">${esc(deltaTxt)} · Open-Meteo</div>`;
+      }
+    } catch {
+      if (box) box.textContent = "Network error while checking AQI.";
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   // Receipt / UPI Quick Text Parser inside Refuel Modal
@@ -801,6 +880,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
               <div><div class="text-[10px] text-muted uppercase">Arrival Fuel</div><strong class="text-primary">${fmtVol(p.arrival_fuel_l, 1)} (${p.arrival_fuel_pct}%)</strong></div>
               <div><a href="${esc(j.google_maps_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary w-full">Open Route →</a></div>
             </div>
+            ${(j.route_source || j.toll_estimate) ? `<div class="text-[11px] text-muted tabular-nums">Router: <strong class="text-secondary">${esc(j.route_source || "osrm")}</strong>${j.toll_estimate ? (j.toll_estimate.available ? ` · FASTag Toll Est: <strong class="text-primary">${fmtINR(j.toll_estimate.fastag_inr ?? j.toll_estimate.cash_inr)}</strong>` : ` · ${esc(j.toll_estimate.reason || "Toll est. unavailable")}`) : ""}</div>` : ""}
             <div class="micro-label pt-1">Stations Along Route (${(j.stations || []).length})</div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${stHtml}</div>
           </div>`;

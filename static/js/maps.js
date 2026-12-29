@@ -57,10 +57,22 @@ export function ensureMap(key, elId) {
   if (!maps[key]) {
     el.textContent = "";
     maps[key] = L.map(elId, { attributionControl: true }).setView([22.5, 78.9], 5);
-    if (onlineMaps()) L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 18, attribution: "© OpenStreetMap contributors",
-    }).addTo(maps[key]);
-    else maps[key].attributionControl.addAttribution("Local view · online maps off");
+    if (onlineMaps()) {
+      const useCarto = state.data?.feature_flags?.geo_resilience === true;
+      if (useCarto) {
+        const isLight = document.documentElement.dataset.theme === "light";
+        const variant = isLight ? "light_all" : "dark_all";
+        L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/${variant}/{z}/{x}/{y}{r}.png`, {
+          maxZoom: 19,
+          subdomains: "abcd",
+          attribution: "© OpenStreetMap contributors © CARTO",
+        }).addTo(maps[key]);
+      } else {
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 18, attribution: "© OpenStreetMap contributors",
+        }).addTo(maps[key]);
+      }
+    } else maps[key].attributionControl.addAttribution("Local view · online maps off");
     layers[key] = L.layerGroup().addTo(maps[key]);
     if (typeof ResizeObserver !== "undefined") {
       let wasHidden = el.offsetWidth === 0 || el.offsetHeight === 0;

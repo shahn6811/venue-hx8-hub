@@ -33,11 +33,26 @@ from config import (
     TELEMETRY_LOG_FILE,
 )
 from db_manager import preflight, DatabaseManager, is_turso_enabled, online_sqlite_backup
-from external_apis import fetch_nearby_stations, fetch_nominatim_search, fetch_osrm_road_route, fetch_stations_on_route, fetch_weather
+from external_apis import (
+    fetch_air_quality,
+    fetch_enhanced_road_route,
+    fetch_nearby_stations,
+    fetch_nominatim_search,
+    fetch_osrm_road_route,
+    fetch_stations_on_route,
+    fetch_toll_estimate,
+    fetch_weather,
+    set_external_cache_backend,
+)
 from features import get_feature_flags, get_feature_registry_with_state, normalize_flags
 from fuelio_store import FuelioStore
 from logger_setup import setup_logger
-from notifier import CarAlertEvaluator, is_configured as notifier_configured, send_notification
+from notifier import (
+    CarAlertEvaluator,
+    is_configured as notifier_configured,
+    is_valid_expo_token,
+    send_notification,
+)
 from poller import AdaptivePoller
 from reports import REPORT_CATALOG, render_report_html
 from smart_analytics import compute_smart_insights
@@ -46,6 +61,7 @@ from smart_features import (
     compute_trip_plan,
     compute_trip_split,
     evaluate_valet_rules, can_anchor,
+    ocr_receipt_image,
     parse_fastag_sms,
     parse_receipt_text,
     render_service_brief_html,
@@ -96,6 +112,116 @@ alert_evaluator = CarAlertEvaluator(
     set_meta=lambda k, v: store.set_runtime_meta(k, v),
 )
 
+_SENTRY_INITIALIZED = False
+
+
+def _ext_cache_get(key: str):
+    try:
+        with db_mgr._lock, db_mgr.connect() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS external_api_cache ("
+                "  cache_key TEXT PRIMARY KEY, expires_at REAL NOT NULL, payload_json TEXT NOT NULL"
+                ")"
+            )
+            row = conn.execute(
+                "SELECT expires_at, payload_json FROM external_api_cache WHERE cache_key = ?",
+                (key,),
+            ).fetchone()
+            if row and float(row["expires_at"]) > time.time():
+                return (float(row["expires_at"]), json.loads(row["payload_json"]))
+    except Exception:
+        pass
+    return None
+
+
+def _ext_cache_set(key: str, expires_at: float, payload: Any) -> None:
+    try:
+        raw = json.dumps(payload)
+        if len(raw) > 512_000:
+            return
+        with db_mgr._lock, db_mgr.connect() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS external_api_cache ("
+                "  cache_key TEXT PRIMARY KEY, expires_at REAL NOT NULL, payload_json TEXT NOT NULL"
+                ")"
+            )
+            conn.execute(
+                "INSERT INTO external_api_cache (cache_key, expires_at, payload_json) VALUES (?, ?, ?) "
+                "ON CONFLICT(cache_key) DO UPDATE SET expires_at=excluded.expires_at, payload_json=excluded.payload_json",
+                (key, float(expires_at), raw),
+            )
+            conn.execute("DELETE FROM external_api_cache WHERE expires_at < ?", (time.time(),))
+    except Exception:
+        pass
+
+
+set_external_cache_backend(_ext_cache_get, _ext_cache_set)
+
+
+def _get_expo_push_tokens() -> list[str]:
+    if not get_feature_flags(store.get_runtime_meta).get("expo_push_alerts"):
+        return []
+    raw = store.get_runtime_meta("expo_push_tokens", [])
+    if not isinstance(raw, list):
+        return []
+    return [t for t in raw if isinstance(t, str) and is_valid_expo_token(t)][:10]
+
+
+def _sentry_sdk_installed() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("sentry_sdk") is not None
+
+
+def _get_integration_status() -> dict[str, bool]:
+    """Boolean readiness flags only — never exposes secret values."""
+    return {
+        "open_meteo_aqi": True,
+        "overpass_mirrors": True,
+        "carto_tiles": True,
+        "geoapify": bool(os.environ.get("GEOAPIFY_API_KEY", "").strip()),
+        "locationiq": bool(os.environ.get("LOCATIONIQ_API_KEY", "").strip()),
+        "mappls": bool(os.environ.get("MAPPLS_API_KEY", "").strip()),
+        "ors": bool(os.environ.get("ORS_API_KEY", "").strip()),
+        "tollguru": bool(os.environ.get("TOLLGURU_API_KEY", "").strip()),
+        "gemini_ocr": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        "ocr_space": bool(os.environ.get("OCR_SPACE_API_KEY", "").strip()),
+        "expo_push": True,
+        "expo_push_tokens": len(_get_expo_push_tokens()) > 0,
+        "sentry_dsn": bool(os.environ.get("SENTRY_DSN", "").strip()),
+        "sentry_sdk": _sentry_sdk_installed(),
+    }
+
+
+def _scrub_sentry_event(event: dict[str, Any], _hint: Any = None) -> dict[str, Any]:
+    redact_keys = ("vin", "token", "passcode", "password", "authorization", "cookie", "x-fastag-key", "lat", "lon", "api_key", "apikey")
+    req = event.get("request")
+    if isinstance(req, dict):
+        req.pop("query_string", None)
+        if isinstance(req.get("headers"), dict):
+            req["headers"] = {k: ("[REDACTED]" if k.lower() in redact_keys else v) for k, v in req["headers"].items()}
+        if isinstance(req.get("data"), dict):
+            req["data"] = {k: ("[REDACTED]" if k.lower() in redact_keys else v) for k, v in req["data"].items()}
+    return event
+
+
+def _maybe_init_sentry() -> bool:
+    global _SENTRY_INITIALIZED
+    if _SENTRY_INITIALIZED:
+        return True
+    dsn = os.environ.get("SENTRY_DSN", "").strip()
+    if not dsn or not get_feature_flags(store.get_runtime_meta).get("sentry_telemetry"):
+        return False
+    try:
+        import sentry_sdk  # type: ignore[import-not-found]
+        sentry_sdk.init(dsn=dsn, send_default_pii=False, traces_sample_rate=0.05, before_send=_scrub_sentry_event)
+        _SENTRY_INITIALIZED = True
+        return True
+    except Exception:
+        return False
+
+
+_maybe_init_sentry()
+
 
 _DEFAULT_EMERGENCY_CARD = {
     "rsa_name": "Hyundai Road Side Assistance",
@@ -114,16 +240,18 @@ _DEFAULT_EMERGENCY_CARD = {
 def _evaluate_proactive_alerts() -> None:
     valet_raw = store.get_runtime_meta("valet_mode", {})
     valet_enabled = isinstance(valet_raw, dict) and valet_raw.get("enabled")
-    if not valet_enabled and not notifier_configured():
+    expo_tokens = _get_expo_push_tokens()
+    has_notifier = notifier_configured(expo_tokens)
+    if not valet_enabled and not has_notifier:
         return
     dash = _build_dashboard(limit=30, light=True)
     if valet_enabled:
         ev_res = evaluate_valet_rules(valet_raw, dash.get("latest"))
         store.set_runtime_meta("valet_mode", ev_res["cfg"])
-        if notifier_configured():
+        if has_notifier:
             for v in ev_res["violations"]:
-                send_notification(v["title"], v["body"], priority=v["priority"])
-    if not notifier_configured():
+                send_notification(v["title"], v["body"], priority=v["priority"], expo_tokens=expo_tokens)
+    if not has_notifier:
         return
     s = dash.get("settings") or {}
     alert_evaluator.evaluate(
@@ -133,6 +261,7 @@ def _evaluate_proactive_alerts() -> None:
         reminders=(dash.get("fuelio") or {}).get("reminders") or [],
         low_12v_pct=int(s.get("low_12v_alert_pct") or 75),
         quiet_hours=bool(s.get("notify_quiet_hours", True)),
+        expo_tokens=expo_tokens,
     )
 
 
@@ -698,6 +827,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     )
     payload["feature_flags"] = get_feature_flags(store.get_runtime_meta)
     payload["feature_registry"] = get_feature_registry_with_state(store.get_runtime_meta)
+    payload["integration_status"] = _get_integration_status()
     payload["parking_note"] = store.get_runtime_meta("parking_note", None)
     raw_em = store.get_runtime_meta("emergency_card", {})
     payload["emergency_card"] = {**_DEFAULT_EMERGENCY_CARD, **(raw_em if isinstance(raw_em, dict) else {})}
@@ -1657,10 +1787,70 @@ def api_reminders_seed_defaults():
 
 @app.post("/api/notifications/test")
 def api_notifications_test():
-    if not notifier_configured():
-        return jsonify({"ok": False, "error": "Set NOTIFY_WEBHOOK_URL (ntfy/Discord) or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID env vars first."}), 400
-    res = send_notification("Venue HX8 Hub — Test Alert", "Proactive notifications are wired and working (0 extra car wakes).", priority="default")
+    expo_tokens = _get_expo_push_tokens()
+    if not notifier_configured(expo_tokens):
+        return jsonify({"ok": False, "error": "Set NOTIFY_WEBHOOK_URL, TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID, or register an Expo Push token (enable Native Expo Push Relay) first."}), 400
+    res = send_notification("Venue HX8 Hub — Test Alert", "Proactive notifications are wired and working (0 extra car wakes).", priority="default", expo_tokens=expo_tokens)
     return jsonify(res), (200 if res["ok"] else 502)
+
+
+@app.route("/api/push/register", methods=["POST", "DELETE"])
+def api_push_register():
+    flags = get_feature_flags(store.get_runtime_meta)
+    if request.method == "POST" and not flags.get("expo_push_alerts"):
+        return jsonify({"error": "Native Expo Push Relay is disabled in Feature Flags."}), 403
+    body = _json_dict()
+    tok = str(body.get("token") or "").strip()
+    if not is_valid_expo_token(tok):
+        return jsonify({"error": "Invalid Expo Push token format."}), 400
+    raw = store.get_runtime_meta("expo_push_tokens", [])
+    tokens = [t for t in raw if isinstance(t, str) and is_valid_expo_token(t)] if isinstance(raw, list) else []
+    if request.method == "DELETE":
+        tokens = [t for t in tokens if t != tok]
+    else:
+        if tok not in tokens:
+            tokens = (tokens + [tok])[-10:]
+    store.set_runtime_meta("expo_push_tokens", tokens)
+    return jsonify({"ok": True, "count": len(tokens)})
+
+
+@app.post("/api/air-quality")
+def api_air_quality():
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("external_location"):
+        return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
+    if not flags.get("air_quality_compare"):
+        return jsonify({"error": "Outside AQI vs Cabin PM2.5 is disabled in Feature Flags."}), 403
+    body = _json_dict()
+    lat_raw, lon_raw = body.get("lat"), body.get("lon")
+    cabin_pm = None
+    if lat_raw is None or lon_raw is None:
+        latest = store.get_dashboard_payload(limit_snapshots=1, light=True).get("latest") or {}
+        lat_raw, lon_raw = latest.get("lat"), latest.get("lon")
+        cabin_pm = latest.get("fine_dust_pm")
+    if lat_raw is None or lon_raw is None:
+        return jsonify({"error": "No GPS coordinates available for air quality lookup."}), 400
+    if cabin_pm is None and body.get("cabin_pm2_5") not in (None, ""):
+        try:
+            cabin_pm = float(body["cabin_pm2_5"])
+        except (TypeError, ValueError):
+            cabin_pm = None
+    try:
+        lat, lon = _validate_lat_lon(lat_raw, lon_raw)
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        aq = fetch_air_quality(lat, lon, persistent_cache=bool(flags.get("geo_resilience")))
+        aq["cabin_pm2_5"] = cabin_pm
+        out_pm = aq.get("pm2_5")
+        if cabin_pm is not None and out_pm is not None and out_pm > 0:
+            aq["filter_reduction_pct"] = round(((out_pm - cabin_pm) / out_pm) * 100.0, 1)
+        else:
+            aq["filter_reduction_pct"] = None
+        return jsonify(aq)
+    except Exception:
+        logger.warning("Air quality lookup failed")
+        return jsonify({"error": "Air quality lookup failed — try again later."}), 502
 
 
 @app.post("/api/stations")
@@ -1700,10 +1890,11 @@ def api_stations_nearby():
         radius_m = int(body.get("radius_m") or 8000)
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    if not get_feature_flags(store.get_runtime_meta).get("external_location"):
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("external_location"):
         return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
     try:
-        return jsonify({"stations": fetch_nearby_stations(lat, lon, radius_m=radius_m)})
+        return jsonify({"stations": fetch_nearby_stations(lat, lon, radius_m=radius_m, resilient=bool(flags.get("geo_resilience")))})
     except Exception as exc:
         logger.warning("Nearby station search failed: %s", type(exc).__name__)
         return jsonify({"error": "Station search failed — try again later."}), 502
@@ -1731,10 +1922,11 @@ def api_stations_on_route():
         buffer_km = max(0.5, min(10.0, buffer_km))
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    if not get_feature_flags(store.get_runtime_meta).get("external_location"):
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("external_location"):
         return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
     try:
-        return jsonify({"stations": fetch_stations_on_route(pts, buffer_km=buffer_km)})
+        return jsonify({"stations": fetch_stations_on_route(pts, buffer_km=buffer_km, resilient=bool(flags.get("geo_resilience")))})
     except Exception as exc:
         logger.warning("On-route station search failed: %s", type(exc).__name__)
         return jsonify({"error": "On-route station search failed — try again later."}), 502
@@ -1892,7 +2084,13 @@ def api_features_get():
     return jsonify({
         "flags": get_feature_flags(store.get_runtime_meta),
         "registry": get_feature_registry_with_state(store.get_runtime_meta),
+        "integration_status": _get_integration_status(),
     })
+
+
+@app.get("/api/integrations/status")
+def api_integrations_status():
+    return jsonify({"status": _get_integration_status()})
 
 
 @app.post("/api/features")
@@ -1921,10 +2119,13 @@ def api_features_update():
             current[k] = v
     saved = normalize_flags(current)
     store.set_runtime_meta("feature_flags", saved)
+    if saved.get("sentry_telemetry"):
+        _maybe_init_sentry()
     return jsonify({
         "ok": True,
         "flags": saved,
         "registry": get_feature_registry_with_state(store.get_runtime_meta),
+        "integration_status": _get_integration_status(),
         "dashboard": _build_dashboard(),
     })
 
@@ -1937,6 +2138,25 @@ def api_receipt_parse():
     if not res.get("ok"):
         return jsonify(res), 400
     return jsonify(res)
+
+
+@app.post("/api/receipt/ocr")
+def api_receipt_ocr():
+    if not get_feature_flags(store.get_runtime_meta).get("receipt_ocr"):
+        return jsonify({"error": "Fuel Bill Photo OCR Auto-Fill is disabled in Feature Flags."}), 403
+    if "file" not in request.files:
+        return jsonify({"error": "Upload a receipt photo under field 'file'."}), 400
+    f = request.files["file"]
+    data = f.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        return jsonify({"error": "Receipt photo must be under 5 MB."}), 413
+    mime = (f.mimetype or "").strip().lower()
+    if mime not in ("image/jpeg", "image/png", "image/webp"):
+        ext = Path(f.filename or "").suffix.lower()
+        mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(ext, "")
+    res = ocr_receipt_image(data, mime_type=mime)
+    status_code = int(res.pop("status_code", 200 if res.get("ok") else 400))
+    return jsonify(res), status_code
 
 
 def _external_base_url() -> str:
@@ -2372,13 +2592,16 @@ def api_route_planner():
     dest_q = str(body.get("destination") or "").strip()
     if not dest_q:
         return jsonify({"error": "Enter a destination (city or place)."}), 400
-    if not get_feature_flags(store.get_runtime_meta).get("external_location"):
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("external_location"):
         return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
+    resilient = bool(flags.get("geo_resilience"))
+    enhanced = bool(flags.get("enhanced_routing"))
 
     # Resolve origin (defaults to car's latest parked GPS if blank)
     origin_info = None
     if origin_q:
-        origin_info = fetch_nominatim_search(origin_q, timeout=6.0, max_attempts=1)
+        origin_info = fetch_nominatim_search(origin_q, timeout=6.0, max_attempts=1, resilient=resilient)
         if not origin_info:
             return jsonify({"error": f"Could not find origin '{origin_q}'."}), 404
     elif latest.get("lat") is not None and latest.get("lon") is not None:
@@ -2386,14 +2609,20 @@ def api_route_planner():
     else:
         return jsonify({"error": "No car GPS available — enter a starting city."}), 400
 
-    dest_info = fetch_nominatim_search(dest_q, timeout=6.0, max_attempts=1)
+    dest_info = fetch_nominatim_search(dest_q, timeout=6.0, max_attempts=1, resilient=resilient)
     if not dest_info:
         return jsonify({"error": f"Could not find destination '{dest_q}'."}), 404
 
-    route = fetch_osrm_road_route([
+    route_coords = [
         (origin_info["lat"], origin_info["lon"]),
         (dest_info["lat"], dest_info["lon"]),
-    ], timeout=min(10.0, max(3.0, deadline - time.monotonic())), max_attempts=1)
+    ]
+    route_timeout = min(10.0, max(3.0, deadline - time.monotonic()))
+    route = (
+        fetch_enhanced_road_route(route_coords, timeout=route_timeout, max_attempts=1)
+        if enhanced
+        else fetch_osrm_road_route(route_coords, timeout=route_timeout, max_attempts=1)
+    )
     one_way_km = float(route.get("distance_km") or 0.0)
     if one_way_km <= 0:
         return jsonify({"error": "Could not calculate driving route."}), 502
@@ -2415,6 +2644,12 @@ def api_route_planner():
         buffer_pct=buf_pct,
     )
 
+    toll_estimate = (
+        fetch_toll_estimate(route_coords[0], route_coords[1], timeout=min(8.0, max(3.0, deadline - time.monotonic())))
+        if enhanced and (deadline - time.monotonic()) >= 4.0
+        else None
+    )
+
     # Sample up to 12 points along the road polyline for Overpass station lookup
     pts = route.get("points") or []
     stations = []
@@ -2425,7 +2660,7 @@ def api_route_planner():
             sampled.append((float(pts[-1][0]), float(pts[-1][1])))
         try:
             rem_t = max(4.0, min(12.0, deadline - time.monotonic()))
-            stations = fetch_stations_on_route(sampled, buffer_km=3.0, timeout=rem_t, max_attempts=1)[:12]
+            stations = fetch_stations_on_route(sampled, buffer_km=3.0, timeout=rem_t, max_attempts=1, resilient=resilient)[:12]
         except Exception:
             stations = []
 
@@ -2437,6 +2672,8 @@ def api_route_planner():
         "distance_km": round(one_way_km, 1),
         "eta_min": round(eta_min),
         "round_trip": round_trip,
+        "route_source": route.get("source") or "osrm",
+        "toll_estimate": toll_estimate,
         "plan": plan,
         "stations": stations,
         "points_count": len(pts),
