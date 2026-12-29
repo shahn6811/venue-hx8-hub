@@ -100,3 +100,93 @@ def test_f06_edit_preserves_auto_pct_and_vehicle_id_and_validates_fields(tmp_pat
     assert updated["fuel_before_pct"] == 25
     assert updated["fuel_after_pct"] == 85
     assert updated["added_pct"] == 60
+
+
+def test_f06_partial_patch_preserves_omitted_fields_and_discount_guard(tmp_path, monkeypatch):
+    _, fs, client = _wire_temp_app(tmp_path, monkeypatch)
+
+    # Discount without cost_inr must be rejected
+    assert client.post("/api/refuels", json={
+        "odometer_km": 1000, "liters_actual": 10, "discount": 50,
+    }).status_code == 400
+
+    r = client.post("/api/refuels", json={
+        "event_time": "2026-12-20 09:00:00",
+        "odometer_km": 3200.5,
+        "liters_actual": 25.0,
+        "cost_inr": 2550.0,
+        "discount": 50.0,
+        "full_tank": 0,
+        "fuel_type": "95 E20",
+        "station": "Shell Highway",
+        "city": "Pune",
+        "lat": 18.52,
+        "lon": 73.85,
+        "weather_temp_c": 27.5,
+        "weather_desc": "Clear sky",
+        "notes": "Initial",
+    })
+    assert r.status_code == 201
+    rid = r.get_json()["refuel"]["id"]
+
+    # Partial PATCH updating notes only must keep every other field intact
+    rp = client.patch(f"/api/refuels/{rid}", json={"notes": "Updated note"})
+    assert rp.status_code == 200
+    up = rp.get_json()["refuel"]
+    assert up["notes"] == "Updated note"
+    assert up["odometer_km"] == 3200.5
+    assert up["liters_actual"] == 25.0
+    assert up["cost_inr"] == 2550.0
+    assert up["discount"] == 50.0
+    assert up["full_tank"] == 0
+    assert up["fuel_type"] == "95 E20"
+    assert up["station"] == "Shell Highway"
+    assert up["city"] == "Pune"
+    assert up["lat"] == 18.52
+    assert up["lon"] == 73.85
+    assert up["weather_temp_c"] == 27.5
+    assert up["weather_desc"] == "Clear sky"
+
+    # Partial fill without liters must be flagged incomplete, not partial
+    rows = fs.compute_cycles([{
+        "id": 99, "vehicle_id": 1, "event_time": "2026-12-21 09:00:00",
+        "odometer_km": 3400.0, "liters_actual": None, "cost_inr": 1000.0,
+        "full_tank": 0, "missed_prev": 0,
+    }], {})
+    assert rows[0]["status_badge"] == "incomplete"
+
+
+def test_f06_csv_export_filters_vehicle_and_includes_full_columns(tmp_path, monkeypatch):
+    _, fs, client = _wire_temp_app(tmp_path, monkeypatch)
+    fs.save_refuel_full({
+        "vehicle_id": 1, "event_time": "2026-12-20 08:00:00",
+        "odometer_km": 1000, "liters_actual": 20, "cost_inr": 2000, "station": "Car1 Pump",
+    })
+    fs.save_refuel_full({
+        "vehicle_id": 2, "event_time": "2026-12-21 08:00:00",
+        "odometer_km": 500, "liters_actual": 15, "cost_inr": 1500, "discount": 30,
+        "full_tank": 0, "fuel_type": "Petrol 95", "station": "Car2 Pump", "city": "Mumbai",
+        "lat": 19.07, "lon": 72.87, "weather_temp_c": 29.0,
+    })
+    resp = client.get("/api/export/csv/refuels?vehicle_id=2")
+    assert resp.status_code == 200
+    txt = resp.data.decode("utf-8")
+    header = txt.splitlines()[0]
+    for col in ("vehicle_id", "discount", "full_tank", "missed_prev", "fuel_type", "city", "lat", "lon", "weather_temp_c"):
+        assert col in header
+    assert "Car2 Pump" in txt
+    assert "Car1 Pump" not in txt
+
+
+def test_f06_receipt_parser_word_boundaries_and_int_rate():
+    from smart_features import parse_receipt_text
+
+    r1 = parse_receipt_text("Paid Rs 1095 at Bill #191 fuel stop")
+    assert r1["parsed"]["fuel_type"] is None
+
+    r2 = parse_receipt_text("Paid Rs 2040, 20 L @ 102/L")
+    assert r2["parsed"]["price_per_l"] == 102.0
+    assert r2["parsed"]["liters_actual"] == 20.0
+
+    r3 = parse_receipt_text("Paid Rs 2550 XP95 25 L")
+    assert r3["parsed"]["fuel_type"] == "95 E20"

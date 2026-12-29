@@ -101,7 +101,7 @@ def parse_receipt_text(raw_text: str) -> Dict[str, Any]:
         if 30.0 <= p <= 250.0:
             price = round(p, 2)
     else:
-        m_slash = re.search(r"(?:₹|rs\.?|inr)?\s*([0-9]{2,3}\.[0-9]{2})\s*/\s*l(?:tr)?\b", text, flags=re.IGNORECASE)
+        m_slash = re.search(r"(?:₹|rs\.?|inr)?\s*([0-9]{2,3}(?:\.[0-9]{1,2})?)\s*/\s*l(?:tr)?\b", text, flags=re.IGNORECASE)
         if m_slash:
             p = float(m_slash.group(1))
             if 30.0 <= p <= 250.0:
@@ -119,13 +119,13 @@ def parse_receipt_text(raw_text: str) -> Dict[str, Any]:
     low = text.lower()
     if "diesel" in low or "hsd" in low:
         fuel_type = "Diesel"
-    elif "e20" in low or "xp95" in low or "xp 95" in low:
+    elif re.search(r"\b(?:e20|xp\s*95)\b", low):
         fuel_type = "95 E20"
-    elif "98" in low:
+    elif re.search(r"(?<![₹.\d#])\b98\b(?!\s*(?:rs|inr|l\b|/\s*l)|\.\d)", low):
         fuel_type = "Petrol 98"
-    elif "95" in low or "power" in low:
+    elif re.search(r"(?<![₹.\d#])\b95\b(?!\s*(?:rs|inr|l\b|/\s*l)|\.\d)", low) or re.search(r"\bpower\b", low):
         fuel_type = "Petrol 95"
-    elif "91" in low:
+    elif re.search(r"(?<![₹.\d#])\b91\b(?!\s*(?:rs|inr|l\b|/\s*l)|\.\d)", low):
         fuel_type = "Petrol 91"
     elif "cng" in low:
         fuel_type = "CNG"

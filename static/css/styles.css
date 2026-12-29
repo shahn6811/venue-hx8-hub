@@ -886,6 +886,18 @@ section[id^="tab-"]:not(.hidden) {
 }
 
 /* Phase U2 — Fuel Log & Quick Pump */
+.fuel-stats-grid,
+.fuel-card-grid {
+  gap: 14px;
+}
+.fuel-card-foot {
+  padding-top: 10px;
+}
+.pump-accordion-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 .fuel-hero-strip {
   position: relative;
   overflow: hidden;
