@@ -458,7 +458,7 @@ function renderOverview() {
       if (realDte != null && latest.range_km != null) {
         const diff = Math.round(realDte - latest.range_km);
         deltaPill.textContent = `${diff > 0 ? "+" : ""}${fmtDist(diff, 0)}`;
-        deltaPill.className = `badge tabular-nums text-[10px] py-0 px-1.5 ${diff < -40 ? "badge-warn" : diff >= 0 ? "badge-ok" : ""}`;
+        deltaPill.className = `badge tabular-nums ${diff < -40 ? "badge-warn" : diff >= 0 ? "badge-ok" : ""}`;
       } else {
         deltaPill.classList.add("hidden");
       }
