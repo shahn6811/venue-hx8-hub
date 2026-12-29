@@ -1313,12 +1313,16 @@ class FuelioStore:
         rep_mo = max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0
         rem_odo = _opt_nonneg(payload, "remind_odo")
         rem_date = (payload.get("remind_date") or "").strip() or None
-        if rem_date is not None and _parse_dt(f"{rem_date[:10]} 00:00:00") is None:
-            raise ValueError("remind_date must be a valid YYYY-MM-DD date.")
+        if rem_date is not None:
+            if _parse_dt(f"{rem_date[:10]} 00:00:00") is None:
+                raise ValueError("remind_date must be a valid YYYY-MM-DD date.")
+            rem_date = rem_date[:10]
         vid_raw = payload.get("vehicle_id")
         vid = int(vid_raw) if vid_raw not in (None, "") else None
 
         with self._lock, self._connect() as conn:
+            if not conn.execute("SELECT 1 FROM cost_categories WHERE id = ?", (cat_id,)).fetchone():
+                raise ValueError("Invalid category_id.")
             if cost_id is not None:
                 existing = conn.execute("SELECT vehicle_id FROM costs WHERE id = ? AND deleted_at IS NULL", (cost_id,)).fetchone()
                 if not existing:
