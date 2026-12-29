@@ -661,8 +661,8 @@ class FuelioStore:
                 "fuel_used_l_est": None,
                 "start_battery_pct": None,
                 "end_battery_pct": None,
-                "trip_cost": round(d.get("trip_cost") or 0.0, 2),
-                "trip_cost_km": round(d.get("trip_cost_km") or 0.0, 2),
+                "trip_cost": round(d["trip_cost"], 2) if d.get("trip_cost") is not None else None,
+                "trip_cost_km": round(d["trip_cost_km"], 2) if d.get("trip_cost_km") is not None else None,
                 "category_id": d.get("category_id"),
                 "category_name": cat_map.get(d.get("category_id")) if d.get("category_id") else "Private",
                 "start_lat": d.get("start_lat"),
@@ -698,6 +698,19 @@ class FuelioStore:
             pct = d.get("added_pct")
             d["est_liters_from_pct"] = round((pct / 100.0) * tank_l, 1) if pct else None
         return drafts
+
+    def estimate_cost_per_km(self, vehicle_id: Optional[int] = None) -> Optional[float]:
+        """Compute latest fuel price divided by weighted km/L from confirmed refuels."""
+        with self._lock, self._connect() as conn:
+            refuels = self._compute_refuel_rows(conn, vehicle_id=vehicle_id)
+        valid_cycles = [r for r in refuels if r.get("computed_kml") is not None and r.get("cycle_distance_km") and r.get("cycle_liters")]
+        tot_cycle_km = sum(r["cycle_distance_km"] for r in valid_cycles)
+        tot_cycle_l = sum(r["cycle_liters"] for r in valid_cycles)
+        weighted_avg_kml = round(tot_cycle_km / tot_cycle_l, 2) if tot_cycle_l > 0 else None
+        latest_price_l = next((r["price_per_l"] for r in refuels if r.get("price_per_l")), None)
+        if latest_price_l and weighted_avg_kml and weighted_avg_kml > 0:
+            return round(latest_price_l / weighted_avg_kml, 2)
+        return None
 
     def get_fuelio_payload(self, period: str = "all", vehicle_id: Optional[int] = None, latest_odo_km: Optional[float] = None) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
@@ -754,9 +767,12 @@ class FuelioStore:
                 else None
             )
             for t in trips:
-                if (t.get("trip_cost") is None or t.get("trip_cost") == 0) and t.get("distance_km", 0) > 0 and est_cost_per_km is not None:
+                if t.get("trip_cost") is None and t.get("distance_km", 0) > 0 and est_cost_per_km is not None:
                     t["trip_cost"] = round(t["distance_km"] * est_cost_per_km, 2)
                     t["trip_cost_km"] = est_cost_per_km
+                    t["trip_cost_estimated"] = True
+                else:
+                    t["trip_cost_estimated"] = False
 
             # Period filtering for Trip Log summary card
             last_fill_time = refuels[0]["event_time"] if refuels else None
@@ -1392,11 +1408,24 @@ class FuelioStore:
                     raise ValueError("end_time cannot be earlier than start_time.")
                 dist_km = _opt_nonneg(payload, "distance_km") if "distance_km" in payload else existing["distance_km"]
                 dur_min = _opt_nonneg(payload, "duration_min") if "duration_min" in payload else existing["duration_min"]
-                cost = _opt_nonneg(payload, "trip_cost") if "trip_cost" in payload else existing["trip_cost"]
+                if "trip_cost" in payload:
+                    cost = None if payload["trip_cost"] in (None, "") else _opt_nonneg(payload, "trip_cost")
+                else:
+                    cost = existing["trip_cost"]
                 max_spd = _opt_nonneg(payload, "max_speed_kmh") if "max_speed_kmh" in payload else existing["max_speed_kmh"]
+                s_lat = _opt_coord(payload, "start_lat", -90.0, 90.0) if "start_lat" in payload else existing["start_lat"]
+                s_lon = _opt_coord(payload, "start_lon", -180.0, 180.0) if "start_lon" in payload else existing["start_lon"]
+                e_lat = _opt_coord(payload, "end_lat", -90.0, 90.0) if "end_lat" in payload else existing["end_lat"]
+                e_lon = _opt_coord(payload, "end_lon", -180.0, 180.0) if "end_lon" in payload else existing["end_lon"]
                 cat_id = int(payload["category_id"]) if payload.get("category_id") not in (None, "") else (existing["category_id"] or 1)
-                title = (payload.get("title") if payload.get("title") not in (None, "") else (payload.get("label") if payload.get("label") not in (None, "") else existing["title"])).strip()
-                label = (payload.get("label") if payload.get("label") not in (None, "") else existing["label"] or title).strip()
+                if "title" in payload and payload.get("title") not in (None, ""):
+                    title = str(payload["title"]).strip() or existing["title"]
+                else:
+                    title = existing["title"]
+                if "label" in payload:
+                    label = str(payload.get("label") or "").strip() or None
+                else:
+                    label = existing["label"]
                 notes = payload["notes"] if "notes" in payload else existing["notes"]
                 start_name = payload["start_name"] if "start_name" in payload else existing["start_name"]
                 end_name = payload["end_name"] if "end_name" in payload else existing["end_name"]
@@ -1404,20 +1433,26 @@ class FuelioStore:
                     avg_spd = round((dist_km or 0.0) / (dur_min / 60.0), 1) if (dur_min or 0.0) >= 1.0 else None
                 else:
                     avg_spd = existing["avg_speed_kmh"]
+                cost_r = round(cost, 2) if cost is not None else None
+                dist_r = round(dist_km, 2) if dist_km is not None else 0.0
+                cost_km = round(cost_r / dist_r, 2) if (cost_r is not None and dist_r > 0) else None
                 conn.execute(
                     """
                     UPDATE external_trips SET title=?, label=?, notes=?, start_name=?, end_name=?,
+                        start_lat=?, start_lon=?, end_lat=?, end_lon=?,
                         start_time=?, end_time=?, distance_km=?, duration_min=?, avg_speed_kmh=?,
-                        max_speed_kmh=?, trip_cost=?, category_id=?
+                        max_speed_kmh=?, trip_cost=?, trip_cost_km=?, category_id=?
                     WHERE id=? AND deleted_at IS NULL
                     """,
                     (
                         title, label, notes,
-                        start_name, end_name, start_time, end_time,
-                        round(dist_km, 2) if dist_km is not None else 0.0,
+                        start_name, end_name,
+                        s_lat, s_lon, e_lat, e_lon,
+                        start_time, end_time,
+                        dist_r,
                         round(dur_min, 1) if dur_min is not None else 0.0,
                         avg_spd, max_spd,
-                        round(cost, 2) if cost is not None else 0.0,
+                        cost_r, cost_km,
                         cat_id, trip_id,
                     ),
                 )
@@ -1437,7 +1472,8 @@ class FuelioStore:
                     raise ValueError("end_time cannot be earlier than start_time.")
                 dist_km = _opt_nonneg(payload, "distance_km") or 0.0
                 dur_min = _opt_nonneg(payload, "duration_min") or 0.0
-                cost = _opt_nonneg(payload, "trip_cost") or 0.0
+                raw_cost = payload.get("trip_cost")
+                cost = None if raw_cost in (None, "") else _opt_nonneg(payload, "trip_cost")
                 max_spd = _opt_nonneg(payload, "max_speed_kmh")
                 s_lat = _opt_coord(payload, "start_lat", -90.0, 90.0)
                 s_lon = _opt_coord(payload, "start_lon", -180.0, 180.0)
@@ -1448,21 +1484,24 @@ class FuelioStore:
                 if not title:
                     raise ValueError("Trip title required.")
                 avg_spd = round(dist_km / (dur_min / 60.0), 1) if dur_min >= 1.0 else None
+                cost_r = round(cost, 2) if cost is not None else None
+                dist_r = round(dist_km, 2)
+                cost_km = round(cost_r / dist_r, 2) if (cost_r is not None and dist_r > 0) else None
                 cur = write_once(conn, operation,
                     """
                     INSERT INTO external_trips (
                         vehicle_id, source, title, label, notes, start_name, end_name,
                         start_lat, start_lon, end_lat, end_lon, start_time, end_time,
                         distance_km, duration_min, avg_speed_kmh, max_speed_kmh,
-                        trip_cost, category_id, external_guid
-                    ) VALUES (?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        trip_cost, trip_cost_km, category_id, external_guid
+                    ) VALUES (?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         int(payload.get("vehicle_id") or 1), title, title, payload.get("notes"),
                         payload.get("start_name"), payload.get("end_name"),
                         s_lat, s_lon, e_lat, e_lon,
-                        start_time, end_time, round(dist_km, 2), round(dur_min, 1), avg_spd,
-                        max_spd, round(cost, 2), cat_id, f"manual:{uuid.uuid4()}",
+                        start_time, end_time, dist_r, round(dur_min, 1), avg_spd,
+                        max_spd, cost_r, cost_km, cat_id, f"manual:{uuid.uuid4()}",
                     ),
                 )
                 tid = cur.lastrowid

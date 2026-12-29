@@ -92,6 +92,8 @@ export function stopPlayback() {
     clearInterval(playbackTimer);
     playbackTimer = null;
   }
+  const btn = document.getElementById("playToggleBtn");
+  if (btn) btn.textContent = "Play";
 }
 
 export function renderOverviewMap(points) {
@@ -256,7 +258,8 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
   layer.clearLayers();
   playbackMarker = null;
   if (!pts || !pts.length) {
-    if (onRouteReady) onRouteReady([], false);
+    delete lastViews.journey;
+    if (onRouteReady) onRouteReady([], false, []);
     const el = document.getElementById("journeyMap");
     if (el) {
       let notice = el.querySelector(".no-gps-overlay");
@@ -300,9 +303,12 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
     if (version !== routeVersion || isPrivacyMode() || state.selectedTrip?.id !== id || state.selectedTrip?.source !== source) return [];
     L.polyline(routePoints, { color: estimated ? "#64748b" : "#6366f1", weight: 4, opacity: 0.92 })
       .bindPopup(estimated ? "Estimated road route (OSRM)" : "GPS Breadcrumb Track").addTo(layer);
-    map.fitBounds(routePoints, { padding: [22, 22], maxZoom: 15 });
+    const fitOpts = { padding: [22, 22], maxZoom: 15, animate: false };
+    lastViews.journey = { bounds: routePoints, options: fitOpts };
+    map.fitBounds(routePoints, fitOpts);
   } else {
     L.circleMarker(routePoints[0], { radius: 7, color: "#fff", fillColor: "#6366f1", fillOpacity: 1 }).addTo(layer);
+    lastViews.journey = { center: routePoints[0], zoom: 13 };
     map.setView(routePoints[0], 13);
   }
 
@@ -310,7 +316,7 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
     playbackMarker = L.circleMarker(routePoints[0], { radius: 7, color: "#fff", weight: 2, fillColor: "#f59e0b", fillOpacity: 1 }).addTo(layer);
   }
   setTimeout(() => map.invalidateSize(), 120);
-  if (onRouteReady) onRouteReady(routePoints, estimated);
+  if (onRouteReady) onRouteReady(routePoints, estimated, estimated ? [] : pts);
   return routePoints;
 }
 
@@ -320,21 +326,48 @@ export function setPlaybackIndex(routePoints, idx) {
   playbackMarker.setLatLng(routePoints[i]);
 }
 
-export function formatPlaybackLabel(routePoints, idx, snaps) {
-  if (!routePoints || !routePoints.length) return "—";
-  const pct = idx / Math.max(1, routePoints.length - 1);
-  const sIdx = snaps && snaps.length ? Math.min(snaps.length - 1, Math.round(pct * (snaps.length - 1))) : -1;
-  if (sIdx >= 0) {
-    const s = snaps[sIdx];
-    return `${String(s.vehicle_time || "").slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
-  }
-  return `Point ${idx + 1} / ${routePoints.length}`;
+function _parseLocalMs(raw) {
+  if (!raw) return NaN;
+  const norm = String(raw).trim().replace(" ", "T");
+  return Date.parse(norm);
 }
 
-export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps) {
+export function formatPlaybackLabel(routePoints, idx, snaps, metaPts = null) {
+  if (!routePoints || !routePoints.length) return "—";
+  const i = Math.max(0, Math.min(routePoints.length - 1, idx));
+  const ptMeta = metaPts && metaPts.length === routePoints.length ? metaPts[i] : null;
+  if (snaps && snaps.length) {
+    let sIdx = -1;
+    let estimatedSnap = false;
+    const ptMs = ptMeta ? _parseLocalMs(ptMeta.location_time) : NaN;
+    if (Number.isFinite(ptMs)) {
+      let bestDiff = Infinity;
+      snaps.forEach((sn, k) => {
+        const sm = _parseLocalMs(sn.vehicle_time);
+        if (Number.isFinite(sm) && Math.abs(sm - ptMs) < bestDiff) {
+          bestDiff = Math.abs(sm - ptMs);
+          sIdx = k;
+        }
+      });
+    }
+    if (sIdx < 0) {
+      const pct = i / Math.max(1, routePoints.length - 1);
+      sIdx = Math.min(snaps.length - 1, Math.round(pct * (snaps.length - 1)));
+      estimatedSnap = true;
+    }
+    const s = snaps[sIdx];
+    const prefix = estimatedSnap ? "Est · " : "";
+    return `${prefix}${String(s.vehicle_time || "").slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
+  }
+  if (ptMeta?.location_time) {
+    return `${String(ptMeta.location_time).slice(11)} · ${i + 1}/${routePoints.length}`;
+  }
+  return `Point ${i + 1} / ${routePoints.length}`;
+}
+
+export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps, metaPts = null) {
   if (playbackTimer) {
     stopPlayback();
-    btnEl.textContent = "Play";
     return;
   }
   if (!routePoints || routePoints.length < 2) return;
@@ -345,11 +378,10 @@ export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps) {
     idx += 1;
     if (idx >= routePoints.length) {
       stopPlayback();
-      btnEl.textContent = "Play";
       return;
     }
     sliderEl.value = idx;
     setPlaybackIndex(routePoints, idx);
-    labelEl.textContent = formatPlaybackLabel(routePoints, idx, snaps);
+    labelEl.textContent = formatPlaybackLabel(routePoints, idx, snaps, metaPts);
   }, 80);
 }
