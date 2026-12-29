@@ -1,4 +1,4 @@
-import { esc, fmtDist, fmtDur, fmtEcon, fmtINR, fmtSpeed, monthLabel } from "./core.js";
+import { esc, fmtDist, fmtDur, fmtEcon, fmtINR, fmtSpeed, fmtVol, monthLabel } from "./core.js";
 import { maskStation, maskText } from "./demo-mode.js";
 import { icon } from "./icons.js";
 
@@ -39,25 +39,39 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, v
     r = await fetch(`/api/timeline?${qs.toString()}`);
   } catch {
     if (mySeq !== timelineSeq) return;
+    if (metaEl) metaEl.textContent = "—";
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
     container.innerHTML = `<div class="card p-6 text-center text-xs text-muted">Offline — timeline unavailable right now.</div>`;
     return;
   }
   if (mySeq !== timelineSeq) return;
   if (r.status === 401) {
+    if (metaEl) metaEl.textContent = "—";
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
     window.location.href = "/login";
     return;
   }
   if (!r.ok) {
+    if (metaEl) metaEl.textContent = "—";
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
     container.innerHTML = `<div class="card p-6 text-center text-xs text-muted">Failed to load timeline (HTTP ${r.status}).</div>`;
     return;
   }
   const data = await r.json();
   if (mySeq !== timelineSeq) return;
-  metaEl.textContent = data.total
-    ? `Showing ${Math.min(data.total, offset + 1)}–${Math.min(data.total, offset + limit)} of ${data.total} events`
-    : "0 events";
+  const total = Number(data.total || 0);
+  if (total === 0) {
+    metaEl.textContent = "0 events";
+  } else if (offset >= total) {
+    metaEl.textContent = `Page past end (${total} events)`;
+  } else {
+    metaEl.textContent = `Showing ${offset + 1}–${Math.min(total, offset + limit)} of ${total} events`;
+  }
   prevBtn.disabled = offset <= 0;
-  nextBtn.disabled = offset + limit >= data.total;
+  nextBtn.disabled = offset + limit >= total;
 
   if (!data.groups.length) {
     container.innerHTML = `<div class="card p-8 text-center text-xs text-muted">No timeline entries match your filters.</div>`;
@@ -78,18 +92,23 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, v
             ? "badge-warn"
             : it.badge === "expired" || it.severity === "danger"
               ? "badge-danger"
-              : it.badge === "active" || it.badge === "full"
+              : it.badge === "active" || it.badge === "full" || it.badge === "income"
                 ? "badge-ok"
                 : "";
+          const badgeTxt = it.badge ? String(it.badge).replace(/_/g, " ") : "";
           const chips = [];
           if (it.distance_km != null) chips.push(fmtDist(it.distance_km, 1));
           if (it.duration_min != null) chips.push(fmtDur(it.duration_min));
           if (it.avg_kml != null && it.avg_kml > 0) chips.push(fmtEcon(it.avg_kml));
           if (it.max_speed_kmh != null && it.max_speed_kmh > 0) chips.push(`max ${fmtSpeed(it.max_speed_kmh)}`);
           if (it.cost_inr != null && it.cost_inr > 0) chips.push(`${it.is_income ? "+" : ""}${fmtINR(it.cost_inr)}`);
+          if (it.odometer_km != null) chips.push(`odo ${fmtDist(it.odometer_km, 0)}`);
           if (it.battery_drain_pct != null) {
-            chips.push(`12V −${it.battery_drain_pct}%${it.battery_drain_per_day ? ` (${it.battery_drain_per_day}%/d)` : ""}`);
+            chips.push(`12V −${it.battery_drain_pct}%${it.battery_drain_per_day != null ? ` (${it.battery_drain_per_day}%/d)` : ""}`);
           }
+          const rawTitle = it.kind === "fuel" && it.liters_actual != null
+            ? `Refuel — ${fmtVol(it.liters_actual, 1)} ${it.fuel_type || "Petrol"}`
+            : String(it.title || "").replace(/\bFuelio\b/gi, "CSV");
           const timeLbl = it.kind === "document" ? "expiry" : String(it.timestamp || "").slice(11, 16) || String(it.timestamp || "").slice(0, 10);
           return `
             <div class="tl-item">
@@ -98,8 +117,8 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, v
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-center gap-2 min-w-0">
                     <span class="tl-kind-chip ${safeKind}" aria-hidden="true">${icon(KIND_ICONS[safeKind] || "clock", 13)}</span>
-                    <strong class="text-primary font-semibold truncate">${esc(maskText(String(it.title || "").replace(/\bFuelio\b/gi, "CSV")))}</strong>
-                    ${it.badge ? `<span class="badge ${badgeCls}">${esc(it.badge)}</span>` : ""}
+                    <strong class="text-primary font-semibold truncate">${esc(maskText(rawTitle))}</strong>
+                    ${badgeTxt ? `<span class="badge ${badgeCls}">${esc(badgeTxt)}</span>` : ""}
                   </div>
                   <div class="flex items-center gap-2 shrink-0">
                     <span class="text-[11px] text-muted tabular-nums">${esc(timeLbl)}</span>

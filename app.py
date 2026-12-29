@@ -985,13 +985,19 @@ def api_timeline():
     vid_raw = request.args.get("vehicle_id") or ""
     vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
 
-    base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True)
-    f = fuelio.get_fuelio_payload(vehicle_id=vid, latest_odo_km=base["latest"]["odometer_km"] if base["latest"] else None)
+    with store._lock, store._connect() as _vc:
+        primary = _vc.execute("SELECT id FROM vehicles ORDER BY id ASC LIMIT 1").fetchone()
+    is_primary = (vid is None) or (primary is not None and vid == int(primary["id"]))
+    base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True) if is_primary else {"latest": None, "events": []}
+    f = fuelio.get_fuelio_payload(
+        vehicle_id=vid,
+        latest_odo_km=(base["latest"]["odometer_km"] if (is_primary and base.get("latest")) else None),
+    )
     docs = vault.list_documents(vehicle_id=vid)
     tyres = vault.list_tyre_logs(vehicle_id=vid)
     return jsonify(vault.build_timeline(
         trips=f["trips"], refuels=f["refuels"], costs=f["costs"],
-        events=base["events"], documents=docs, tyre_logs=tyres,
+        events=(base["events"] if is_primary else []), documents=docs, tyre_logs=tyres,
         group_by=group_by, kind_filter=kind, query=q, offset=offset, limit=limit,
     ))
 
