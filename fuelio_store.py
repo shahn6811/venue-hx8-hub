@@ -931,17 +931,20 @@ class FuelioStore:
                 vm["fuel_types"].add(r["fuel_type"])
                 if r.get("computed_kml"):
                     vm["kml_samples"].append(r["computed_kml"])
+                if vm["last_price_l"] is None and r.get("price_per_l") is not None:
+                    vm["last_price_l"] = r.get("price_per_l")
                 if vm["lat"] is None and r.get("lat") is not None:
                     vm["lat"], vm["lon"] = r["lat"], r["lon"]
+            fav_stations = [dict(r) for r in conn.execute("SELECT * FROM fav_stations WHERE deleted_at IS NULL ORDER BY name ASC").fetchall()]
+            fav_names = {str(fs.get("name") or "").strip().lower() for fs in fav_stations}
             visited_stations = []
             for vm in visited_map.values():
                 samples = vm.pop("kml_samples")
                 vm["fuel_types"] = sorted(vm["fuel_types"])
                 vm["avg_kml"] = round(sum(samples) / len(samples), 2) if samples else None
+                vm["is_favorite"] = vm["name"].strip().lower() in fav_names
                 visited_stations.append(vm)
             visited_stations.sort(key=lambda s: (s["visits"], s["last_visit"]), reverse=True)
-
-            fav_stations = [dict(r) for r in conn.execute("SELECT * FROM fav_stations WHERE deleted_at IS NULL ORDER BY name ASC").fetchall()]
 
             # Unified reminders (custom + recurring costs + Hyundai maintenance)
             reminders = self._build_unified_reminders(conn, latest_odo_km or 0.0, costs, vehicle_id=vehicle_id)
@@ -1668,27 +1671,69 @@ class FuelioStore:
         with self._lock, self._connect() as conn:
             return conn.execute("UPDATE reminders SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), reminder_id)).rowcount > 0
 
-    def save_fav_station(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        name = str(payload.get("name") or "").strip()
-        if not name:
-            raise ValueError("Station name required.")
-        lat = _opt_coord(payload, "lat", -90.0, 90.0)
-        lon = _opt_coord(payload, "lon", -180.0, 180.0)
-        if (lat is None) != (lon is None):
-            raise ValueError("Provide both lat and lon, or leave both empty.")
-        last_price = _opt_nonneg(payload, "last_price_l")
+    def save_fav_station(self, payload: Dict[str, Any], station_id: Optional[int] = None) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO fav_stations (name, brand, lat, lon, address, notes, last_price_l, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    name, payload.get("brand"),
-                    lat, lon,
-                    payload.get("address"), payload.get("notes"),
-                    last_price,
-                    _now_str(),
-                ),
-            )
-            return dict(conn.execute("SELECT * FROM fav_stations WHERE id = ?", (cur.lastrowid,)).fetchone())
+            if station_id is not None:
+                existing = conn.execute(
+                    "SELECT * FROM fav_stations WHERE id = ? AND deleted_at IS NULL",
+                    (station_id,),
+                ).fetchone()
+                if not existing:
+                    raise LookupError("Station not found.")
+                name = str(existing["name"] if "name" not in payload else (payload.get("name") or "")).strip()
+                if not name:
+                    raise ValueError("Station name required.")
+                lat = existing["lat"] if "lat" not in payload else _opt_coord(payload, "lat", -90.0, 90.0)
+                lon = existing["lon"] if "lon" not in payload else _opt_coord(payload, "lon", -180.0, 180.0)
+                if (lat is None) != (lon is None):
+                    raise ValueError("Provide both lat and lon, or leave both empty.")
+                last_price = existing["last_price_l"] if "last_price_l" not in payload else _opt_nonneg(payload, "last_price_l")
+                conn.execute(
+                    "UPDATE fav_stations SET name=?, brand=?, lat=?, lon=?, address=?, notes=?, last_price_l=? WHERE id=? AND deleted_at IS NULL",
+                    (
+                        name,
+                        existing["brand"] if "brand" not in payload else (payload.get("brand") or None),
+                        lat, lon,
+                        existing["address"] if "address" not in payload else payload.get("address"),
+                        existing["notes"] if "notes" not in payload else payload.get("notes"),
+                        last_price,
+                        station_id,
+                    ),
+                )
+                sid = station_id
+            else:
+                name = str(payload.get("name") or "").strip()
+                if not name:
+                    raise ValueError("Station name required.")
+                lat = _opt_coord(payload, "lat", -90.0, 90.0)
+                lon = _opt_coord(payload, "lon", -180.0, 180.0)
+                if (lat is None) != (lon is None):
+                    raise ValueError("Provide both lat and lon, or leave both empty.")
+                last_price = _opt_nonneg(payload, "last_price_l")
+                if lat is not None and lon is not None:
+                    dup = conn.execute(
+                        "SELECT 1 FROM fav_stations WHERE deleted_at IS NULL AND LOWER(name) = LOWER(?) AND lat IS NOT NULL AND lon IS NOT NULL AND ABS(lat - ?) < 0.001 AND ABS(lon - ?) < 0.001",
+                        (name, lat, lon),
+                    ).fetchone()
+                else:
+                    dup = conn.execute(
+                        "SELECT 1 FROM fav_stations WHERE deleted_at IS NULL AND LOWER(name) = LOWER(?) AND lat IS NULL AND lon IS NULL",
+                        (name,),
+                    ).fetchone()
+                if dup:
+                    raise ValueError("This station is already saved in Favorites.")
+                cur = conn.execute(
+                    "INSERT INTO fav_stations (name, brand, lat, lon, address, notes, last_price_l, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        name, payload.get("brand") or None,
+                        lat, lon,
+                        payload.get("address"), payload.get("notes"),
+                        last_price,
+                        _now_str(),
+                    ),
+                )
+                sid = cur.lastrowid
+            return dict(conn.execute("SELECT * FROM fav_stations WHERE id = ?", (sid,)).fetchone())
 
     def delete_fav_station(self, station_id: int) -> bool:
         with self._lock, self._connect() as conn:

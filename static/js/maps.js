@@ -1,4 +1,4 @@
-import { state, esc, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, relativeAge, parseIstMs } from "./core.js";
+import { state, esc, fmtDist, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, relativeAge, parseIstMs } from "./core.js";
 import { isPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 
@@ -271,21 +271,26 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
   (visited || []).forEach((s) => {
     if (s.lat != null && s.lon != null) {
       lls.push([s.lat, s.lon]);
+      const pTxt = s.last_price_l != null ? ` · Last ${esc(fmtPricePerVol(s.last_price_l))}` : "";
       L.circleMarker([s.lat, s.lon], { radius: 7.5, color: "#fff", weight: 1.5, fillColor: "#6366f1", fillOpacity: 0.95 })
-        .bindPopup(isPrivacyMode() ? "<strong>Visited Station (masked)</strong>" : `<strong>${esc(s.name)}</strong><br/>Visits: ${s.visits} · Last ₹${s.last_price_l}/L`).addTo(layer);
+        .bindPopup(isPrivacyMode() ? "<strong>Visited Station (masked)</strong>" : `<strong>${esc(s.name)}</strong><br/>Visits: ${s.visits}${pTxt}`).addTo(layer);
     }
   });
   (favs || []).forEach((s) => {
     if (s.lat != null && s.lon != null) {
       lls.push([s.lat, s.lon]);
+      const meta = [s.brand ? esc(s.brand) : "", s.last_price_l != null ? esc(fmtPricePerVol(s.last_price_l)) : ""].filter(Boolean).join(" · ");
       L.circleMarker([s.lat, s.lon], { radius: 7.5, color: "#fff", weight: 1.5, fillColor: "#f59e0b", fillOpacity: 0.95 })
-        .bindPopup(isPrivacyMode() ? "<strong>Favorite Station (masked)</strong>" : `<strong>${esc(s.name)}</strong>`).addTo(layer);
+        .bindPopup(isPrivacyMode() ? "<strong>Favorite Station (masked)</strong>" : `<strong>${esc(s.name)}</strong>${meta ? `<br/>${meta}` : ""}`).addTo(layer);
     }
   });
   extraOsm.forEach((s) => {
+    if (s.lat == null || s.lon == null) return;
     lls.push([s.lat, s.lon]);
+    const distRaw = s.distance_from_route_km ?? s.distance_km;
+    const osmMeta = [s.brand ? esc(s.brand) : "", distRaw != null ? esc(fmtDist(distRaw, 2)) : ""].filter(Boolean).join(" · ");
     L.circleMarker([s.lat, s.lon], { radius: 6.5, color: "#fff", weight: 1.5, fillColor: "#64748b", fillOpacity: 0.92 })
-      .bindPopup(`<strong>${esc(s.name)}</strong><br/>${esc(s.brand || "")} · ${s.distance_from_route_km ?? s.distance_km} km`).addTo(layer);
+      .bindPopup(`<strong>${esc(s.name)}</strong>${osmMeta ? `<br/>${osmMeta}` : ""}`).addTo(layer);
   });
   if (latest?.lat != null && latest?.lon != null) {
     const c = [latest.lat, latest.lon];
@@ -299,6 +304,8 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
   } else if (lls.length === 1) {
     lastViews.stations = { center: lls[0], zoom: 13 };
     map.setView(lls[0], 13, { animate: false });
+  } else {
+    delete lastViews.stations;
   }
   invalidateMap("stations");
 }

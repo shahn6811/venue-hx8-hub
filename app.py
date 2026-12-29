@@ -1658,6 +1658,17 @@ def api_fav_station_create():
         return jsonify({"error": str(exc)}), 400
 
 
+@app.patch("/api/stations/<int:station_id>")
+def api_fav_station_update(station_id: int):
+    body = _json_dict()
+    try:
+        return jsonify({"station": fuelio.save_fav_station(body, station_id=station_id), "dashboard": _build_dashboard()})
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @app.delete("/api/stations/<int:station_id>")
 def api_fav_station_delete(station_id: int):
     if not fuelio.delete_fav_station(station_id):

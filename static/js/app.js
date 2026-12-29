@@ -12,6 +12,9 @@ import { renderGuidePage, wireGuideEvents } from "./guide.js";
 
 let currentRoutePoints = [];
 let currentRouteMetaPts = [];
+let lastOsmResults = [];
+let lastOsmIsRoute = false;
+let lastOsmRouteCoords = [];
 let currentTripSnaps = [];
 let currentTripDetail = null;
 let demoMode = false;
@@ -205,7 +208,7 @@ function switchTab(tab) {
   if (tab === "timeline") refreshTimeline();
   if (tab === "smart") renderSmart();
   if (tab === "fuel" && state.activeFuelSub === "map") { renderFuelMap(state.data?.fuelio?.refuels); invalidateMap("fuel"); }
-  if (tab === "stations") { renderStationsMap(state.data?.fuelio?.visited_stations, state.data?.fuelio?.fav_stations, state.data?.latest); invalidateMap("stations"); }
+  if (tab === "stations") { renderStationsMap(state.data?.fuelio?.visited_stations, state.data?.fuelio?.fav_stations, stationLatestGps(), isPrivacyMode() ? [] : lastOsmResults, isPrivacyMode() ? [] : lastOsmRouteCoords); invalidateMap("stations"); }
   if (tab === "journeys") invalidateMap("journey");
   if (tab === "reports") loadSnapshotsPage();
 }
@@ -1515,23 +1518,112 @@ function renderCosts() {
   }
 }
 
+function resetFavStationForm() {
+  if (!$("favStationForm")) return;
+  if ($("favEditId")) $("favEditId").value = "";
+  if ($("favSubmitBtn")) $("favSubmitBtn").textContent = "+ Save Favorite";
+  $("favCancelBtn")?.classList.add("hidden");
+  $("favStationForm").reset();
+}
+
+function stationLatestGps() {
+  return state.data?.smart?.is_bluelink_vehicle !== false ? state.data?.latest : null;
+}
+
+function isStationFavorited(name) {
+  const key = String(name || "").trim().toLowerCase();
+  if (!key) return false;
+  return (state.data?.fuelio?.fav_stations || []).some((f) => String(f.name || "").trim().toLowerCase() === key);
+}
+
+function renderOsmResultsList(list, isRoute = false) {
+  const host = $("osmResultsList");
+  if (!host) return;
+  if (!list.length) {
+    host.innerHTML = isRoute
+      ? '<div class="text-muted p-2">No stations found along this route.</div>'
+      : '<div class="text-muted p-2">No petrol stations found within 10 km.</div>';
+    return;
+  }
+  host.innerHTML = list.map((s, idx) => {
+    const hasCoords = Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon));
+    const mapsUrl = hasCoords ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.lat},${s.lon}`)}` : "";
+    const distRaw = isRoute ? (s.distance_from_route_km ?? s.distance_km) : s.distance_km;
+    const distLbl = distRaw != null ? (isRoute ? `${fmtDist(distRaw, 2)} off route` : fmtDist(distRaw, 1)) : "—";
+    const saved = isStationFavorited(s.name);
+    return `<div class="st-row-card flex-wrap">
+      <div class="min-w-0">
+        <div class="text-primary font-medium truncate">${esc(s.name)}</div>
+        <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(distLbl)}</div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Maps →</a>` : ""}
+        <button type="button" class="btn btn-sm" data-osm-fav="${idx}" ${saved ? "disabled" : ""}>${saved ? "Saved" : "+ Fav"}</button>
+      </div>
+    </div>`;
+  }).join("");
+  host.querySelectorAll("[data-osm-fav]").forEach((b) => b.onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to save favorite stations.", "info");
+    const st = list[Number(b.dataset.osmFav)];
+    if (!st || b.disabled) return;
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/stations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: st.name, brand: st.brand || "", lat: st.lat ?? null, lon: st.lon ?? null }),
+      });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast(`Saved ${st.name} to favorites.`, "success"); }
+      else { b.disabled = false; showToast(j.error || `Could not save favorite (HTTP ${r.status}).`, "warning"); }
+    } catch {
+      b.disabled = false;
+      showToast("Network error while saving favorite.", "danger");
+    }
+  });
+}
+
 function renderStations() {
   const f = state.data.fuelio;
+  const favs = f.fav_stations || [];
   $("visitedStationsList").innerHTML = (f.visited_stations || []).length
     ? (f.visited_stations || []).map((s) => `
     <div class="st-row-card">
       <div class="min-w-0">
-        <div class="font-medium text-primary truncate">${esc(maskStation(s.name))}</div>
-        <div class="text-[11px] text-muted tabular-nums mt-0.5">${s.visits}× · ${fmtVol(s.total_liters, 1)}</div>
+        <div class="font-medium text-primary truncate">${esc(maskStation(s.name))}${s.is_favorite ? ' <span class="badge badge-warn">Fav</span>' : ""}</div>
+        <div class="text-[11px] text-muted tabular-nums mt-0.5">${s.visits}× · ${fmtVol(s.total_liters, 1)}${s.avg_kml != null ? ` · ${fmtEcon(s.avg_kml)}` : ""}</div>
       </div>
-      <span class="badge badge-ok tabular-nums shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
+      <span class="badge ${s.last_price_l != null ? "badge-ok" : ""} tabular-nums shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
     </div>`).join("")
     : '<div class="text-muted py-2">No visited stations yet.</div>';
-  $("favStationsList").innerHTML = (f.fav_stations || []).map((s) => `
+  $("favStationsList").innerHTML = favs.map((s) => {
+    const meta = [s.brand ? esc(s.brand) : "", s.last_price_l != null ? esc(fmtPricePerVol(s.last_price_l)) : "", (s.lat == null || s.lon == null) ? "No GPS pin" : ""].filter(Boolean).join(" · ");
+    return `
     <div class="st-row-card">
-      <span class="font-medium text-primary truncate">${esc(maskStation(s.name))}</span>
-      <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
-    </div>`).join("") || '<div class="text-muted py-2">No favorites yet.</div>';
+      <div class="min-w-0">
+        <div class="font-medium text-primary truncate">${esc(maskStation(s.name))}</div>
+        ${meta ? `<div class="text-[11px] text-muted tabular-nums mt-0.5 truncate">${meta}</div>` : ""}
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" data-edit-fav="${s.id}" class="btn btn-sm btn-ghost">Edit</button>
+        <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+      </div>
+    </div>`;
+  }).join("") || '<div class="text-muted py-2">No favorites yet.</div>';
+  $("favStationsList").querySelectorAll("[data-edit-fav]").forEach((b) => b.onclick = () => {
+    const s = favs.find((x) => String(x.id) === String(b.dataset.editFav));
+    if (!s) return;
+    if ($("favEditId")) $("favEditId").value = s.id;
+    if ($("favSubmitBtn")) $("favSubmitBtn").textContent = "Update Favorite";
+    $("favName").value = s.name || "";
+    $("favBrand").value = s.brand || "";
+    $("favPrice").value = s.last_price_l ?? "";
+    $("favLat").value = s.lat ?? "";
+    $("favLon").value = s.lon ?? "";
+    $("favCancelBtn")?.classList.remove("hidden");
+    $("favName").focus();
+  });
   $("favStationsList").querySelectorAll("[data-del-fav]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit favorite stations.", "info");
     if (!confirm("Remove this favorite station? (Recoverable from Trash)")) return;
@@ -1541,7 +1633,11 @@ function renderStations() {
       const r = await fetch(`/api/stations/${b.dataset.delFav}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Favorite removed.", "info"); }
+      if (r.ok && j.dashboard) {
+        if ($("favEditId")?.value === String(b.dataset.delFav)) resetFavStationForm();
+        applyDashboard(j.dashboard);
+        showToast("Favorite removed.", "info");
+      }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while removing favorite.", "danger");
@@ -1562,7 +1658,12 @@ function renderStations() {
       if (prevRt && rts.some((t) => t.uid === prevRt)) rtSel.value = prevRt;
     }
   }
-  if (state.activeTab === "stations") renderStationsMap(f.visited_stations, f.fav_stations, state.data.latest);
+  if (lastOsmResults.length && !$("osmResultsBox")?.classList.contains("hidden")) {
+    renderOsmResultsList(lastOsmResults, lastOsmIsRoute);
+  }
+  if (state.activeTab === "stations") {
+    renderStationsMap(f.visited_stations, favs, stationLatestGps(), isPrivacyMode() ? [] : lastOsmResults, isPrivacyMode() ? [] : lastOsmRouteCoords);
+  }
 }
 
 function clearSelectedTrip() {
@@ -2620,6 +2721,10 @@ async function fetchDashboard(userInitiated = false, periodic = false, selection
         resetCostForm();
         resetDocForm();
         resetReminderForm();
+        resetFavStationForm();
+        lastOsmResults = [];
+        lastOsmRouteCoords = [];
+        $("osmResultsBox")?.classList.add("hidden");
       }
       state.period = target.period;
       localStorage.setItem("venue_period", state.period);
@@ -2899,6 +3004,8 @@ function wireEvents() {
     $("journeyExportLinks").classList.add("hidden");
     $("journeySnapshotsWrap").classList.add("hidden");
     $("osmResultsBox").classList.add("hidden");
+    lastOsmResults = [];
+    lastOsmRouteCoords = [];
     if (next) {
       $("journeyNotesInput").value = "";
       $("journeyNotesInput").placeholder = "Hidden in privacy mode";
@@ -2966,14 +3073,14 @@ function wireEvents() {
     $("homePeriodSelect").value = state.period;
     if (!state.data || !navigator.onLine || document.hidden || demoMode)
       return showToast("Reconnect to change the dashboard selection.", "info");
-    const dirty = ["costForm","docForm","reminderForm"].some(id => Array.from($(id).elements).some(input => {
+    const dirty = ["costForm","docForm","reminderForm","favStationForm"].some(id => Array.from($(id).elements).some(input => {
       if (input.type === "file") return input.files.length > 0;
       if (input.type === "checkbox") return input.checked !== input.defaultChecked;
       if (input.tagName === "SELECT") return input.selectedIndex > 0;
       return input.defaultValue != null && input.value !== input.defaultValue;
     }));
     if (vehicle !== state.vehicleId && dirty &&
-        !confirm("Switch vehicles and discard unfinished cost, document, and reminder entries?")) return;
+        !confirm("Switch vehicles and discard unfinished form entries?")) return;
     if (!$("wakeConfirmModal").classList.contains("hidden")) closeWake();
     pendingSelection = {vehicle,period};
     $("tab-overview").setAttribute("aria-busy","true");
@@ -3429,27 +3536,34 @@ function wireEvents() {
     }
   };
 
+  $("favCancelBtn")?.addEventListener("click", resetFavStationForm);
   $("favStationForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save favorite stations.", "info");
+    const latVal = $("favLat").value.trim();
+    const lonVal = $("favLon").value.trim();
+    if ((latVal === "") !== (lonVal === "")) {
+      return showToast("Enter both Latitude and Longitude, or leave both blank.", "warning");
+    }
+    const editId = $("favEditId")?.value;
     const submitBtn = e.submitter || $("favStationForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const r = await fetch("/api/stations", {
-        method: "POST",
+      const r = await fetch(editId ? `/api/stations/${editId}` : "/api/stations", {
+        method: editId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: $("favName").value.trim(),
           brand: $("favBrand").value.trim(),
           last_price_l: $("favPrice").value !== "" ? $("favPrice").value : null,
-          lat: $("favLat").value !== "" ? $("favLat").value : null,
-          lon: $("favLon").value !== "" ? $("favLon").value : null,
+          lat: latVal !== "" ? latVal : null,
+          lon: lonVal !== "" ? lonVal : null,
         }),
       });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { $("favStationForm").reset(); applyDashboard(j.dashboard); showToast("Favorite saved.", "success"); }
+      if (r.ok && j.dashboard) { resetFavStationForm(); applyDashboard(j.dashboard); showToast(editId ? "Favorite updated." : "Favorite saved.", "success"); }
       else showToast(j.error || `Could not save favorite station (HTTP ${r.status}).`, "danger");
     } catch {
       showToast("Network error while saving favorite station.", "danger");
@@ -3457,72 +3571,39 @@ function wireEvents() {
       if (submitBtn) submitBtn.disabled = false;
     }
   };
-  const renderOsmResults = (list, isRoute = false) => {
-    const host = $("osmResultsList");
-    if (!host) return;
-    if (!list.length) {
-      host.innerHTML = isRoute
-        ? '<div class="text-muted p-2">No stations found along this route.</div>'
-        : '<div class="text-muted p-2">No petrol stations found within 10 km.</div>';
-      return;
-    }
-    host.innerHTML = list.map((s, idx) => {
-      const hasCoords = Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon));
-      const mapsUrl = hasCoords ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.lat},${s.lon}`)}` : "";
-      const distLbl = isRoute ? `${fmtDist(s.distance_from_route_km ?? s.distance_km, 2)} off route` : fmtDist(s.distance_km, 1);
-      return `<div class="st-row-card flex-wrap">
-        <div class="min-w-0">
-          <div class="text-primary font-medium truncate">${esc(s.name)}</div>
-          <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(distLbl)}</div>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Maps →</a>` : ""}
-          <button type="button" class="btn btn-sm" data-osm-fav="${idx}">+ Fav</button>
-        </div>
-      </div>`;
-    }).join("");
-    host.querySelectorAll("[data-osm-fav]").forEach((b) => b.onclick = async () => {
-      if (demoMode) return showToast("Exit Demo Mode to save favorite stations.", "info");
-      const st = list[Number(b.dataset.osmFav)];
-      if (!st || b.disabled) return;
-      b.disabled = true;
-      try {
-        const r = await fetch("/api/stations", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: st.name, brand: st.brand || "", lat: st.lat ?? null, lon: st.lon ?? null }),
-        });
-        if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-        const j = await r.json().catch(() => ({}));
-        if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast(`Saved ${st.name} to favorites.`, "success"); }
-        else showToast(j.error || `Could not save favorite (HTTP ${r.status}).`, "warning");
-      } catch {
-        showToast("Network error while saving favorite.", "danger");
-      } finally {
-        b.disabled = false;
-      }
-    });
+  $("clearOsmResultsBtn").onclick = () => {
+    lastOsmResults = [];
+    lastOsmIsRoute = false;
+    lastOsmRouteCoords = [];
+    $("osmResultsBox").classList.add("hidden");
+    renderStations();
   };
-  $("clearOsmResultsBtn").onclick = () => { $("osmResultsBox").classList.add("hidden"); renderStations(); };
   $("findNearbyStationsBtn").onclick = async () => {
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
-    const hasCarGps = state.data?.latest?.lat != null && state.data?.latest?.lon != null;
-    const lat = hasCarGps ? state.data.latest.lat : state.data?.fuelio?.visited_stations?.[0]?.lat;
-    const lon = hasCarGps ? state.data.latest.lon : state.data?.fuelio?.visited_stations?.[0]?.lon;
-    if (lat == null || lon == null) return showToast("No car GPS available yet — sync car or add a station with coords.", "warning");
+    if (state.data?.feature_flags?.external_location === false) {
+      return showToast("Enable 'Online maps & place names' in Feature Flags first.", "warning");
+    }
+    const carLatest = stationLatestGps();
+    const hasCarGps = carLatest?.lat != null && carLatest?.lon != null;
+    const lat = hasCarGps ? carLatest.lat : state.data?.fuelio?.visited_stations?.[0]?.lat;
+    const lon = hasCarGps ? carLatest.lon : state.data?.fuelio?.visited_stations?.[0]?.lon;
+    if (lat == null || lon == null) return showToast("No GPS coordinates available yet — sync car or log a station with coords.", "warning");
     const btn = $("findNearbyStationsBtn");
     btn.disabled = true;
-    showToast(hasCarGps ? "Searching nearby petrol stations…" : "No car GPS yet — searching near last visited station…", "info");
+    showToast(hasCarGps ? "Searching nearby petrol stations…" : "Searching near last visited station…", "info");
     try {
       const r = await fetch("/api/stations/nearby", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius_m: 10000 }) });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok) {
         const list = j.stations || [];
+        lastOsmResults = list;
+        lastOsmIsRoute = false;
+        lastOsmRouteCoords = [];
         $("osmResultsBox").classList.remove("hidden");
         $("osmResultsTitle").textContent = hasCarGps ? `Nearby Car (${list.length})` : `Near Last Visited Station (${list.length})`;
-        renderOsmResults(list, false);
-        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, list);
+        renderOsmResultsList(list, false);
+        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, carLatest, list);
       } else {
         showToast(j.error || "Nearby station search failed.", "danger");
       }
@@ -3531,6 +3612,9 @@ function wireEvents() {
   };
   $("findOnRouteBtn").onclick = async () => {
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
+    if (state.data?.feature_flags?.external_location === false) {
+      return showToast("Enable 'Online maps & place names' in Feature Flags first.", "warning");
+    }
     const uid = $("onRouteTripSelect").value;
     if (!uid) return showToast("Select a trip with GPS coordinates first.", "warning");
     const btn = $("findOnRouteBtn");
@@ -3549,10 +3633,13 @@ function wireEvents() {
       const j = await r.json().catch(() => ({}));
       if (r.ok) {
         const list = j.stations || [];
+        lastOsmResults = list;
+        lastOsmIsRoute = true;
+        lastOsmRouteCoords = coords;
         $("osmResultsBox").classList.remove("hidden");
         $("osmResultsTitle").textContent = `On Route (${list.length})`;
-        renderOsmResults(list, true);
-        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, list, coords);
+        renderOsmResultsList(list, true);
+        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, stationLatestGps(), list, coords);
       } else showToast(j.error || "On-route search failed.", "danger");
     } catch { showToast("On-route search service unreachable.", "danger"); }
     finally { btn.disabled = false; }
