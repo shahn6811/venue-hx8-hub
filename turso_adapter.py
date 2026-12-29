@@ -90,6 +90,7 @@ def _split_sql_statements(script: str) -> List[str]:
     in_sq = False
     in_dq = False
     in_line_comment = False
+    in_block_comment = False
     i = 0
     n = len(script)
     while i < n:
@@ -100,6 +101,17 @@ def _split_sql_statements(script: str) -> List[str]:
                 in_line_comment = False
                 buf.append(ch)
             i += 1
+            continue
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if not in_sq and not in_dq and ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
             continue
         if not in_sq and not in_dq and ch == "-" and nxt == "-":
             in_line_comment = True
@@ -258,7 +270,7 @@ class TursoConnection:
                     time.sleep(0.35)
                     continue
                 raise sqlite3.OperationalError(f"Turso request failed: {type(exc).__name__}: {exc}") from exc
-            if resp.status_code in (502, 503, 504) and attempt == 0 and retry_read:
+            if resp.status_code in (429, 502, 503, 504) and attempt == 0 and retry_read:
                 time.sleep(0.35)
                 continue
             break
@@ -268,7 +280,10 @@ class TursoConnection:
             raise sqlite3.OperationalError(f"Turso auth failed (HTTP {resp.status_code}) — check TURSO_AUTH_TOKEN.")
         if not resp.ok:
             raise sqlite3.OperationalError(f"Turso HTTP {resp.status_code}: {resp.text[:200]}")
-        body = resp.json()
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise sqlite3.OperationalError(f"Turso returned non-JSON response: {resp.text[:200]}") from exc
         out: List[Dict[str, Any]] = []
         for item in body.get("results") or []:
             if item.get("type") == "error":
@@ -314,11 +329,11 @@ class TursoConnection:
             batch = [{"type": "execute", "stmt": {"sql": s, "args": []}} for s in stmts[i:i + 40]]
             self._pipeline(batch)
 
-    def execute_batch(self, statements: Sequence[Tuple[str, Sequence[Any]]]) -> List[Dict[str, Any]]:
+    def execute_batch(self, statements: Sequence[Tuple[str, Sequence[Any]]], *, read_only: bool = False) -> List[Dict[str, Any]]:
         """One stream, conditional statements and explicit rollback on a failed step."""
         if not statements:
             return []
-        steps = [{"stmt": {"sql": "BEGIN IMMEDIATE"}}]
+        steps = [{"stmt": {"sql": "BEGIN" if read_only else "BEGIN IMMEDIATE"}}]
         for sql, params in [*statements, ("COMMIT", ())]:
             steps.append({"condition": {"type": "ok", "step": len(steps) - 1},
                           "stmt": {"sql": sql, "args": [_encode_arg(p) for p in params]}})
