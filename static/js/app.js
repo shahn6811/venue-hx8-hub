@@ -313,7 +313,7 @@ function renderDraftRefuelsBanner() {
     const dteText = (d.range_before_km != null && d.range_after_km != null) ? ` · DTE ${fmtDist(d.range_before_km, 0)}→${fmtDist(d.range_after_km, 0)}` : "";
     const estL = d.est_liters_from_pct != null ? ` (~${fmtVol(d.est_liters_from_pct, 1)})` : "";
     return `
-    <div class="card px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3" style="border-color:var(--border-accent);background:var(--accent-soft)">
+    <div class="fuel-draft-banner px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0">
         <span class="text-accent shrink-0">${icon("fuel", 15)}</span>
         <div class="min-w-0">
@@ -990,48 +990,66 @@ function renderFuel() {
   const groups = {};
   refuels.forEach((r) => { const m = String(r.event_time || "").slice(0, 7); (groups[m] = groups[m] || []).push(r); });
   const badges = {
-    baseline: ["", "Baseline", "Starting full tank anchor for mileage calculations"],
-    full: ["badge-ok", "Full", "Closed full-to-full cycle"],
-    partial: ["badge-warn", "Partial", "Counted on the next full tank"],
-    missed_prev: ["badge-danger", "Missed prev", "Chain reset to avoid skewed mileage"],
-    first_full_after_missed: ["badge-accent", "First full after missed", "New clean full-tank baseline"],
-    invalid_delta: ["badge-danger", "Invalid odo", "Odometer did not advance since previous anchor"],
-    incomplete: ["badge-warn", "Incomplete", "Missing liters or odometer"],
+    baseline: ["", "Baseline", "Starting full tank anchor for mileage calculations", "neutral"],
+    full: ["badge-ok", "Full", "Closed full-to-full cycle", "full"],
+    partial: ["badge-warn", "Partial", "Counted on the next full tank", "partial"],
+    missed_prev: ["badge-danger", "Missed prev", "Chain reset to avoid skewed mileage", "danger"],
+    first_full_after_missed: ["badge-accent", "First full after missed", "New clean full-tank baseline", "accent"],
+    invalid_delta: ["badge-danger", "Invalid odo", "Odometer did not advance since previous anchor", "danger"],
+    incomplete: ["badge-warn", "Incomplete", "Missing liters or odometer", "partial"],
   };
+
+  const st = f.stats || {};
+  const avgPriceL = st.total_fuel_liters > 0 ? st.total_fuel_spend / st.total_fuel_liters : null;
+  if ($("fuelHeroAvg")) $("fuelHeroAvg").textContent = fmtEcon(st.weighted_avg_kml);
+  if ($("fuelHeroLast")) $("fuelHeroLast").textContent = fmtEcon(st.last_kml);
+  if ($("fuelHeroLastSub")) {
+    if (st.weighted_avg_kml != null && st.last_kml != null) {
+      const diff = st.last_kml - st.weighted_avg_kml;
+      const cls = diff >= 0 ? "badge-ok" : diff < -1 ? "badge-warn" : "";
+      $("fuelHeroLastSub").innerHTML = `<span class="badge ${cls} fuel-disc-pill tabular-nums">${diff >= 0 ? "+" : ""}${diff.toFixed(2)} vs avg</span>`;
+    } else {
+      $("fuelHeroLastSub").textContent = "Awaiting 2 full fills";
+    }
+  }
+  if ($("fuelHeroSpend")) $("fuelHeroSpend").textContent = fmtINR(st.total_fuel_spend);
+  if ($("fuelHeroSpendSub")) $("fuelHeroSpendSub").textContent = avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : "—";
+  if ($("fuelHeroCpk")) $("fuelHeroCpk").textContent = st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—";
+  if ($("fuelHeroCountSub")) $("fuelHeroCountSub").textContent = `${st.fill_count ?? 0} fills · ${fmtVol(st.total_fuel_liters, 1)}`;
 
   const matchBar = q
     ? `<div class="text-xs text-muted px-1 tabular-nums">Showing <strong class="text-primary">${refuels.length}</strong> of ${allRefuels.length} fill-ups</div>`
     : "";
 
-  // Clean 3-zone Fuel Log card anatomy with deduplicated station text
+  // Clean 3-zone Fuel Log card anatomy with semantic accent rail & deduplicated station text
   const monthsHtml = Object.keys(groups).sort().reverse().map((m) => {
     const mRows = groups[m];
     const mSpend = mRows.reduce((s, r) => s + Number(r.effective_cost_inr ?? r.cost_inr ?? 0), 0);
     const mLit = mRows.reduce((s, r) => s + Number(r.liters_actual ?? 0), 0);
     return `
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+      <div class="fuel-month-hdr">
         <div class="micro-label">${esc(monthLabel(m))}</div>
-        <div class="text-[11px] text-muted tabular-nums">${mRows.length} fill${mRows.length === 1 ? "" : "s"} · ${fmtVol(mLit, 1)} · ${fmtINR(mSpend)}</div>
+        <div class="fuel-month-pill">${mRows.length} fill${mRows.length === 1 ? "" : "s"} · ${fmtVol(mLit, 1)} · ${fmtINR(mSpend)}</div>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">${mRows.map((r) => {
-        const [bc, bt, bTitle] = badges[r.status_badge] || badges.full;
+        const [bc, bt, bTitle, tone] = badges[r.status_badge] || badges.full;
         const cleanNotes = maskText(dedupeStationNotes(r.notes, r.station));
         const stDisplay = r.station ? maskStation(r.station) : "";
         const disc = Number(r.discount || 0);
         return `
-        <article class="card card-hover p-4 flex flex-col gap-3 text-xs">
+        <article class="card card-hover fuel-card p-4 pl-5 flex flex-col gap-3 text-xs" data-tone="${tone}">
           <!-- Zone 1: Cost & Volume Left | Odometer & Delta Right -->
           <div class="flex items-start justify-between gap-3">
-            <div>
+            <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-1.5">
-                <div class="kpi-num text-xl text-primary">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
-                ${disc > 0 ? `<span class="badge badge-ok tabular-nums text-[10px]">−${fmtINR(disc)} disc</span>` : ""}
+                <div class="fuel-card-cost">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
+                ${disc > 0 ? `<span class="badge badge-ok tabular-nums fuel-disc-pill">−${fmtINR(disc)} disc</span>` : ""}
               </div>
-              <div class="text-[11.5px] text-muted tabular-nums mt-0.5">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
+              <div class="fuel-card-meta">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
             </div>
             <div class="text-right tabular-nums shrink-0">
-              <div class="font-semibold text-primary text-[13px]">${fmtDist(r.odometer_km, 0)}</div>
+              <div class="fuel-card-odo">${fmtDist(r.odometer_km, 0)}</div>
               ${r.distance_since_prev_km != null ? `<span class="badge mt-1">+${fmtDist(r.distance_since_prev_km, 0)}</span>` : ""}
             </div>
           </div>
@@ -1048,7 +1066,7 @@ function renderFuel() {
 
           <!-- Zone 3: Structured Metadata Left | Quiet Ghost Actions Right -->
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t" style="border-color:var(--border)">
-            <div class="text-[11px] text-muted truncate max-w-[65%]">${cleanNotes ? esc(cleanNotes) : "—"}</div>
+            <div class="fuel-card-notes">${cleanNotes ? esc(cleanNotes) : "—"}</div>
             <div class="flex items-center gap-1 shrink-0">
               <button class="btn btn-sm btn-ghost" data-edit-refuel="${r.id}">Edit / Receipt</button>
               <button class="btn btn-sm btn-ghost btn-ghost-danger" data-del-refuel="${r.id}">Delete</button>
@@ -1090,16 +1108,20 @@ function renderFuel() {
     }
   });
 
-  const st = f.stats;
-  const avgPriceL = st.total_fuel_liters > 0 ? st.total_fuel_spend / st.total_fuel_liters : null;
+  const fuelStatCard = (label, value, sub = "") => `
+    <div class="fuel-stat-tile">
+      <div class="micro-label">${esc(label)}</div>
+      <div class="fuel-stat-val">${esc(value)}</div>
+      ${sub ? `<div class="text-[11px] text-muted mt-1 tabular-nums">${esc(sub)}</div>` : ""}
+    </div>`;
   $("fuelSub-stats").innerHTML = [
-    statusTile("Weighted Avg", fmtEcon(st.weighted_avg_kml), true, "Exact full-to-full"),
-    statusTile("Last Cycle", fmtEcon(st.last_kml), true, st.weighted_avg_kml && st.last_kml ? `${st.last_kml >= st.weighted_avg_kml ? "+" : ""}${(st.last_kml - st.weighted_avg_kml).toFixed(2)} vs avg` : ""),
-    statusTile("Best / Worst", fmtEcon(st.best_kml), true, `Worst ${fmtEcon(st.worst_kml)}`),
-    statusTile("Fill-Ups", `${st.fill_count ?? 0}`, true, `${fmtVol(st.total_fuel_liters, 1)} total`),
-    statusTile("Total Spend", fmtINR(st.total_fuel_spend), true, avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : ""),
-    statusTile("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", true),
-    `<button type="button" id="fuelCompareGradesBtn" class="card-subtle card-hover px-3 py-2.5 text-left cursor-pointer col-span-1 sm:col-span-2 flex items-center justify-between gap-2"><div><div class="text-[10px] uppercase tracking-wider text-muted font-semibold">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-0.5">Compare 91 vs 95 vs E20 →</div></div></button>`,
+    fuelStatCard("Weighted Avg", fmtEcon(st.weighted_avg_kml), "Exact full-to-full"),
+    fuelStatCard("Last Cycle", fmtEcon(st.last_kml), st.weighted_avg_kml && st.last_kml ? `${st.last_kml >= st.weighted_avg_kml ? "+" : ""}${(st.last_kml - st.weighted_avg_kml).toFixed(2)} vs avg` : "—"),
+    fuelStatCard("Best / Worst", fmtEcon(st.best_kml), `Worst ${fmtEcon(st.worst_kml)}`),
+    fuelStatCard("Fill-Ups", `${st.fill_count ?? 0}`, `${fmtVol(st.total_fuel_liters, 1)} total`),
+    fuelStatCard("Total Spend", fmtINR(st.total_fuel_spend), avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : "—"),
+    fuelStatCard("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", "Actual spend per km"),
+    `<button type="button" id="fuelCompareGradesBtn" class="fuel-compare-cta"><div><div class="micro-label">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-1">Compare 91 vs 95 vs E20</div><div class="text-[11px] text-muted mt-0.5">Real-world economy &amp; ₹/km in Smart Insights</div></div><span class="text-accent font-semibold text-base shrink-0" aria-hidden="true">→</span></button>`,
   ].join("");
   $("fuelCompareGradesBtn")?.addEventListener("click", () => switchTab("smart"));
   if (state.activeFuelSub === "charts") renderFuelCharts();
@@ -1729,14 +1751,16 @@ function openRefuelModal(row = null, isDraft = false) {
   $("refuelNotes").value = row?.notes || "";
   // Camera receipt upload stays visible on create, confirm, and edit
   $("refuelUploadWrap").classList.remove("hidden");
+  const liveEff = $("refuelLiveEff");
+  if (liveEff) { liveEff.classList.add("hidden"); liveEff.textContent = ""; }
   $("refuelAttachmentsList").innerHTML = (row && !isDraft) ? (row.attachments || []).map((a) => {
     const isPdf = String(a.filename || "").toLowerCase().endsWith(".pdf") || String(a.mime_type || "").includes("pdf");
     return `
     <div class="relative">
       ${isPdf
-        ? `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer" class="w-14 h-14 flex items-center justify-center rounded-lg border text-[10px] font-semibold text-accent" style="border-color:var(--border);background:var(--surface-2)">PDF</a>`
-        : `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer"><img src="/api/uploads/${esc(a.filename)}" alt="Receipt" class="w-14 h-14 object-cover rounded-lg border" style="border-color:var(--border)" /></a>`}
-      <button type="button" data-del-att="${a.id}" class="absolute -top-1 -right-1 bg-red-600 text-white rounded-full w-4 h-4 text-[10px] leading-none cursor-pointer" title="Remove receipt">×</button>
+        ? `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer" class="pump-att-pdf">PDF</a>`
+        : `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer"><img src="/api/uploads/${esc(a.filename)}" alt="Receipt" class="pump-att-thumb" /></a>`}
+      <button type="button" data-del-att="${a.id}" class="pump-att-del" title="Remove receipt">×</button>
     </div>`;
   }).join("") : "";
   if (row && !isDraft) {
