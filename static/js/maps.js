@@ -1,4 +1,4 @@
-import { esc, fmtSpeed, relativeAge } from "./core.js";
+import { state, esc, fmtSpeed, relativeAge } from "./core.js";
 import { isPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 
@@ -7,20 +7,43 @@ const layers = {};
 let playbackTimer = null;
 let playbackMarker = null;
 
+let routeVersion = 0;
+export const onlineMaps = () => !isPrivacyMode() && state.data?.feature_flags?.external_location === true;
+export function clearLocationMaps() {
+  routeVersion++;
+  stopPlayback();
+  playbackMarker = null;
+  for (const key of Object.keys(maps)) {
+    const el = maps[key].getContainer();
+    maps[key].remove();
+    delete maps[key];
+    delete layers[key];
+    el.textContent = isPrivacyMode() ? "Location hidden in privacy mode" : "";
+  }
+}
+
 export function ensureMap(key, elId) {
   if (typeof L === "undefined") return null;
   const el = document.getElementById(elId);
   if (!el) return null;
+  if (isPrivacyMode()) {
+    el.textContent = "Location hidden in privacy mode";
+    return null;
+  }
   if (!maps[key]) {
-    maps[key] = L.map(elId, { attributionControl: false }).setView([22.5, 78.9], 5);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18 }).addTo(maps[key]);
+    el.textContent = "";
+    maps[key] = L.map(elId, { attributionControl: true }).setView([22.5, 78.9], 5);
+    if (onlineMaps()) L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18, attribution: "© OpenStreetMap contributors",
+    }).addTo(maps[key]);
+    else maps[key].attributionControl.addAttribution("Local view · online maps off");
     layers[key] = L.layerGroup().addTo(maps[key]);
   }
   return maps[key];
 }
 
 export function invalidateMap(key) {
-  if (maps[key]) setTimeout(() => maps[key].invalidateSize(), 120);
+  if (maps[key]) setTimeout(() => maps[key]?.invalidateSize(), 120);
 }
 
 export function stopPlayback() {
@@ -109,6 +132,7 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
 
 export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
   stopPlayback();
+  const version = ++routeVersion;
   const map = ensureMap("journey", "journeyMap");
   if (!map) return [];
   const layer = layers.journey;
@@ -129,7 +153,7 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
       notice.innerHTML =
         `<div style="margin-bottom:8px;opacity:0.85">${icon("pin", 22)}</div>` +
         '<div style="font-size:13px;font-weight:600">No GPS Breadcrumbs Recorded</div>' +
-        '<div style="font-size:11.5px;opacity:0.78;max-width:260px;margin-top:4px;line-height:1.45">Hyundai India CCU pushed odometer telemetry without GPS for this trip. Use <strong>Phone Live GPS</strong> for turn-by-turn routes.</div>';
+        '<div style="font-size:11.5px;opacity:0.78;max-width:260px;margin-top:4px;line-height:1.45">Hyundai India CCU pushed odometer telemetry without GPS for this trip. Only recorded vehicle positions are shown.</div>';
     }
     setTimeout(() => map.invalidateSize(), 120);
     return [];
@@ -141,7 +165,7 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
   if (routePoints.length >= 2) {
     L.circleMarker(routePoints[0], { radius: 6, color: "#fff", fillColor: "#10b981", fillOpacity: 1 }).bindPopup("Start").addTo(layer);
     L.circleMarker(routePoints[routePoints.length - 1], { radius: 6, color: "#fff", fillColor: "#ef4444", fillOpacity: 1 }).bindPopup("End").addTo(layer);
-    if (routePoints.length <= 10) {
+    if (onlineMaps() && routePoints.length <= 10) {
       try {
         const rr = await fetch(`/api/journeys/${id}/route?source=${encodeURIComponent(source)}`);
         if (rr.ok) {
@@ -153,6 +177,7 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
         }
       } catch {}
     }
+    if (version !== routeVersion || isPrivacyMode() || state.selectedTrip?.id !== id || state.selectedTrip?.source !== source) return [];
     L.polyline(routePoints, { color: estimated ? "#64748b" : "#6366f1", weight: 4, opacity: 0.92 })
       .bindPopup(estimated ? "Estimated road route (OSRM)" : "GPS Breadcrumb Track").addTo(layer);
     map.fitBounds(routePoints, { padding: [22, 22], maxZoom: 15 });

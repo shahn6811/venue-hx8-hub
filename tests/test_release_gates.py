@@ -199,6 +199,7 @@ def test_poll_reports_newest_persisted_vehicle_pin(sandbox, monkeypatch):
 
 
 def test_hybrid_api_isolated_offline_replay_expiry_and_history(sandbox, monkeypatch):
+    hub.store.set_runtime_meta("feature_flags", {"hybrid_gps": True})
     import time
     now = int(time.time()*1000)
     client = hub.app.test_client()
@@ -234,12 +235,13 @@ def test_hybrid_api_isolated_offline_replay_expiry_and_history(sandbox, monkeypa
     with sandbox.connect() as conn:
         conn.execute("UPDATE phone_fixes SET t=t-200000")
         assert conn.execute("SELECT count(*) FROM location_points WHERE point_source='phone'").fetchone()[0] == 0
-    assert view()["current"]["state"] == "ended"
+    assert view()["current"]["state"] == "stale"
     assert hub.store.get_dashboard_payload()["latest"]["lon"] == 70
     poll.assert_not_called()
 
 
 def test_phone_permit_is_write_only_and_revoked_on_logout(sandbox, monkeypatch):
+    hub.store.set_runtime_meta("feature_flags", {"hybrid_gps": True})
     import time
     monkeypatch.setenv("VENUE_PASSCODE","fixture")
     client = hub.app.test_client()
@@ -256,3 +258,78 @@ def test_phone_permit_is_write_only_and_revoked_on_logout(sandbox, monkeypatch):
     assert client.post("/api/tracking",json={"points":[sample]},headers={**upload,"Origin":"https://elsewhere.invalid"}).status_code == 403
     assert client.post("/api/auth/logout",headers=auth).status_code == 200
     assert client.post("/api/tracking",json={"points":[sample]},headers=upload).status_code == 401
+
+
+def test_phase3_private_defaults_history_and_retention(sandbox):
+    import time
+    from hybrid_gps import prune_tracks
+    c = hub.app.test_client()
+    assert c.get("/api/tracking").status_code == 403
+    assert c.post("/api/tracking/permit").status_code == 403
+    assert c.post("/api/location/push", json={}).status_code == 403
+    assert c.get("/phone-gps").status_code == 302
+    hub.store.set_runtime_meta("feature_flags", {"hybrid_gps": True})
+    now = int(time.time()*1000)
+    items = [dict(trip=f"phone_fixture_{i}", lat=20, lon=70, a=10, t=now-i*1000, s=15) for i in range(22)]
+    assert c.post("/api/tracking", json={"points": items}).status_code == 200
+    assert c.get("/api/tracking").json["more"]
+    assert len(c.get("/api/tracking?offset=20").json["trips"]) == 2
+    detail = c.get("/api/tracking?trip=phone_fixture_21").json
+    assert detail["current"]["trip"] == items[-1]["trip"] and detail["vehicle"] is None
+    with sandbox.connect() as conn:
+        conn.execute("UPDATE phone_fixes SET t=1 WHERE trip=?", (items[0]["trip"],))
+    prune_tracks(sandbox)
+    with sandbox.connect() as conn:
+        assert conn.execute("SELECT count(*) FROM phone_fixes").fetchone()[0] == 21
+    assert c.delete("/api/phone-history", json={}).status_code == 400
+    assert c.delete("/api/phone-history", json={"confirm":"delete-phone-history"}).status_code == 200
+    assert not c.get("/api/tracking").json["trips"]
+
+
+def test_phase3_vehicle_evidence(sandbox):
+    from bluelink_client import _vehicle_fix, BluelinkClient
+    from types import SimpleNamespace
+    from time_utils import now_ist_str
+    now = now_ist_str()
+    raw = dict(coord=dict(lat=20, lon=70, alt=99999), head=500, speed={"value":999})
+    assert _vehicle_fix(None, {}, dict(raw,time="20990101000000"))[1] is None
+    pin = _vehicle_fix(None, {}, dict(raw,time=now))[1]
+    assert pin["alt_m"] is pin["heading_deg"] is pin["gps_speed_kmh"] is None
+    hub.store.record_external_gps_point(21, 71, timestamp=now)
+    hub.store.record_snapshot(dict(vehicle_time=now, fetched_at=now, source="cached",
+                                   location=pin, sleep_mode=1, odometer_km=100))
+    data = hub.store.get_dashboard_payload()
+    assert [p["point_source"] for p in data["recent_points"]] == ["vehicle"]
+    c = hub.app.test_client()
+    home = dict(name="Home", lat=20, lon=70, radius_m=250)
+    assert c.post("/api/geofences", json=dict(home,lon=71)).status_code == 409
+    assert c.post("/api/geofences", json=home).status_code == 201
+    vm = SimpleNamespace(vehicles={"A": None})
+    client = BluelinkClient(hub.store.get_runtime_meta,hub.store.set_runtime_meta)
+    assert client._primary_id(vm) == "A"
+    vm.vehicles = {"B": None, "A": None}
+    assert client._primary_id(vm) == "A"
+    del vm.vehicles["A"]
+    with pytest.raises(RuntimeError):
+        client._primary_id(vm)
+
+
+def test_phase3_valet_crossing():
+    from smart_features import evaluate_valet_rules
+    from time_utils import parse_dt
+    now = parse_dt("2026-01-01 14:00:00")
+    cfg = {"enabled": True, "started_at": "2026-01-01 13:50:00"}
+    def check(minute, lat, speed):
+        nonlocal cfg
+        ts = f"2026-01-01 13:{minute}:00"
+        result = evaluate_valet_rules(cfg, dict(activity="parked", lat=lat, lon=70, vehicle_time=ts,
+                                                 location_time=ts, gps_speed_kmh=speed), now)
+        cfg = result["cfg"]
+        return {entry["key"] for entry in result["violations"]}
+    assert not check(10, 21, 90) and cfg["gps_state"] == "Awaiting parked GPS"
+    assert not check(51, 20, 0)
+    assert check(52, 21, 90) == {"valet_speed", "valet_geofence"}
+    assert not check(52, 21, 90)
+    assert not check(53, 21, 90)
+    assert not check(54, 20, 0)
+    assert check(55, 21, 0) == {"valet_geofence"}

@@ -346,6 +346,18 @@ def compute_trip_split(
     }
 
 
+def fresh_observation(stamp, now=None):
+    dt = parse_dt(stamp)
+    return bool(dt and -300 <= ((now or datetime.now(IST)) - dt).total_seconds() <= 1800)
+
+
+def can_anchor(latest, now=None):
+    return bool(latest and latest.get("activity") in ("parked", "sleeping")
+                and latest.get("lat") is not None and latest.get("lon") is not None
+                and fresh_observation(latest.get("vehicle_time"), now)
+                and fresh_observation(latest.get("location_time"), now))
+
+
 def evaluate_valet_rules(
     valet_cfg: Optional[Dict[str, Any]],
     latest: Optional[Dict[str, Any]],
@@ -360,54 +372,59 @@ def evaluate_valet_rules(
     violations: List[Dict[str, str]] = []
     max_spd = float(cfg.get("max_speed_kmh") or 60.0)
     rad_m = float(cfg.get("radius_m") or 500.0)
-    spd = latest.get("wheel_speed_kmh")
-    if spd is None:
-        spd = latest.get("gps_speed_kmh")
-    if spd is not None:
-        spd_f = float(spd)
-        if spd_f > float(cfg.get("max_seen_speed") or 0.0):
-            cfg["max_seen_speed"] = round(spd_f, 1)
-        if spd_f > max_spd:
-            violations.append({
-                "key": "valet_speed",
-                "title": f"Valet Speed Limit Breached ({spd_f:.0f} km/h)",
-                "body": f"Vehicle exceeded your {max_spd:.0f} km/h valet cap at {latest.get('vehicle_time')}.",
-                "priority": "critical",
-            })
+    started = parse_dt(cfg.get("started_at"))
 
-    h_lat, h_lon = cfg.get("anchor_lat"), cfg.get("anchor_lon")
-    c_lat, c_lon = latest.get("lat"), latest.get("lon")
-    if h_lat is not None and h_lon is not None and c_lat is not None and c_lon is not None:
-        dist_m = _haversine_m(float(h_lat), float(h_lon), float(c_lat), float(c_lon))
-        cfg["last_distance_m"] = round(dist_m)
-        if dist_m > rad_m:
-            violations.append({
-                "key": "valet_geofence",
-                "title": f"Valet Geofence Exit ({dist_m:.0f}m away)",
-                "body": f"Vehicle moved outside your {rad_m:.0f}m valet/service boundary.",
-                "priority": "critical",
-            })
+    def usable(stamp):
+        return fresh_observation(stamp, cur_now) and (not started or parse_dt(stamp) >= started)
+
+    vt, gt = latest.get("vehicle_time"), latest.get("location_time")
+    gps = usable(gt) and latest.get("lat") is not None and latest.get("lon") is not None
+    if cfg.get("anchor_lat") is None or cfg.get("anchor_lon") is None:
+        if gps and can_anchor(latest, cur_now):
+            cfg.update(anchor_lat=latest["lat"], anchor_lon=latest["lon"], outside=False)
+        else:
+            cfg["gps_state"] = "Awaiting parked GPS"
+    if cfg.get("anchor_lat") is not None and cfg.get("anchor_lon") is not None:
+        cfg["gps_state"] = "Monitoring" if gps else "Waiting for fresh GPS"
+        if gps and gt > (cfg.get("checked_fix") or ""):
+            dist = _haversine_m(cfg["anchor_lat"], cfg["anchor_lon"], latest["lat"], latest["lon"])
+            if dist > rad_m and not cfg.get("outside"):
+                violations.append(dict(key="valet_geofence", title=f"Valet geofence exit ({dist:.0f} m)",
+                                       body=f"Outside the {rad_m:.0f} m boundary at {gt} IST.",
+                                       priority="critical", time=gt))
+            cfg.update(outside=dist > rad_m, checked_fix=gt, last_distance_m=round(dist))
+
+    spd = latest.get("wheel_speed_kmh") if usable(vt) else None
+    stamp = vt
+    if spd is None and gps:
+        spd, stamp = latest.get("gps_speed_kmh"), gt
+    if spd is not None and 0 <= spd <= 350 and stamp > (cfg.get("checked_speed") or ""):
+        cfg["max_seen_speed"] = max(spd, cfg.get("max_seen_speed") or 0)
+        if spd > max_spd and not cfg.get("speeding"):
+            violations.append(dict(key="valet_speed", title=f"Valet speed limit exceeded ({spd:.0f} km/h)",
+                                   body=f"Above {max_spd:.0f} km/h at {stamp} IST.",
+                                   priority="critical", time=stamp))
+        cfg.update(speeding=spd > max_spd, checked_speed=stamp)
 
     start_odo = cfg.get("anchor_odo_km")
     curr_odo = latest.get("odometer_km")
     if start_odo is not None and curr_odo is not None and float(curr_odo) >= float(start_odo):
         cfg["distance_driven_km"] = round(float(curr_odo) - float(start_odo), 1)
 
-    if (cur_now.hour >= 22 or cur_now.hour < 7) and latest.get("activity") == "driving":
+    if usable(vt) and (parse_dt(vt).hour >= 22 or parse_dt(vt).hour < 7) and latest.get("activity") == "driving":
         violations.append({
             "key": "valet_afterhours",
             "title": "Valet After-Hours Movement",
-            "body": f"Vehicle detected driving at {cur_now.strftime('%H:%M')} while Valet Guard is ON.",
+            "body": f"Vehicle detected driving at {parse_dt(vt).strftime('%H:%M')} while Valet Guard is ON.",
             "priority": "critical",
         })
 
     if violations:
         existing = list(cfg.get("alerts") or [])
         seen_ts = {(a.get("key"), a.get("time")) for a in existing}
-        ts_str = str(latest.get("vehicle_time") or cur_now.strftime("%Y-%m-%d %H:%M:%S"))
+        violations = [v for v in violations if (v["key"], v.get("time", vt)) not in seen_ts]
         for v in violations:
-            if (v["key"], ts_str) not in seen_ts:
-                existing.insert(0, {"key": v["key"], "title": v["title"], "body": v["body"], "time": ts_str})
+            existing.insert(0, {"key": v["key"], "title": v["title"], "body": v["body"], "time": v.get("time", vt)})
         cfg["alerts"] = existing[:15]
 
     return {"cfg": cfg, "violations": violations}

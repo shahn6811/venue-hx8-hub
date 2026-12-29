@@ -285,6 +285,7 @@ export function buildDemoDashboard() {
       },
     },
     feature_flags: {
+      hybrid_gps: false, external_location: false,
       smart_insights: true, battery_forecast: true, city_highway_split: true, parking_note: true,
       receipt_parser: true, fastag_webhook: true, trip_planner: true, trip_split: true,
       costs_tab: true, stations_tab: true, emergency_card: true, valet_guard: true,
@@ -292,6 +293,8 @@ export function buildDemoDashboard() {
       report_center: true, route_planner: true,
     },
     feature_registry: [
+      { key: "hybrid_gps", label: "Optional phone trips", group: "System", description: "Unavailable in demo.", default: false, applies_to: "Both", enabled: false },
+      { key: "external_location", label: "Online maps and place names", group: "System", description: "Unavailable in demo.", default: false, applies_to: "Both", enabled: false },
       { key: "smart_insights", label: "Smart Insights", group: "Telemetry", description: "Real vs MID range, refuel predictor, efficiency drift, grade comparison & heatmaps.", default: true, applies_to: "Both", enabled: true },
       { key: "battery_forecast", label: "12V Self-Discharge Forecast", group: "Telemetry", description: "Estimates parked %/day drop and days until hitting the low-12V warning threshold.", default: true, applies_to: "Both", enabled: true },
       { key: "city_highway_split", label: "City vs Highway Context", group: "Telemetry", description: "Auto-tags trips/cycles as City, Mixed, or Highway so traffic doesn't skew comparisons.", default: true, applies_to: "Both", enabled: true },

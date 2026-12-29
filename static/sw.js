@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.10.1";
+const CACHE_VERSION = "venue-hub-v3.11.0";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -35,7 +35,7 @@ const SHELL_ASSETS = [
   "/static/js/trip-detector.js",
   "/static/js/hybrid.js",
   "/static/js/hybrid-map.js",
-  "/phone-gps"
+
 ];
 
 self.addEventListener("install", (event) => {
@@ -97,17 +97,9 @@ self.addEventListener("fetch", (event) => {
 
   // Never cache live polls, secrets, auth, trash, raw payloads, exports, backups, or uploads
   if (
-    url.hostname === "tile.openstreetmap.org" ||
-    url.pathname.startsWith("/api/tracking") ||
-    url.pathname.startsWith("/api/poll") ||
-    url.pathname.startsWith("/api/webhooks/") ||
-    url.pathname.startsWith("/api/auth/") ||
-    url.pathname.startsWith("/api/trash") ||
-    url.pathname.startsWith("/api/uploads/") ||
-    url.pathname.startsWith("/api/export/") ||
-    url.pathname.startsWith("/api/backup/") ||
-    url.pathname.endsWith("/raw") ||
-    url.pathname === "/api/documents"
+    url.hostname.endsWith(".tile.openstreetmap.org") || url.hostname === "tile.openstreetmap.org" ||
+    url.pathname === "/phone-gps" ||
+    (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/documents/file/"))
   ) {
     return;
   }

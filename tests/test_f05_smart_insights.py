@@ -72,7 +72,7 @@ def test_f05_geofence_lifecycle_and_validation(tmp_path, monkeypatch):
     assert client.post("/api/geofences", json={"name": "Bad", "lat": 120.0, "lon": 72.8}).status_code == 400
 
     # Create -> appears in dashboard geofences -> soft delete -> 404 on repeat delete
-    r1 = client.post("/api/geofences", json={"name": "Home", "lat": 19.076, "lon": 72.8777, "radius_m": 250})
+    r1 = client.post("/api/geofences", json={"name": "Office", "lat": 19.076, "lon": 72.8777, "radius_m": 250})
     assert r1.status_code == 201
     gf_id = r1.get_json()["geofence"]["id"]
     assert any(g["id"] == gf_id for g in r1.get_json()["dashboard"]["geofences"])

@@ -610,6 +610,8 @@ def test_time_utils_version_and_offline_vendor_bundle():
         assert "/static/vendor/fonts/fonts.css" in html
         assert "v3.3.0" in html
 
+        assert client.get("/phone-gps").status_code == 302
+        app_mod.store.set_runtime_meta("feature_flags", {"hybrid_gps": True})
         gps_html = client.get("/phone-gps").get_data(as_text=True)
         assert "cdn.tailwindcss.com" not in gps_html
         assert "/static/css/tailwind.built.css" in gps_html
@@ -866,7 +868,7 @@ def test_feature_flags_and_smart_features_suite():
     # Valet violations
     vres = sf.evaluate_valet_rules(
         {"enabled": True, "max_speed_kmh": 60, "radius_m": 500, "anchor_lat": 19.0, "anchor_lon": 72.8, "anchor_odo_km": 3000},
-        {"lat": 19.01, "lon": 72.81, "wheel_speed_kmh": 78, "odometer_km": 3004.5, "activity": "driving", "vehicle_time": "2026-12-26 23:10:00"},
+        {"location_time": "2026-12-26 23:10:00", "lat": 19.01, "lon": 72.81, "wheel_speed_kmh": 78, "odometer_km": 3004.5, "activity": "driving", "vehicle_time": "2026-12-26 23:10:00"},
         now=datetime(2026, 12, 26, 23, 10, 0, tzinfo=IST),
     )
     keys = {v["key"] for v in vres["violations"]}

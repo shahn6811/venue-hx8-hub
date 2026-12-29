@@ -142,7 +142,7 @@ def _format_location_time(loc_dt: Any) -> Optional[str]:
                 return None
         else:
             return None
-        if dt.year <= 2001:
+        if dt.year <= 2001 or dt.astimezone(IST) > datetime.now(IST) + timedelta(minutes=5):
             return None
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=IST)
@@ -171,9 +171,11 @@ def _vehicle_fix(vehicle: Any, root: dict, park: Optional[dict] = None):
         if (not ts or lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180
                 or (abs(lat) <= 0.001 and abs(lon) <= 0.001)):
             return
+        alt, heading, speed = map(_gps_number, (alt, heading, speed))
         candidates.append((source, {
-            "location_time": ts, "lat": lat, "lon": lon, "alt_m": _gps_number(alt),
-            "heading_deg": _gps_number(heading), "gps_speed_kmh": _gps_number(speed),
+            "location_time": ts, "lat": lat, "lon": lon, "alt_m": alt if alt is not None and -500 <= alt <= 9000 else None,
+            "heading_deg": heading if heading is not None and 0 <= heading < 360 else None,
+            "gps_speed_kmh": speed if speed is not None and 0 <= speed <= 350 else None,
         }))
 
     for path in (("Location",), ("state", "Location"), ("state", "Vehicle", "Location")):
@@ -631,6 +633,24 @@ class BluelinkClient:
             return
         raise KeyError("resMsg")
 
+    def _primary_id(self, vm):
+        # One physical vehicle per database. Never switch silently on provider reorder.
+        ids = list(vm.vehicles)
+        if not ids:
+            raise RuntimeError("No vehicle available")
+        if not self._get_meta or not self._set_meta:
+            return ids[0]
+        fingerprints = {hashlib.sha256(str(k).encode()).hexdigest(): k for k in ids}
+        pinned = self._get_meta("primary_vehicle_digest", "")
+        if not pinned:
+            if len(ids) != 1:
+                raise RuntimeError("Select a single primary vehicle before syncing this database")
+            pinned = next(iter(fingerprints))
+            self._set_meta("primary_vehicle_digest", pinned)
+        if pinned not in fingerprints:
+            raise RuntimeError("Primary vehicle unavailable. Sync paused to protect existing history.")
+        return fingerprints[pinned]
+
     def _run_fetch(self, vm: VehicleManager, force: bool) -> None:
         api = getattr(vm, "api", None)
         use_safe_ccs2 = (
@@ -643,7 +663,7 @@ class BluelinkClient:
         # commands scoped to that same vehicle even on multi-car accounts.
         if not vm.vehicles:
             raise RuntimeError("No primary vehicle available.")
-        vehicle = next(iter(vm.vehicles.values()))
+        vehicle = vm.vehicles[self._primary_id(vm)]
         if use_safe_ccs2 and getattr(vehicle, "ccu_ccs2_protocol_support", 0):
             self._safe_ccs2_call(vm, vehicle, force=force)
         elif force:
@@ -715,7 +735,7 @@ class BluelinkClient:
             if not vm.vehicles:
                 raise RuntimeError("No vehicles returned for this Bluelink account.")
 
-            vid = next(iter(vm.vehicles.keys()))
+            vid = self._primary_id(vm)
             vehicle = vm.vehicles[vid]
             mode = "force" if force else "cached"
             snapshot = _extract_snapshot(vehicle, mode=mode)
@@ -750,7 +770,7 @@ class BluelinkClient:
                 vm.check_and_refresh_token()
                 if not vm.vehicles:
                     return {"month": target_month, "days": [], "available": False}
-                vid = next(iter(vm.vehicles.keys()))
+                vid = self._primary_id(vm)
                 vehicle = vm.vehicles[vid]
                 vm.update_month_trip_info(vid, target_month)
                 mt = getattr(vehicle, "month_trip_info", None)

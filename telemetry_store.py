@@ -207,6 +207,10 @@ class TelemetryStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_vehicle_position ON telemetry_snapshots(location_time);
 
+                CREATE TABLE IF NOT EXISTS legacy_phone_points (
+                    location_time TEXT PRIMARY KEY, lat REAL, lon REAL, alt_m REAL,
+                    heading_deg REAL, gps_speed_kmh REAL
+                );
                 CREATE TABLE IF NOT EXISTS phone_fixes (
                     trip TEXT NOT NULL, t INTEGER NOT NULL,
                     lat REAL NOT NULL, lon REAL NOT NULL, accuracy REAL NOT NULL,
@@ -553,6 +557,10 @@ class TelemetryStore:
     ) -> Dict[str, Any]:
         """Store a normalized Bluelink snapshot, track GPS waypoints, rebuild journeys/alerts."""
         loc = snap.get("location") or {}
+        if loc:
+            observed = _parse_dt(loc.get("location_time"))
+            if not observed or observed > datetime.now(IST) + timedelta(minutes=5):
+                loc = {}
         with self._lock, self._connect() as conn:
             prev = conn.execute(
                 "SELECT * FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT 1"
@@ -670,7 +678,8 @@ class TelemetryStore:
                         (snap["vehicle_time"],),
                     ).fetchone()
                     existing_lt = existing_lt_row["location_time"] if existing_lt_row else None
-                    if not existing_lt or str(loc["location_time"]) > str(existing_lt):
+                    if (not existing_lt or str(loc["location_time"]) > str(existing_lt)
+                            or str(existing_lt) > (datetime.now(IST) + timedelta(minutes=5)).strftime(FMT)):
                         conn.execute(
                             """
                             UPDATE telemetry_snapshots
@@ -933,7 +942,7 @@ class TelemetryStore:
 
         writes = _JourneyWrites()
         writes.execute("UPDATE location_points SET journey_id = NULL WHERE journey_id IS NOT NULL")
-        points = [dict(r) for r in conn.execute("SELECT * FROM location_points ORDER BY location_time ASC").fetchall()]
+        points = [dict(r) for r in conn.execute("SELECT * FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') ORDER BY location_time ASC").fetchall()]
         point_dts = [_parse_dt(p["location_time"]) for p in points]
 
         # Pre-assign every GPS point to at most ONE journey (closest time window)
@@ -1388,7 +1397,7 @@ class TelemetryStore:
                 dict(r)
                 for r in conn.execute(
                     "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km "
-                    "FROM location_points WHERE journey_id = ? ORDER BY location_time ASC",
+                    "FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') AND journey_id = ? ORDER BY location_time ASC",
                     (journey_id,),
                 ).fetchall()
             ]
@@ -1630,18 +1639,20 @@ class TelemetryStore:
             recent_points = [
                 dict(r) for r in conn.execute(
                     "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, journey_id, point_source "
-                    "FROM location_points ORDER BY location_time DESC LIMIT 200"
+                    "FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') ORDER BY location_time DESC LIMIT 200"
                 ).fetchall()
             ]
             recent_points.reverse()
 
             # Parking always uses vehicle evidence. Historical mixed points stay unclassified.
-            latest_snap = all_snaps[-1] if all_snaps else None
+            latest_snap = dict(all_snaps[-1]) if all_snaps else None
             if latest_snap is not None:
+                for key in ("lat", "lon", "alt_m", "heading_deg", "gps_speed_kmh", "location_time"):
+                    latest_snap[key] = None
                 vehicle_fix = conn.execute(
                     "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh "
                     "FROM telemetry_snapshots WHERE location_time IS NOT NULL AND lat IS NOT NULL "
-                    "AND lon IS NOT NULL ORDER BY location_time DESC LIMIT 1"
+                    "AND lon IS NOT NULL AND datetime(location_time) <= datetime('now','+335 minutes') ORDER BY location_time DESC LIMIT 1"
                 ).fetchone()
                 if vehicle_fix:
                     latest_snap.update(dict(vehicle_fix))
@@ -1668,7 +1679,7 @@ class TelemetryStore:
             "server_time": _now_ist_str(),
             "settings": settings,
             "poller": poller_meta,
-            "latest": all_snaps[-1] if all_snaps else None,
+            "latest": latest_snap,
             "analytics": analytics,
             "journeys": journeys,
             "refuels": refuels,
@@ -1785,18 +1796,12 @@ class TelemetryStore:
         else:
             loc_time = _now_ist_str()
         with self._lock, self._connect() as conn:
-            last_odo = conn.execute("SELECT odometer_km FROM telemetry_snapshots ORDER BY vehicle_time DESC LIMIT 1").fetchone()
-            odo = last_odo["odometer_km"] if last_odo else None
             cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO location_points (location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, point_source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'phone')
-                """,
-                (loc_time, round(float(lat), 6), round(float(lon), 6), alt_m, heading_deg, speed_kmh, odo),
+                """INSERT OR IGNORE INTO legacy_phone_points
+                   (location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh) VALUES (?, ?, ?, ?, ?, ?)""",
+                (loc_time, round(float(lat), 6), round(float(lon), 6), alt_m, heading_deg, speed_kmh),
             )
             inserted = cur.rowcount > 0
-            if inserted:
-                self._rebuild_journeys_locked(conn)
         return {"ok": True, "source": "phone", "location_time": loc_time, "inserted": inserted}
 
     def maybe_rotate_daily_backup(self, keep_days: int = 30) -> Optional[str]:
