@@ -1497,11 +1497,17 @@ class FuelioStore:
         if due_date is not None and _parse_dt(f"{due_date[:10]} 00:00:00") is None:
             raise ValueError("due_date must be a valid YYYY-MM-DD date.")
         due_date = due_date[:10] if due_date else None
-        if due_odo is None and due_date is None:
-            raise ValueError("Provide at least due_odo_km or due_date.")
         with self._lock, self._connect() as conn:
             if reminder_id is not None:
-                cur = conn.execute(
+                exists = conn.execute(
+                    "SELECT id FROM reminders WHERE id=? AND deleted_at IS NULL",
+                    (reminder_id,),
+                ).fetchone()
+                if not exists:
+                    raise LookupError("Reminder not found.")
+                if due_odo is None and due_date is None:
+                    raise ValueError("Provide at least due_odo_km or due_date.")
+                conn.execute(
                     """
                     UPDATE reminders SET title=?, category=?, due_odo_km=?, due_date=?,
                         repeat_km=?, repeat_months=?, completed=?, notes=?
@@ -1517,10 +1523,10 @@ class FuelioStore:
                         reminder_id,
                     ),
                 )
-                if cur.rowcount == 0:
-                    raise LookupError("Reminder not found.")
                 rid = reminder_id
             else:
+                if due_odo is None and due_date is None:
+                    raise ValueError("Provide at least due_odo_km or due_date.")
                 cur = write_once(conn, operation,
                     """
                     INSERT INTO reminders (vehicle_id, title, category, due_odo_km, due_date, repeat_km, repeat_months, completed, notes, created_at)

@@ -51,6 +51,8 @@ def test_f13_obd_bounds_secret_strip_and_reminder_maintenance_validation(tmp_pat
     r_rem = client.post("/api/reminders", json={"title": "Oil Change", "category": "Service", "due_date": "2027-05-01"})
     assert r_rem.status_code == 201
     rid = r_rem.get_json()["reminder"]["id"]
+    assert client.patch("/api/reminders/999999", json={"title": "Missing"}).status_code == 404
+    assert client.patch(f"/api/reminders/{rid}", json={"title": "Oil Change"}).status_code == 400
     assert client.delete(f"/api/reminders/{rid}").status_code == 200
     assert client.delete(f"/api/reminders/{rid}").status_code == 404
 
