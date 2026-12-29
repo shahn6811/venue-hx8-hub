@@ -231,12 +231,12 @@ function buildTopics(data) {
       badgeCls: "badge-ok",
       live: "Privacy Mode masks plates, coordinates, map links, and station names instantly (press P).",
       how: [
-        "Web uses VENUE_PASSCODE to set an HttpOnly session cookie. Mobile never receives your master VENUE_API_TOKEN—instead POST /api/auth/login issues a signed 90-day revocable token (vm1.<exp>.<hmac>) derived from FLASK_SECRET_KEY + VENUE_PASSCODE.",
+        "Web uses VENUE_PASSCODE to set an HttpOnly session cookie. Mobile never receives your master VENUE_API_TOKEN—instead POST /api/auth/login issues a signed 90-day revocable token (vm1.<exp>.<jti>.<hmac>) derived from FLASK_SECRET_KEY + VENUE_PASSCODE + token epoch.",
         "Rotating VENUE_PASSCODE in Vercel immediately revokes every issued phone/Android Auto token.",
         "Brute-force lockout persists in Turso/SQLite: 8 wrong guesses lock an IP for 15 min; 20 consecutive global failures lock logins for 10 min (429).",
         "Feature Flags (GET/POST /api/features) live in the same cloud database, so hiding a feature on Web hides it in React Native automatically on the next sync.",
       ],
-      formula: "vm1 token = 'vm1.' + exp_unix + '.' + HMAC-SHA256(key=sha256(secret + ':' + passcode), msg='vm1.' + exp_unix)",
+      formula: "vm1 token = 'vm1.' + exp_unix + '.' + jti + '.' + HMAC-SHA256(key=sha256('venue-mobile-v1:' + secret + ':' + passcode + ':ep' + epoch), msg='vm1.' + exp_unix + '.' + jti)",
       note: "GitHub Actions uses the separate VENUE_API_TOKEN secret strictly for 15-min cached polling and weekly JSON backups.",
     },
     {
