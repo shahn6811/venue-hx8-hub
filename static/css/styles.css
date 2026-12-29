@@ -2271,6 +2271,107 @@ section[id^="tab-"]:not(.hidden) {
   .st-map-frame { height: 320px; }
 }
 
+/* Phase U9 — Reports, Exports & Modals */
+.rpt-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease-out), background-color 160ms var(--ease-out), box-shadow 180ms var(--ease-out);
+}
+.rpt-tile::after {
+  content: "→";
+  position: absolute;
+  top: 12px;
+  right: 13px;
+  font-size: 12px;
+  color: var(--muted);
+  transition: transform 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+.rpt-tile:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-accent);
+  background: var(--accent-soft);
+  box-shadow: var(--shadow-xs);
+}
+.rpt-tile:hover::after {
+  transform: translateX(2px);
+  color: var(--accent-text);
+}
+.settings-section-hdr {
+  grid-column: 1 / -1;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent-text);
+  padding-top: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-toggle-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.settings-sticky-foot {
+  grid-column: 1 / -1;
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  margin: 4px -20px -20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-solid);
+  background-image: var(--surface-card);
+  border-radius: 0 0 20px 20px;
+}
+.cmd-search-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.home-preview-dialog {
+  border-radius: 18px;
+  padding: 20px;
+  background: var(--surface-solid);
+  background-image: var(--surface-card);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--surface-bevel), var(--shadow-modal);
+  color: var(--text);
+}
+.home-preview-dialog::backdrop {
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(8px);
+}
+.raw-pre-surface {
+  padding: 16px;
+  font-size: 11px;
+  overflow: auto;
+  flex: 1;
+  background: var(--input-bg);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
 /* Mobile Floating Frosted-Glass Dock */
 .mobile-bottom-nav {
   display: none;
