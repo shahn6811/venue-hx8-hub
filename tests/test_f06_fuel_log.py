@@ -47,10 +47,21 @@ def test_f06_invalid_receipt_does_not_create_orphan_refuel(tmp_path, monkeypatch
 def test_f06_edit_preserves_auto_pct_and_vehicle_id_and_validates_fields(tmp_path, monkeypatch):
     _, fs, client = _wire_temp_app(tmp_path, monkeypatch)
 
-    # Blank fill-up & invalid event_time rejected
+    # Blank fill-up & invalid event_time / fuel % bounds rejected
     assert client.post("/api/refuels", json={"odometer_km": 1000}).status_code == 400
     assert client.post("/api/refuels", json={"odometer_km": 1000, "cost_inr": 1000, "event_time": "not-a-date"}).status_code == 400
     assert client.post("/api/refuels", json={"odometer_km": 1000, "cost_inr": 1000, "full_tank": 9}).status_code == 400
+    assert client.post("/api/refuels", json={"odometer_km": 1000, "cost_inr": 1000, "fuel_before_pct": -5}).status_code == 400
+    assert client.post("/api/refuels", json={"odometer_km": 1000, "cost_inr": 1000, "fuel_after_pct": 120}).status_code == 400
+
+    # Zero-cost fill-up must not synthesize price_per_l=0.0
+    free_fill = fs.save_refuel_full({
+        "odometer_km": 1500,
+        "event_time": "2026-12-26 10:30:00",
+        "liters_actual": 10.0,
+        "cost_inr": 0.0,
+    })
+    assert free_fill["price_per_l"] is None
 
     # Non-ASCII Unicode target_id rejected cleanly on /api/attachments
     r_att = client.post(

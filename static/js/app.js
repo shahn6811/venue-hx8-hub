@@ -925,7 +925,7 @@ function renderFuel() {
             </div>
             <div class="text-right tabular-nums shrink-0">
               <div class="font-semibold text-primary text-[13px]">${fmtDist(r.odometer_km, 0)}</div>
-              ${r.distance_since_prev_km ? `<span class="badge mt-1">+${fmtDist(r.distance_since_prev_km, 0)}</span>` : ""}
+              ${r.distance_since_prev_km != null ? `<span class="badge mt-1">+${fmtDist(r.distance_since_prev_km, 0)}</span>` : ""}
             </div>
           </div>
 
@@ -934,7 +934,7 @@ function renderFuel() {
             ${stDisplay ? `<span class="inline-flex items-center gap-1.5 font-medium text-primary mr-1">${icon("pin", 12, "text-muted")}${esc(stDisplay)}</span>` : ""}
             <span class="badge">${esc(r.fuel_type)}</span>
             <span class="badge ${bc}">${bt}</span>
-            ${r.computed_kml ? `<span class="badge badge-ok tabular-nums">${fmtEcon(r.computed_kml)}</span>` : ""}
+            ${r.computed_kml != null ? `<span class="badge badge-ok tabular-nums">${fmtEcon(r.computed_kml)}</span>` : ""}
             ${r.weather_temp_c !== null && r.weather_temp_c !== undefined ? `<span class="badge tabular-nums">${icon("cloudSun", 11)} ${r.weather_temp_c}°C</span>` : ""}
             ${r.attachments?.length ? `<span class="badge tabular-nums">${icon("paperclip", 11)} ${r.attachments.length}</span>` : ""}
           </div>
@@ -975,7 +975,7 @@ function renderFuel() {
     statusTile("Weighted Avg", fmtEcon(st.weighted_avg_kml), true, "Exact full-to-full"),
     statusTile("Best / Worst", fmtEcon(st.best_kml), true, `Worst ${fmtEcon(st.worst_kml)}`),
     statusTile("Total Spend", fmtINR(st.total_fuel_spend), true, fmtVol(st.total_fuel_liters, 2)),
-    statusTile("Fuel Cost / Dist", st.fuel_cost_per_km ? fmtCostPerDist(st.fuel_cost_per_km) : "—", true),
+    statusTile("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", true),
   ].join("");
   if (state.activeFuelSub === "charts") renderFuelCharts();
 }
@@ -983,6 +983,7 @@ function renderFuel() {
 function renderFuelCharts() {
   const pts = state.data?.fuelio?.trends?.consumption_points || [];
   if (pts.length) {
+    $("fuelEffFullEmpty")?.classList.add("hidden");
     renderBarChart("fuelEffFull", "fuelEffFullChart", pts.map((p) => String(p.date || "")), [{
       label: state.unit === "imperial" ? "mpg" : "km/L",
       data: pts.map((p) => state.unit === "imperial" ? Number((p.kml * 2.35215).toFixed(1)) : p.kml),
@@ -990,15 +991,18 @@ function renderFuelCharts() {
       borderRadius: 5,
     }]);
   } else {
+    $("fuelEffFullEmpty")?.classList.remove("hidden");
     destroyChart("fuelEffFull");
   }
   const mo = state.data?.fuelio?.trends?.monthly || [];
   if (mo.length) {
+    $("fuelMonthlyEmpty")?.classList.add("hidden");
     renderBarChart("fuelMonthly", "fuelMonthlyChart", mo.map((m) => monthLabel(m.month)), [
       { label: "Spend ₹", data: mo.map((m) => m.fuel_spend), backgroundColor: "rgba(99,102,241,0.78)", borderRadius: 4, yAxisID: "y" },
       { label: state.unit === "imperial" ? "gal" : "Liters", data: mo.map((m) => state.unit === "imperial" ? Number((m.fuel_liters * 0.264172).toFixed(1)) : m.fuel_liters), type: "line", borderColor: "#10b981", yAxisID: "y1" },
     ], false, true);
   } else {
+    $("fuelMonthlyEmpty")?.classList.remove("hidden");
     destroyChart("fuelMonthly");
   }
 }
@@ -2115,13 +2119,34 @@ function wireEvents() {
     const lVal = Number($("refuelLiters").value || 0);
     const full = Boolean($("refuelFull").checked);
     const missed = Boolean($("refuelMissed").checked);
-    const lastFull = (state.data?.fuelio?.refuels || []).find((r) => r.full_tank !== 0 && Number(r.odometer_km) < odoVal);
-    if (!full || missed || !lastFull || lVal <= 0 || odoVal <= Number(lastFull.odometer_km)) {
+    const editId = $("refuelEditId").value;
+    if (!full || missed || lVal <= 0 || odoVal <= 0) {
       chip.classList.add("hidden");
       return;
     }
-    const km = odoVal - Number(lastFull.odometer_km);
-    chip.textContent = `Est. ${fmtEcon(km / lVal)} (+${fmtDist(km, 0)})`;
+    const prior = (state.data?.fuelio?.refuels || [])
+      .filter((r) => r.odometer_km != null && Number(r.odometer_km) < odoVal && String(r.id) !== String(editId))
+      .sort((a, b) => Number(b.odometer_km) - Number(a.odometer_km));
+    let partialLiters = 0;
+    let anchor = null;
+    for (const r of prior) {
+      if (r.missed_prev || r.status_badge === "missed_prev") {
+        anchor = null;
+        break;
+      }
+      if (r.full_tank !== 0) {
+        anchor = r;
+        break;
+      }
+      if (r.liters_actual != null && Number(r.liters_actual) > 0) partialLiters += Number(r.liters_actual);
+    }
+    const totalL = lVal + partialLiters;
+    if (!anchor || totalL <= 0 || odoVal <= Number(anchor.odometer_km)) {
+      chip.classList.add("hidden");
+      return;
+    }
+    const km = odoVal - Number(anchor.odometer_km);
+    chip.textContent = `Est. ${fmtEcon(km / totalL)} (+${fmtDist(km, 0)})`;
     chip.className = "badge badge-ok ml-auto tabular-nums";
   };
   document.querySelectorAll("[data-qfill]").forEach((btn) => btn.addEventListener("click", () => {
@@ -2181,11 +2206,22 @@ function wireEvents() {
       e.target.value = "";
     }
   };
+  $("refuelOdo")?.addEventListener("invalid", () => {
+    const details = $("refuelOdo").closest("details");
+    if (details) details.open = true;
+    showToast("Enter odometer reading (km) to save fill-up.", "warning");
+  });
   $("refuelForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real fill-ups.", "info");
     const costVal = $("refuelCost").value.trim(), litVal = $("refuelLiters").value.trim(), priceVal = $("refuelPrice").value.trim();
     if (!costVal && !litVal && !priceVal) return showToast("Enter at least Total Cost (₹) or Fuel (L).", "warning");
+    if (!$("refuelOdo").value.trim()) {
+      const details = $("refuelOdo").closest("details");
+      if (details) details.open = true;
+      $("refuelOdo").focus();
+      return showToast("Enter odometer reading (km) to save fill-up.", "warning");
+    }
     const submitBtn = e.submitter || $("refuelForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
@@ -2193,8 +2229,6 @@ function wireEvents() {
       const id = $("refuelEditId").value;
       const isDraft = $("refuelIsDraft").value === "1";
       const existingRow = (id && !isDraft) ? (state.data?.fuelio?.refuels || []).find((x) => String(x.id) === String(id)) : null;
-      localStorage.setItem("venue_last_fuel_type", $("refuelType").value || "95 E20");
-      if ($("refuelStation").value.trim()) localStorage.setItem("venue_last_station", $("refuelStation").value.trim());
       const body = {
         vehicle_id: existingRow?.vehicle_id || state.vehicleId || 1,
         odometer_km: $("refuelOdo").value, event_time: $("refuelTime").value, liters_actual: litVal,
@@ -2211,6 +2245,10 @@ function wireEvents() {
       const file = $("refuelPhotoInput").files[0];
       let ok = false, dash = null, errMsg = "";
       if (file) {
+        if (!navigator.onLine) {
+          showToast("Receipt photo uploads require an internet connection — remove the photo to queue this fill-up offline.", "warning");
+          return;
+        }
         const fd = new FormData();
         Object.entries(body).forEach(([k, v]) => { if (v !== null && v !== undefined) fd.append(k, String(v)); });
         fd.append("file", file);
@@ -2227,13 +2265,16 @@ function wireEvents() {
         errMsg = res.json?.error || "Save failed.";
       }
       if (ok) {
+        localStorage.setItem("venue_last_fuel_type", $("refuelType").value || "95 E20");
+        if ($("refuelStation").value.trim()) localStorage.setItem("venue_last_station", $("refuelStation").value.trim());
         $("refuelModal").classList.add("hidden");
         if (dash) { applyDashboard(dash); showToast(isDraft ? "Detected fill-up confirmed!" : "Fill-up saved.", "success"); }
       } else {
         showToast(errMsg, "danger");
       }
     } catch {
-      showToast("Network error while saving fill-up.", "danger");
+      const hasFile = Boolean($("refuelPhotoInput").files[0]);
+      showToast(hasFile ? "Receipt photo uploads require an internet connection — remove the photo to queue this fill-up offline." : "Network error while saving fill-up.", hasFile ? "warning" : "danger");
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
