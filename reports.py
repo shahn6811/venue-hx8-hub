@@ -142,7 +142,8 @@ def render_report_html(
     e = html.escape
     f = dash.get("fuelio") or {}
     st = f.get("stats") or {}
-    latest = dash.get("latest") or {}
+    is_bluelink = (dash.get("smart") or {}).get("is_bluelink_vehicle") is not False
+    latest = (dash.get("latest") or {}) if is_bluelink else {}
     vehicles = f.get("vehicles") or [{}]
     target_vid = vehicle_id if vehicle_id is not None else dash.get("active_vehicle_id")
     veh = next((v for v in vehicles if v.get("id") == target_vid), None) or vehicles[0]

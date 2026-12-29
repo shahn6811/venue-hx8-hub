@@ -17,6 +17,7 @@ let lastOsmIsRoute = false;
 let lastOsmRouteCoords = [];
 let currentTripSnaps = [];
 let currentTripDetail = null;
+let snapSeq = 0;
 let demoMode = false;
 
 let sessionGeneration = 0;
@@ -2310,13 +2311,40 @@ function renderHealth() {
   });
 }
 
+function syncReportExportLinks() {
+  if (demoMode) return;
+  const vid = state.vehicleId ? String(state.vehicleId) : "";
+  const fuelLink = $("rptFuelCsvLink");
+  if (fuelLink) fuelLink.href = vid ? `/api/export/csv/refuels?vehicle_id=${encodeURIComponent(vid)}` : "/api/export/csv/refuels";
+  const costsLink = $("rptCostsCsvLink");
+  if (costsLink) costsLink.href = vid ? `/api/export/csv/costs?vehicle_id=${encodeURIComponent(vid)}` : "/api/export/csv/costs";
+  const tripsTile = $("rptTripsCsvTile");
+  if (tripsTile) {
+    const qs = new URLSearchParams();
+    const start = $("rptStart")?.value || "";
+    const end = $("rptEnd")?.value || "";
+    if (start) qs.set("start", start);
+    if (end) qs.set("end", end);
+    if (vid) qs.set("vehicle_id", vid);
+    tripsTile.href = `/api/reports/generate/trips_csv${qs.toString() ? `?${qs.toString()}` : ""}`;
+  }
+}
+
 function renderReports() {
   const yir = state.data.fuelio.year_in_review;
+  const isBluelink = state.data?.smart?.is_bluelink_vehicle !== false;
+  const pMin = yir.cheapest_price_l;
+  const pMax = yir.priciest_price_l;
+  const priceRange = (pMin == null && pMax == null)
+    ? "—"
+    : (pMin != null && pMax != null && pMin !== pMax)
+      ? `${fmtPricePerVol(pMin)}–${fmtPricePerVol(pMax)}`
+      : fmtPricePerVol(pMin ?? pMax);
   $("yirFullTitle").textContent = `${yir.year} Year in Review`;
   $("yirStatsGrid").innerHTML = [
     ["Distance", fmtDist(yir.odo_distance_km, 0)], ["Fill-Ups", `${yir.fill_count}`], ["Fuel", fmtVol(yir.total_liters, 1)],
     ["Fuel Spend", fmtINR(yir.fuel_spend_inr)], ["Other Costs", fmtINR(yir.other_spend_inr)], ["Avg Economy", fmtEcon(yir.avg_kml)],
-    ["Best Economy", fmtEcon(yir.best_kml)], ["Trips", `${yir.trip_count}`], ["Price Range", `${fmtPricePerVol(yir.cheapest_price_l)}–${fmtPricePerVol(yir.priciest_price_l)}`],
+    ["Best Economy", fmtEcon(yir.best_kml)], ["Trips", `${yir.trip_count}`], ["Price Range", priceRange],
     ["Longest Trip", yir.longest_trip ? fmtDist(yir.longest_trip.distance_km, 1) : "—"],
   ].map(([l, v]) => `<div class="rounded-xl p-3" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.10)"><div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">${esc(l)}</div><div class="text-base font-semibold text-white tabular-nums mt-0.5">${esc(v)}</div></div>`).join("");
   const bk = state.data.backups || {};
@@ -2327,18 +2355,35 @@ function renderReports() {
     $("backupStatusSummary").textContent += Number.isFinite(verified)
       ? ` · Last verified restore and archive ${new Date(verified).toLocaleString()}${late ? " · Overdue" : ""}`
       : " · No verified restore recorded";
-    $("backupStatusSummary").classList.toggle("text-amber-500", late);
+    $("backupStatusSummary").classList.toggle("text-warn", late);
+  } else {
+    $("backupStatusSummary").classList.remove("text-warn");
   }
+  syncReportExportLinks();
   runMultiCalc();
-  $("eventsTimeline").innerHTML = (state.data.events || []).map((ev) => `
+  const evList = isBluelink ? (state.data.events || []) : [];
+  $("eventsTimeline").innerHTML = !isBluelink
+    ? '<div class="text-muted py-4 text-center">Primary Bluelink vehicle only.</div>'
+    : evList.length
+      ? evList.map((ev) => `
     <div class="card-subtle px-3 py-2">
       <div class="flex justify-between text-[10.5px] text-muted"><span class="uppercase font-semibold tracking-wide">${esc(String(ev.event_type || "").replace(/^fuelio_import$/i, "csv_import"))}</span><span class="tabular-nums">${esc(ev.event_time)}</span></div>
-      <div class="text-primary mt-0.5 leading-snug">${esc(String(ev.message || "").replace(/\bFuelio\b/gi, "CSV"))}</div>
-    </div>`).join("");
+      <div class="text-primary mt-0.5 leading-snug">${esc(maskText(String(ev.message || "").replace(/\bFuelio\b/gi, "CSV")))}</div>
+    </div>`).join("")
+      : '<div class="text-muted py-4 text-center">No system events recorded yet.</div>';
 }
 
 async function loadSnapshotsPage() {
   const generation = sessionGeneration;
+  const mySeq = ++snapSeq;
+  const isBluelink = state.data?.smart?.is_bluelink_vehicle !== false;
+  if (!demoMode && !isBluelink) {
+    $("snapPageMeta").textContent = "Primary Bluelink vehicle only";
+    $("snapPrevBtn").disabled = true;
+    $("snapNextBtn").disabled = true;
+    $("snapshotsTableBody").innerHTML = '<tr><td colspan="9" class="py-6 text-center text-muted">Primary Bluelink vehicle only.</td></tr>';
+    return;
+  }
   if (demoMode) {
     const items = state.data?.snapshots || [];
     $("snapPageMeta").textContent = `${items.length} sample readings (Demo Mode)`;
@@ -2359,14 +2404,34 @@ async function loadSnapshotsPage() {
     return;
   }
   const q = $("snapshotSearchInput").value || "";
-  const r = await fetch(`/api/snapshots?limit=40&offset=${state.snapOffset}&q=${encodeURIComponent(q)}`);
-  if (!r.ok) return;
+  let r;
+  try {
+    r = await fetch(`/api/snapshots?limit=40&offset=${state.snapOffset}&q=${encodeURIComponent(q)}`);
+  } catch {
+    if (mySeq !== snapSeq || generation !== sessionGeneration) return;
+    $("snapPageMeta").textContent = "—";
+    $("snapPrevBtn").disabled = true;
+    $("snapNextBtn").disabled = true;
+    $("snapshotsTableBody").innerHTML = '<tr><td colspan="9" class="py-6 text-center text-muted">Offline — snapshots unavailable.</td></tr>';
+    return;
+  }
+  if (mySeq !== snapSeq || generation !== sessionGeneration) return;
+  if (r.status === 401) { window.location.href = "/login"; return; }
+  if (!r.ok) {
+    $("snapPageMeta").textContent = "—";
+    $("snapPrevBtn").disabled = true;
+    $("snapNextBtn").disabled = true;
+    $("snapshotsTableBody").innerHTML = `<tr><td colspan="9" class="py-6 text-center text-muted">Failed to load snapshots (HTTP ${r.status}).</td></tr>`;
+    return;
+  }
   const p = await r.json();
-  if (demoMode || generation !== sessionGeneration) return;
-  $("snapPageMeta").textContent = p.total ? `${Math.min(p.total, p.offset + 1)}–${Math.min(p.total, p.offset + p.items.length)} of ${p.total}` : "0 readings";
+  if (demoMode || mySeq !== snapSeq || generation !== sessionGeneration) return;
+  $("snapPageMeta").textContent = p.total
+    ? (p.offset >= p.total ? `Page past end (${p.total})` : `${p.offset + 1}–${Math.min(p.total, p.offset + p.items.length)} of ${p.total}`)
+    : "0 readings";
   $("snapPrevBtn").disabled = p.offset <= 0;
   $("snapNextBtn").disabled = p.offset + p.limit >= p.total;
-  $("snapshotsTableBody").innerHTML = p.items.map((s) => `
+  $("snapshotsTableBody").innerHTML = p.items.length ? p.items.map((s) => `
     <tr class="cursor-pointer" data-raw-id="${s.id}">
       <td class="font-medium text-primary tabular-nums">${esc(s.vehicle_time)}</td>
       <td><span class="badge">${esc(s.source)}</span></td>
@@ -2377,14 +2442,19 @@ async function loadSnapshotsPage() {
       <td class="num">${fmtSpeed(s.wheel_speed_kmh ?? 0)}</td>
       <td class="num">${s.fine_dust_pm ?? "—"}</td>
       <td class="text-muted">${esc(s.activity)}</td>
-    </tr>`).join("");
+    </tr>`).join("") : '<tr><td colspan="9" class="py-6 text-center text-muted">No snapshots match your filter.</td></tr>';
   $("snapshotsTableBody").querySelectorAll("[data-raw-id]").forEach((row) => row.onclick = async () => {
-    const rr = await fetch(`/api/snapshots/${row.dataset.rawId}/raw`);
-    if (!rr.ok) return;
-    const j = await rr.json();
-    $("rawModalTitle").textContent = `Snapshot #${j.id} — ${j.vehicle_time}`;
-    $("rawModalContent").textContent = maskText(JSON.stringify(j, null, 2));
-    $("rawModal").classList.remove("hidden");
+    try {
+      const rr = await fetch(`/api/snapshots/${row.dataset.rawId}/raw`);
+      if (rr.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      if (!rr.ok) { showToast(`Could not load raw snapshot (HTTP ${rr.status}).`, "warning"); return; }
+      const j = await rr.json();
+      $("rawModalTitle").textContent = `Snapshot #${j.id} — ${j.vehicle_time}`;
+      $("rawModalContent").textContent = maskText(JSON.stringify(j, null, 2));
+      $("rawModal").classList.remove("hidden");
+    } catch {
+      showToast("Network error while loading raw snapshot.", "danger");
+    }
   });
   applyPrivacyMaskToDom();
 }
@@ -3112,6 +3182,11 @@ function wireEvents() {
       showToast("No GPS breadcrumbs recorded for this drive.", "info");
     }
   };
+  $("rptStart")?.addEventListener("change", () => {
+    if ($("rptEnd")) $("rptEnd").min = $("rptStart").value || "";
+    syncReportExportLinks();
+  });
+  $("rptEnd")?.addEventListener("change", syncReportExportLinks);
   $("snapshotSearchInput").oninput = debounce(() => { state.snapOffset = 0; loadSnapshotsPage(); }, 200);
   $("snapPrevBtn").onclick = () => { state.snapOffset = Math.max(0, state.snapOffset - 40); loadSnapshotsPage(); };
   $("snapNextBtn").onclick = () => { state.snapOffset += 40; loadSnapshotsPage(); };

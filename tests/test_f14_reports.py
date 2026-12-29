@@ -52,3 +52,44 @@ def test_f14_ownership_value_validation_and_all_reports_render(tmp_path, monkeyp
     # Invalid column list falls back cleanly instead of empty headers
     html_trips = render_report_html("trips", {"fuelio": {"vehicles": [{}], "trips": []}}, columns=["bogus"])
     assert "<th>Date</th>" in html_trips
+
+    # Secondary vehicle seller report must NOT leak primary Bluelink odometer / battery
+    html_v2 = render_report_html(
+        "sellers",
+        {
+            "smart": {"is_bluelink_vehicle": False},
+            "latest": {"odometer_km": 99999, "battery_12v_pct": 88},
+            "fuelio": {"vehicles": [{"id": 1, "name": "Venue"}, {"id": 2, "name": "SecondCar"}], "stats": {}, "refuels": [], "costs": [], "trips": [], "reminders": []},
+            "tyre_logs": [],
+            "documents": [],
+        },
+        vehicle_id=2,
+    )
+    assert "99999" not in html_v2
+    assert ">88%<" not in html_v2
+
+    # trips_csv rejects inverted dates; filters by vehicle_id & date range; sanitizes formulas
+    assert client.get("/api/reports/generate/trips_csv?start=2026-12-30&end=2026-12-01").status_code == 400
+    assert client.post("/api/trips", json={
+        "vehicle_id": 1, "start_time": "2026-10-05 09:00:00", "distance_km": 20.0, "title": "=SUM(A1)",
+    }).status_code == 201
+    assert client.post("/api/trips", json={
+        "vehicle_id": 1, "start_time": "2026-12-10 09:00:00", "distance_km": 30.0, "title": "In Range",
+    }).status_code == 201
+    csv_text = client.get("/api/reports/generate/trips_csv?start=2026-12-01&end=2026-12-31&vehicle_id=1").get_data(as_text=True)
+    assert "In Range" in csv_text
+    assert "SUM(A1)" not in csv_text
+    csv_all = client.get("/api/reports/generate/trips_csv?vehicle_id=1").get_data(as_text=True)
+    assert "'=SUM(A1)" in csv_all
+
+    # Refuels CSV filters strictly by vehicle_id
+    assert client.post("/api/refuels", json={
+        "vehicle_id": 1, "event_time": "2026-12-01 10:00:00",
+        "odometer_km": 1000.0, "liters_actual": 20.0, "price_per_l": 100.0, "cost_inr": 2000.0, "station": "PumpV1",
+    }).status_code == 201
+    assert client.post("/api/refuels", json={
+        "vehicle_id": 2, "event_time": "2026-12-02 10:00:00",
+        "odometer_km": 2000.0, "liters_actual": 15.0, "price_per_l": 100.0, "cost_inr": 1500.0, "station": "PumpV2",
+    }).status_code == 201
+    ref_v2 = client.get("/api/export/csv/refuels?vehicle_id=2").get_data(as_text=True)
+    assert "PumpV2" in ref_v2 and "PumpV1" not in ref_v2
