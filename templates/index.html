@@ -1414,7 +1414,7 @@
                 <p class="text-xs text-muted mt-0.5">Toggle any feature ON/OFF — changes sync to both Web and React Native (iOS / Android) automatically.</p>
               </div>
             </div>
-            <a data-flag="service_brief" href="/api/reports/service-brief?format=html" target="_blank" class="btn btn-primary btn-sm shrink-0">Open Service Visit Brief (PDF)</a>
+            <a data-flag="service_brief" href="/api/reports/service-brief?format=html" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm shrink-0">Open Service Visit Brief (PDF)</a>
           </div>
 
           <div class="seg-group cost-filter-scroll" role="group" aria-label="Feature sections">
@@ -1438,8 +1438,8 @@
               </div>
               <p id="valetMeta" class="text-xs text-muted">Turn ON before handing keys to a valet or Hyundai service center (0 extra car wakes).</p>
               <div class="grid grid-cols-2 gap-2 text-xs">
-                <div><label class="text-[10.5px] text-muted">Speed Cap (km/h)</label><input id="valetSpeedCap" type="number" value="60" class="app-input" /></div>
-                <div><label class="text-[10.5px] text-muted">Radius (m)</label><input id="valetRadiusM" type="number" value="500" class="app-input" /></div>
+                <div><label for="valetSpeedCap" class="text-[10.5px] text-muted">Speed Cap (km/h)</label><input id="valetSpeedCap" type="number" min="10" max="200" value="60" class="app-input" /></div>
+                <div><label for="valetRadiusM" class="text-[10.5px] text-muted">Radius (m)</label><input id="valetRadiusM" type="number" min="50" max="5000" value="500" class="app-input" /></div>
               </div>
               <button id="valetToggleBtn" type="button" class="btn btn-warn w-full">Enable Valet Guard</button>
             </div>
@@ -1489,8 +1489,8 @@
                 <span class="badge badge-ok">FREE · NO PRO PAYWALL</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end">
-                <div><label class="text-[10.5px] text-muted">From (blank = Car GPS)</label><input id="rpOrigin" placeholder="Last vehicle fix" class="app-input" /></div>
-                <div><label class="text-[10.5px] text-muted">Destination *</label><input id="rpDest" placeholder="e.g. Lonavala / Goa / Pune" class="app-input" /></div>
+                <div><label for="rpOrigin" class="text-[10.5px] text-muted">From (blank = Car GPS)</label><input id="rpOrigin" placeholder="Last vehicle fix" class="app-input" /></div>
+                <div><label for="rpDest" class="text-[10.5px] text-muted">Destination *</label><input id="rpDest" placeholder="e.g. Lonavala / Goa / Pune" class="app-input" /></div>
                 <label class="flex items-center gap-1.5 text-primary pb-2 cursor-pointer"><input id="rpRoundTrip" type="checkbox" /><span>Round trip</span></label>
                 <button id="runRoutePlanBtn" type="button" class="btn btn-primary btn-sm">Find Route &amp; Pumps</button>
               </div>
@@ -1500,8 +1500,8 @@
             <div data-flag="trip_planner" class="card p-5 space-y-3">
               <h3 class="text-sm font-semibold text-primary">Pre-Trip "Can I Make It?" Planner</h3>
               <div class="grid grid-cols-3 gap-2 text-xs items-end">
-                <div><label class="text-[10.5px] text-muted">Distance (km)</label><input id="planDistKm" type="number" value="180" class="app-input" /></div>
-                <div><label class="text-[10.5px] text-muted">Buffer %</label><input id="planBufferPct" type="number" value="15" class="app-input" /></div>
+                <div><label for="planDistKm" class="text-[10.5px] text-muted">Distance (km)</label><input id="planDistKm" type="number" min="0" step="0.1" value="180" class="app-input" /></div>
+                <div><label for="planBufferPct" class="text-[10.5px] text-muted">Buffer %</label><input id="planBufferPct" type="number" min="0" max="60" value="15" class="app-input" /></div>
                 <label class="flex items-center gap-1.5 text-primary pb-2 cursor-pointer"><input id="planRoundTrip" type="checkbox" checked /><span>Round trip</span></label>
               </div>
               <button id="runTripPlanBtn" type="button" class="btn btn-primary btn-sm">Check Range &amp; Cost</button>
@@ -1511,15 +1511,15 @@
             <div data-flag="trip_split" class="card p-5 space-y-3">
               <h3 class="text-sm font-semibold text-primary">Road-Trip Cost Split (WhatsApp)</h3>
               <div class="grid grid-cols-2 gap-2 text-xs">
-                <input id="splitTitle" placeholder="Trip name (e.g. Lonavala)" class="app-input" />
-                <input id="splitPeople" type="number" min="1" value="4" placeholder="People" class="app-input" />
-                <input id="splitStart" type="date" class="app-input" />
-                <input id="splitEnd" type="date" class="app-input" />
-                <input id="splitDistKm" type="number" placeholder="Est. km (optional)" class="app-input" />
-                <input id="splitTolls" type="number" placeholder="Extra tolls ₹" class="app-input" />
+                <input id="splitTitle" aria-label="Trip name" placeholder="Trip name (e.g. Lonavala)" class="app-input" />
+                <input id="splitPeople" type="number" min="1" max="20" value="4" aria-label="Number of people" placeholder="People" class="app-input" />
+                <input id="splitStart" type="date" aria-label="Start date" class="app-input" />
+                <input id="splitEnd" type="date" aria-label="End date" class="app-input" />
+                <input id="splitDistKm" type="number" min="0" step="0.1" aria-label="Estimated distance km" placeholder="Est. km (optional)" class="app-input" />
+                <input id="splitTolls" type="number" min="0" step="1" aria-label="Extra tolls INR" placeholder="Extra tolls ₹" class="app-input" />
               </div>
               <div class="flex flex-wrap gap-2 items-center text-xs">
-                <select id="splitMode" class="app-input" style="width:auto"><option value="auto">Auto (distance or fills)</option><option value="actual_refuels">Actual fill-ups in dates</option></select>
+                <select id="splitMode" aria-label="Fuel calculation mode" class="app-input" style="width:auto"><option value="auto">Auto (distance or fills)</option><option value="actual_refuels">Actual fill-ups in dates</option></select>
                 <button id="runSplitBtn" type="button" class="btn btn-primary btn-sm">Calculate Split</button>
               </div>
               <div id="splitResult"></div>

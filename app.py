@@ -2168,6 +2168,18 @@ def api_valet_toggle():
     return jsonify({"ok": True, "valet_mode": cfg, **({"warning": warning} if warning else {}), "dashboard": _build_dashboard(limit=30, light=True)})
 
 
+def _opt_vehicle_id(body: dict) -> int | None:
+    raw = str(body.get("vehicle_id") if body.get("vehicle_id") not in (None, "") else "").strip()
+    return int(raw) if (raw.isascii() and raw.isdigit()) else None
+
+
+def _active_vehicle_tank_l(dash: dict) -> float:
+    vehicles = (dash.get("fuelio") or {}).get("vehicles") or []
+    active_vid = dash.get("active_vehicle_id")
+    veh = next((v for v in vehicles if v.get("id") == active_vid), None) or (vehicles[0] if vehicles else {})
+    return float((veh or {}).get("tank_capacity_l") or (dash.get("settings") or {}).get("tank_capacity_l") or 45.0)
+
+
 @app.post("/api/trip-planner")
 def api_trip_planner():
     body = _json_dict()
@@ -2181,15 +2193,16 @@ def api_trip_planner():
     except (ValueError, TypeError):
         return jsonify({"error": "Invalid distance_km or buffer_pct."}), 400
 
-    dash = _build_dashboard(limit=5, light=True)
+    vid = _opt_vehicle_id(body)
+    dash = _build_dashboard(limit=5, vehicle_id=vid, light=True)
+    is_bluelink = (dash.get("smart") or {}).get("is_bluelink_vehicle") is not False
     st = (dash.get("fuelio") or {}).get("stats") or {}
     an = dash.get("analytics") or {}
-    s = dash.get("settings") or {}
     plan = compute_trip_plan(
         distance_km=dist,
         round_trip=bool(body.get("round_trip")),
-        current_fuel_l=an.get("fuel_remaining_l_est"),
-        tank_capacity_l=float(s.get("tank_capacity_l") or 45.0),
+        current_fuel_l=(an.get("fuel_remaining_l_est") if is_bluelink else None),
+        tank_capacity_l=_active_vehicle_tank_l(dash),
         real_avg_kml=st.get("weighted_avg_kml"),
         last_price_l=st.get("last_fuel_price"),
         buffer_pct=buf,
@@ -2201,7 +2214,7 @@ def api_trip_planner():
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
         if get_feature_flags(store.get_runtime_meta).get("external_location"):
-            latest = dash.get("latest") or {}
+            latest = (dash.get("latest") or {}) if is_bluelink else {}
             if latest.get("lat") is not None and latest.get("lon") is not None:
                 try:
                     pts = [
@@ -2225,14 +2238,19 @@ def api_trips_split():
             raise ValueError("distance_km and extra_tolls_inr must be non-negative finite numbers.")
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
-    dash = _build_dashboard(limit=5, light=True)
+    start_date = str(body.get("start_date") or "").strip()
+    end_date = str(body.get("end_date") or "").strip()
+    if start_date and end_date and start_date[:10] > end_date[:10]:
+        return jsonify({"error": "start_date must be on or before end_date."}), 400
+    vid = _opt_vehicle_id(body)
+    dash = _build_dashboard(limit=5, vehicle_id=vid, light=True)
     f = dash.get("fuelio") or {}
     st = f.get("stats") or {}
     res = compute_trip_split(
         title=str(body.get("title") or "Road Trip"),
         people=people,
-        start_date=str(body.get("start_date") or ""),
-        end_date=str(body.get("end_date") or ""),
+        start_date=start_date,
+        end_date=end_date,
         distance_km=dist,
         extra_tolls_inr=tolls,
         fuel_mode=str(body.get("fuel_mode") or "auto"),
@@ -2335,11 +2353,12 @@ def api_route_planner():
     """Free A→B road route planner using Nominatim + OSRM + Overpass + real-world economy."""
     body = _json_dict()
     deadline = time.monotonic() + 42.0
-    dash = _build_dashboard(limit=5, light=True)
-    latest = dash.get("latest") or {}
+    vid = _opt_vehicle_id(body)
+    dash = _build_dashboard(limit=5, vehicle_id=vid, light=True)
+    is_bluelink = (dash.get("smart") or {}).get("is_bluelink_vehicle") is not False
+    latest = (dash.get("latest") or {}) if is_bluelink else {}
     st = (dash.get("fuelio") or {}).get("stats") or {}
     an = dash.get("analytics") or {}
-    s = dash.get("settings") or {}
 
     origin_q = str(body.get("origin") or "").strip()
     dest_q = str(body.get("destination") or "").strip()
@@ -2381,8 +2400,8 @@ def api_route_planner():
     plan = compute_trip_plan(
         distance_km=one_way_km,
         round_trip=round_trip,
-        current_fuel_l=an.get("fuel_remaining_l_est"),
-        tank_capacity_l=float(s.get("tank_capacity_l") or 45.0),
+        current_fuel_l=(an.get("fuel_remaining_l_est") if is_bluelink else None),
+        tank_capacity_l=_active_vehicle_tank_l(dash),
         real_avg_kml=st.get("weighted_avg_kml"),
         last_price_l=st.get("last_fuel_price"),
         buffer_pct=buf_pct,
