@@ -395,8 +395,8 @@ def compute_smart_insights(
     projected_fuel = (fuel_this_mo / day_of_mo) * days_in_mo if fuel_this_mo > 0 else 0.0
     early_month = day_of_mo < 5
     est_cpk = f_stats.get("est_cost_per_km")
-    if early_month:
-        projected_mo_spend = round(spent_this_mo + max(0, days_in_mo - day_of_mo) * avg_km_per_day * float(est_cpk), 2) if (avg_km_per_day and est_cpk) else None
+    if early_month and avg_km_per_day and est_cpk:
+        projected_mo_spend = round(spent_this_mo + max(0, days_in_mo - day_of_mo) * avg_km_per_day * float(est_cpk), 2)
     else:
         projected_mo_spend = round(projected_fuel + other_this_mo, 2) if spent_this_mo > 0 else 0.0
     budget_pct = round((spent_this_mo / monthly_budget_inr) * 100.0, 1) if monthly_budget_inr > 0 else None

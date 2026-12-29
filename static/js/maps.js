@@ -128,7 +128,7 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
     const c = [latest.lat, latest.lon];
     lls.push(c);
     L.circleMarker(c, { radius: 6, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
-      .bindPopup(isPrivacyMode() ? "Vehicle Location (masked)" : "Current Vehicle GPS").addTo(layer);
+      .bindPopup(isPrivacyMode() ? "Vehicle Location (masked)" : `Vehicle GPS · ${esc(relativeAge(latest.location_time || latest.vehicle_time))}`).addTo(layer);
   }
   if (lls.length >= 2) map.fitBounds(lls, { padding: [25, 25], maxZoom: 14 });
   else if (lls.length === 1) map.setView(lls[0], 13);

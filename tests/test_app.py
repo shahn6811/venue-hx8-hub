@@ -957,6 +957,11 @@ def test_report_center_depreciation_and_route_planner():
         assert csv_r.status_code == 200 and "text/csv" in csv_r.headers.get("Content-Type", "")
         assert client.get("/api/reports/generate/bogus").status_code == 400
 
+        # external_location defaults to False, blocking outbound route lookups
+        rp_blocked = client.post("/api/route-planner", json={"origin": "Mumbai", "destination": "Lonavala"})
+        assert rp_blocked.status_code == 403
+        assert client.post("/api/features", json={"key": "external_location", "enabled": True}).status_code == 200
+
         with patch.object(app_mod, "fetch_nominatim_search", side_effect=[
             {"name": "Mumbai", "display_name": "Mumbai, India", "lat": 19.076, "lon": 72.8777},
             {"name": "Lonavala", "display_name": "Lonavala, India", "lat": 18.7557, "lon": 73.4091},

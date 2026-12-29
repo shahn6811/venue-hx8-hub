@@ -1134,9 +1134,18 @@ function renderStations() {
     }
   });
   const rts = (f.trips || []).filter((t) => t.start_lat != null || t.point_count > 0);
-  $("onRouteTripSelect").innerHTML = rts.length
-    ? rts.map((t) => `<option value="${esc(t.uid)}">${esc(String(t.start_time || "").slice(0, 10))} — ${esc(t.title)}</option>`).join("")
-    : '<option value="">No GPS trips available</option>';
+  const rtSel = $("onRouteTripSelect");
+  if (rtSel) {
+    const rtSig = rts.map((t) => `${t.uid}:${t.start_time}:${t.title}`).join("|");
+    if (rtSel.dataset.optSig !== rtSig) {
+      const prevRt = rtSel.value;
+      rtSel.innerHTML = rts.length
+        ? rts.map((t) => `<option value="${esc(t.uid)}">${esc(String(t.start_time || "").slice(0, 10))} — ${esc(t.title)}</option>`).join("")
+        : '<option value="">No GPS trips available</option>';
+      rtSel.dataset.optSig = rtSig;
+      if (prevRt && rts.some((t) => t.uid === prevRt)) rtSel.value = prevRt;
+    }
+  }
   if (state.activeTab === "stations") renderStationsMap(f.visited_stations, f.fav_stations, state.data.latest);
 }
 
@@ -2441,15 +2450,62 @@ function wireEvents() {
       if (submitBtn) submitBtn.disabled = false;
     }
   };
+  const renderOsmResults = (list, isRoute = false) => {
+    const host = $("osmResultsList");
+    if (!host) return;
+    if (!list.length) {
+      host.innerHTML = isRoute
+        ? '<div class="text-muted p-2">No stations found along this route.</div>'
+        : '<div class="text-muted p-2">No petrol stations found within 10 km.</div>';
+      return;
+    }
+    host.innerHTML = list.map((s, idx) => {
+      const hasCoords = Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon));
+      const mapsUrl = hasCoords ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.lat},${s.lon}`)}` : "";
+      const distLbl = isRoute ? `${fmtDist(s.distance_from_route_km ?? s.distance_km, 2)} off route` : fmtDist(s.distance_km, 1);
+      return `<div class="card-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-primary font-medium truncate">${esc(s.name)}</div>
+          <div class="text-[11px] text-muted tabular-nums">${esc(distLbl)}</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Maps →</a>` : ""}
+          <button type="button" class="btn btn-sm" data-osm-fav="${idx}">+ Fav</button>
+        </div>
+      </div>`;
+    }).join("");
+    host.querySelectorAll("[data-osm-fav]").forEach((b) => b.onclick = async () => {
+      if (demoMode) return showToast("Exit Demo Mode to save favorite stations.", "info");
+      const st = list[Number(b.dataset.osmFav)];
+      if (!st || b.disabled) return;
+      b.disabled = true;
+      try {
+        const r = await fetch("/api/stations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: st.name, brand: st.brand || "", lat: st.lat ?? null, lon: st.lon ?? null }),
+        });
+        if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast(`Saved ${st.name} to favorites.`, "success"); }
+        else showToast(j.error || `Could not save favorite (HTTP ${r.status}).`, "warning");
+      } catch {
+        showToast("Network error while saving favorite.", "danger");
+      } finally {
+        b.disabled = false;
+      }
+    });
+  };
   $("clearOsmResultsBtn").onclick = () => { $("osmResultsBox").classList.add("hidden"); renderStations(); };
   $("findNearbyStationsBtn").onclick = async () => {
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
-    const lat = state.data?.latest?.lat ?? state.data?.fuelio?.visited_stations?.[0]?.lat;
-    const lon = state.data?.latest?.lon ?? state.data?.fuelio?.visited_stations?.[0]?.lon;
+    const hasCarGps = state.data?.latest?.lat != null && state.data?.latest?.lon != null;
+    const lat = hasCarGps ? state.data.latest.lat : state.data?.fuelio?.visited_stations?.[0]?.lat;
+    const lon = hasCarGps ? state.data.latest.lon : state.data?.fuelio?.visited_stations?.[0]?.lon;
     if (lat == null || lon == null) return showToast("No car GPS available yet — sync car or add a station with coords.", "warning");
     const btn = $("findNearbyStationsBtn");
     btn.disabled = true;
-    showToast("Searching nearby petrol stations…", "info");
+    showToast(hasCarGps ? "Searching nearby petrol stations…" : "No car GPS yet — searching near last visited station…", "info");
     try {
       const r = await fetch("/api/stations/nearby", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius_m: 10000 }) });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
@@ -2457,10 +2513,8 @@ function wireEvents() {
       if (r.ok) {
         const list = j.stations || [];
         $("osmResultsBox").classList.remove("hidden");
-        $("osmResultsTitle").textContent = `Nearby (${list.length})`;
-        $("osmResultsList").innerHTML = list.length
-          ? list.map((s) => `<div class="card-subtle px-3 py-2 flex justify-between"><span class="text-primary font-medium">${esc(s.name)}</span><span class="text-muted tabular-nums">${fmtDist(s.distance_km, 1)}</span></div>`).join("")
-          : '<div class="text-muted p-2">No petrol stations found within 10 km.</div>';
+        $("osmResultsTitle").textContent = hasCarGps ? `Nearby Car (${list.length})` : `Near Last Visited Station (${list.length})`;
+        renderOsmResults(list, false);
         renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, list);
       } else {
         showToast(j.error || "Nearby station search failed.", "danger");
@@ -2490,9 +2544,7 @@ function wireEvents() {
         const list = j.stations || [];
         $("osmResultsBox").classList.remove("hidden");
         $("osmResultsTitle").textContent = `On Route (${list.length})`;
-        $("osmResultsList").innerHTML = list.length
-          ? list.map((s) => `<div class="card-subtle px-3 py-2"><strong class="text-primary">${esc(s.name)}</strong> <span class="text-muted tabular-nums">· ${fmtDist(s.distance_from_route_km ?? s.distance_km, 2)} off route</span></div>`).join("")
-          : '<div class="text-muted p-2">No stations found along this route.</div>';
+        renderOsmResults(list, true);
         renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, state.data.latest, list, coords);
       } else showToast(j.error || "On-route search failed.", "danger");
     } catch { showToast("On-route search service unreachable.", "danger"); }
