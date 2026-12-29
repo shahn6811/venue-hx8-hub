@@ -1367,20 +1367,31 @@ function renderVault() {
 
 function renderHealth() {
   const latest = state.data.latest;
+  const flagTile = (label, flag, badText, okText) => (
+    flag == null
+      ? `<div class="card-subtle p-3"><div class="micro-label">${esc(label)}</div><div class="text-sm font-semibold text-muted mt-1">Unknown</div><div class="text-[10.5px] text-muted mt-0.5">No data</div></div>`
+      : statusTile(label, flag ? badText : okText, !flag)
+  );
   if (latest) {
     const doors = latest.doors || {}, wins = latest.windows || {};
     const names = [["front_left", "Front Left (Passenger)"], ["front_right", "Front Right (Driver)"], ["rear_left", "Rear Left"], ["rear_right", "Rear Right"]];
-    $("doorsWindowsGrid").innerHTML = [...names.map(([k, l]) => {
-      const d = doors[k] || {}, w = wins[k] || {};
-      const winTxt = w.level != null && w.level > 0 ? `${w.level}%` : (w.open ? "Open" : "Shut");
-      return statusTile(l, `${d.open == null ? "Unknown" : d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${winTxt}`);
-    }), statusTile("Trunk", latest.trunk_open ? "OPEN" : "Closed", !latest.trunk_open), statusTile("Hood", latest.hood_open ? "OPEN" : "Closed", !latest.hood_open), statusTile("Sunroof", latest.sunroof_open ? "OPEN" : "Closed", !latest.sunroof_open), statusTile("Air Purifier", latest.air_cleaning ? "Active" : "Standby", true, latest.fine_dust_pm ? `PM ${latest.fine_dust_pm}` : "Off")].join("");
+    $("doorsWindowsGrid").innerHTML = [
+      ...names.map(([k, l]) => {
+        const d = doors[k] || {}, w = wins[k] || {};
+        const winTxt = w.level != null && w.level > 0 ? `${w.level}%` : (w.open ? "Open" : "Shut");
+        return statusTile(l, `${d.open == null ? "Unknown" : d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${winTxt}`);
+      }),
+      flagTile("Trunk", latest.trunk_open, "OPEN", "Closed"),
+      flagTile("Hood", latest.hood_open, "OPEN", "Closed"),
+      flagTile("Sunroof", latest.sunroof_open, "OPEN", "Closed"),
+      statusTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", true, latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : "Off"),
+    ].join("");
     const t = latest.tires || {}, obd = state.data.obd;
     const sysTiles = [
-      statusTile("FL Tire", t.front_left?.low ? "LOW" : "OK", !t.front_left?.low), statusTile("FR Tire", t.front_right?.low ? "LOW" : "OK", !t.front_right?.low),
-      statusTile("RL Tire", t.rear_left?.low ? "LOW" : "OK", !t.rear_left?.low), statusTile("RR Tire", t.rear_right?.low ? "LOW" : "OK", !t.rear_right?.low),
-      statusTile("Oil", latest.oil_level_warning ? "LOW" : "OK", !latest.oil_level_warning), statusTile("Brake Fluid", latest.brake_fluid_warning ? "LOW" : "OK", !latest.brake_fluid_warning),
-      statusTile("Washer", latest.washer_fluid_low ? "LOW" : "OK", !latest.washer_fluid_low), statusTile("Key FOB", latest.fob_low_battery ? "LOW" : "OK", !latest.fob_low_battery),
+      flagTile("FL Tire", t.front_left?.low, "LOW", "OK"), flagTile("FR Tire", t.front_right?.low, "LOW", "OK"),
+      flagTile("RL Tire", t.rear_left?.low, "LOW", "OK"), flagTile("RR Tire", t.rear_right?.low, "LOW", "OK"),
+      flagTile("Oil", latest.oil_level_warning, "LOW", "OK"), flagTile("Brake Fluid", latest.brake_fluid_warning, "LOW", "OK"),
+      flagTile("Washer", latest.washer_fluid_low, "LOW", "OK"), flagTile("Key FOB", latest.fob_low_battery, "LOW", "OK"),
     ];
     if (obd?.count) sysTiles.push(statusTile("OBD-II", `${obd.count} pts`, true, obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
     $("systemsHealthGrid").innerHTML = sysTiles.join("");
@@ -1389,14 +1400,19 @@ function renderHealth() {
     $("systemsHealthGrid").innerHTML = '<div class="text-muted col-span-2 sm:col-span-3 py-4 text-center">Waiting for vehicle telemetry…</div>';
   }
   const rems = state.data.fuelio.reminders || [];
-  $("unifiedRemindersGrid").innerHTML = rems.length ? rems.map((r) => `
+  $("unifiedRemindersGrid").innerHTML = rems.length ? rems.map((r) => {
+    const dueParts = [];
+    if (r.remaining_km != null) dueParts.push(r.remaining_km <= 0 ? `Overdue ${fmtDist(Math.abs(r.remaining_km), 0)}` : `Due in ${fmtDist(r.remaining_km, 0)}`);
+    if (r.remaining_days != null) dueParts.push(r.remaining_days < 0 ? `Overdue ${Math.abs(r.remaining_days)}d` : (r.remaining_days === 0 ? "Due today" : `in ${r.remaining_days}d`));
+    return `
     <div class="card-subtle p-3.5 space-y-1.5" style="border-color:${r.status === "overdue" ? "var(--danger-border)" : r.status === "due_soon" ? "var(--warn-border)" : "var(--border)"}">
       <div class="flex justify-between items-start gap-2">
         <div><div class="font-semibold text-primary">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide">${esc(r.category)} · ${esc(r.source)}</div></div>
         ${r.source === "custom" ? `<button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>` : r.source === "bluelink" ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm">Set Serviced</button>` : ""}
       </div>
-      <div class="text-[11px] tabular-nums text-secondary">${r.remaining_km != null ? (r.remaining_km <= 0 ? `Overdue ${fmtDist(Math.abs(r.remaining_km), 0)}` : `Due in ${fmtDist(r.remaining_km, 0)}`) : ""}${r.remaining_days != null ? `${r.remaining_km != null ? " · " : ""}${r.remaining_days}d` : ""}</div>
-    </div>`).join("") : '<div class="text-muted col-span-2 py-4 text-center">No reminders yet — add one or load India defaults.</div>';
+      <div class="text-[11px] tabular-nums text-secondary">${dueParts.length ? dueParts.join(" · ") : "—"}</div>
+    </div>`;
+  }).join("") : '<div class="text-muted col-span-2 py-4 text-center">No reminders yet — add one or load India defaults.</div>';
   $("unifiedRemindersGrid").querySelectorAll("[data-del-rem]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete reminders.", "info");
     if (!confirm("Move this reminder to Trash? (Recoverable from Trash)")) return;
@@ -1434,10 +1450,14 @@ function renderHealth() {
       b.disabled = false;
     }
   });
-  $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v) => `
+  $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v, idx) => `
     <div class="card-subtle p-4 flex justify-between items-start gap-2">
       <div>
-        <div class="font-semibold text-primary text-[15px]">${esc(v.name)} ${esc(v.model)}</div>
+        <div class="font-semibold text-primary text-[15px] flex flex-wrap items-center gap-1.5">
+          <span>${esc(v.name)} ${esc(v.model)}</span>
+          ${idx === 0 ? '<span class="badge badge-ok">Bluelink</span>' : ""}
+          ${Number(v.id) === Number(state.vehicleId || 1) ? '<span class="badge badge-accent">Active</span>' : ""}
+        </div>
         <div class="text-secondary text-xs mt-0.5 tabular-nums">${isPrivacyMode() ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
         <div class="text-muted text-xs mt-1 tabular-nums">Tank ${fmtVol(v.tank_capacity_l, 1)}</div>
       </div>
