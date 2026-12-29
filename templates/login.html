@@ -1,6 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script>
+    if (localStorage.getItem("hub-logout-pending")) location.replace("/static/offline.html");
+    for (const key of ["hub-pack-v1","venue_emergency_card_offline","venue_parking_note_offline","venue_last_station"])
+      localStorage.removeItem(key);
+    window.caches?.delete("venue-docs-v1");
+    window.caches?.delete("venue-sealed-v1");
+  </script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#07090e" />

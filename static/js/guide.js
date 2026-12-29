@@ -202,7 +202,7 @@ function buildTopics(data) {
       how: [
         "Receipt / UPI Parser (POST /api/receipt/parse): extracts ₹ amount, liters, ₹/L rate, grade (91/95/E20/Diesel/CNG), brand (HP/IOCL/BPCL/Shell/Jio-bp/Nayara), and date/time using regex rules—zero paid OCR API needed.",
         "FASTag Webhook (POST /api/webhooks/fastag): authenticated via your rotatable webhook key (X-Fastag-Key header) or Bearer token. Ignores recharges/refunds, deduplicates identical SMS by SHA-256 hash (time + txn ref), and auto-logs toll debits under Costs.",
-        "Offline Parking Pillar & Timer: saved both to the backend and localStorage / AsyncStorage so basement spots like 'B2 · Pillar 14' stay readable with zero mobile signal.",
+        "Use Glovebox to save a temporary protected copy of your parking note before losing signal.",
       ],
       formula: "FASTag dedup key = sha256(date + ':' + amount + ':' + lowercase(plaza))[:16]",
       note: "Set up iOS Shortcuts or Android MacroDroid to POST toll SMS JSON {\"text\": \"...\"} to your generated webhook URL.",
@@ -216,7 +216,7 @@ function buildTopics(data) {
       live: `Valet Guard is currently ${data?.valet_mode?.enabled ? "ACTIVE" : "OFF"} · Trash contains ${data?.trash_count ?? 0} soft-deleted item(s).`,
       how: [
         "Valet / Service Center Guard anchors your current GPS & odometer. On every cached cloud poll (0 extra wakes), it checks speed cap, geofence radius, and after-hours movement (22:00–07:00), storing alerts and dispatching Telegram/ntfy notifications if configured.",
-        "Offline Emergency Card keeps Hyundai RSA (1800-11-4645 default), insurer helpline, policy #, towing, ICE contact, and blood group cached on-device with 1-tap call buttons on mobile.",
+        "The optional protected device copy includes your emergency contacts. Refresh it after updates.",
         "1-Tap Service Brief generates a clean printable 1-page HTML/PDF report summarizing odometer, efficiency trend, 12V drain rate, tyres, active warnings, and due reminders.",
         "Every Delete (fill-up, cost, trip, document, tyre log) is a soft delete—items land safely in Trash / Undo where you can Restore or permanently Purge them.",
       ],
@@ -372,12 +372,12 @@ function buildTopics(data) {
       badgeCls: "badge-ok",
       live: `Stored docs: ${(data?.documents || []).length} · Tyre logs: ${(data?.tyre_logs || []).length}`,
       how: [
-        "Upload RC, Insurance, PUC, Warranty, Invoices, or RSA PDFs/images (magic-byte validated to reject spoofed files). Uploaded documents silently prefetch into a dedicated Service Worker cache (venue-docs-v1) that survives app updates and basement signal loss.",
+        "Documents require a connection by default. Save a protected 24-hour copy on your own device with a separate passphrase.",
         "Document expiry dates automatically merge into Unified Reminders and warn at 30d, 7d, 0d, and overdue.",
         "Tyre Tracker records PSI checks, rotations, alignments, and replacements with a 1-tap Venue spec preset (33/33/32/32 PSI), optional spare PSI, and tread depth (mm) per wheel.",
       ],
       formula: "Allowed uploads: .png .jpg .jpeg .webp .gif .pdf .heic (25 MB max, strict MIME magic-byte check)",
-      note: "Mobile Glovebox also caches your Emergency Card in AsyncStorage for 1-tap tel: calling with zero network.",
+      note: "Remove the device copy before sharing your device. Downloads remain in your files.",
     },
     {
       cat: "Safety & Security",
@@ -421,7 +421,7 @@ function buildTopics(data) {
         "Proactive alerts evaluate automatically on cached polls via NOTIFY_WEBHOOK_URL (ntfy / Discord / generic JSON) or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID. Quiet hours (22:00–07:00 IST) mute non-critical notices while critical unlocked/Valet alerts still fire immediately.",
         "Cooldowns stop spam: unlocked away 1h, low 12V 6h (re-arms after recovering +5%), low range 24h, draft refuel 7d, reminders 7d.",
         "Power-user keyboard shortcuts on Web: R (Refresh cached), P (Privacy Mode), T (Cycle Theme), F (Quick Fill-Up), / (Search), Ctrl/⌘+K (Command Palette), Esc (Close modals).",
-        "PWA offline write queue saves fill-ups, costs, trips, tyre logs, reminders, and geofences locally when offline and auto-replays them when connectivity returns.",
+        "With the dashboard already open, offline changes are stored on this device. Reconnect and keep the hub open to sync. Open the badge for review. A fresh offline start is locked.",
       ],
       formula: "Low 12V re-arm rule: battery_12v_pct > (low_12v_alert_pct + 5)",
       note: "Test notification delivery anytime from Settings → Send Test Alert (never wakes the car).",

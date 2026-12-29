@@ -504,7 +504,7 @@ def _security_guard():
     upload = bool(path == "/api/tracking" and request.method == "POST" and ticket)
     if upload and not _valid_phone_upload(ticket):
         return jsonify(error="Tracking access expired. Enable tracking again."), 401
-    if passcode and not upload:
+    if passcode and not upload and not (path == "/logout" and request.method == "POST"):
         authed = (
             bool(session.get("venue_auth"))
             or (path.startswith("/api/") and (_has_valid_api_token() or _verify_signed_download(path)))
@@ -541,6 +541,8 @@ def _security_guard():
 # -------------------- Performance: Gzip & Cache Headers --------------------
 @app.after_request
 def _optimize_response(resp: Response) -> Response:
+    if getattr(g, "operation", None) and 200 <= resp.status_code < 300:
+        resp.headers["X-Venue-Receipt"] = request.headers["Idempotency-Key"].strip()
     # Security & PWA hygiene headers
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
@@ -558,6 +560,10 @@ def _optimize_response(resp: Response) -> Response:
             "connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'self'"
         )
+
+    if request.path == "/" and request.args.get("demo") == "1" and resp.mimetype == "text/html":
+        policy = resp.headers["Content-Security-Policy"]
+        resp.headers["Content-Security-Policy"] = policy.replace("connect-src 'self'", "connect-src 'none'") + "; form-action 'none'"
 
     if request.path.startswith("/api/") and request.path != "/api/health":
         resp.headers["Cache-Control"] = "private, no-store"
@@ -607,6 +613,16 @@ def _handle_unexpected(exc: Exception):
     return jsonify({"error": "Internal server error."}), 500
 
 
+def _offline_scope():
+    """Single-owner hub identity, independent of login renewals and deployment IDs."""
+    with db_mgr._lock, db_mgr.connect() as db:
+        row = db.execute("SELECT value FROM app_meta WHERE key='offline_owner'").fetchone()
+        if not row:
+            db.execute("INSERT OR IGNORE INTO app_meta(key,value) VALUES ('offline_owner',?)", (uuid.uuid4().hex,))
+            row = db.execute("SELECT value FROM app_meta WHERE key='offline_owner'").fetchone()
+        return f"{row[0]}.{_get_token_epoch()}"
+
+
 def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None, light: bool = False):
     # Read active vehicle tank capacity with a single lightweight query before computing payloads.
     with store._lock, store._connect() as _vc:
@@ -639,6 +655,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     payload["backups"] = db_mgr.get_backup_summary()
     payload["trash_count"] = db_mgr.count_trash()
     payload["app_meta"] = {
+        "offline_scope": _offline_scope(),
         "name": APP_NAME,
         "version": APP_VERSION,
         "schema_version": db_mgr.schema_version,
@@ -700,7 +717,15 @@ def manifest():
 
 @app.get("/sw.js")
 def service_worker():
-    resp = send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+    worker = (Path(app.static_folder) / "sw.js").read_text(encoding="utf-8")
+    version = BUILD_SHA
+    if version == "local":
+        digest = hashlib.sha256(worker.encode())
+        for asset in ("offline.html", "js/offline-page.js", "js/offline-pack.js",
+                      "js/offline-queue.js", "js/session-lock.js", "icons/icon-192.png"):
+            digest.update((Path(app.static_folder) / asset).read_bytes())
+        version = digest.hexdigest()[:16]
+    resp = Response(worker.replace("__BUILD__", version), mimetype="application/javascript")
     resp.headers["Service-Worker-Allowed"] = "/"
     resp.headers["Cache-Control"] = "no-cache, must-revalidate"
     return resp
@@ -1537,7 +1562,7 @@ def api_cost_create():
 def api_cost_update(cost_id: int):
     body = _json_dict()
     try:
-        return jsonify({"cost": fuelio.save_cost(body, cost_id=cost_id), "dashboard": _build_dashboard()})
+        return jsonify({"cost": fuelio.save_cost(body, cost_id=cost_id, operation=g.operation), "dashboard": _build_dashboard()})
     except LookupError as exc:
         return jsonify({"error": str(exc)}), 404
     except (ValueError, TypeError) as exc:
@@ -1904,7 +1929,8 @@ def _replay():
         if "fingerprint" in receipt:
             if receipt["fingerprint"] != fingerprint:
                 return jsonify(error="This operation ID already belongs to another change."), 409
-            table, field = _CREATES.get(path, ("refuel_events", "refuel"))
+            table, field = _CREATES.get("/api/costs" if path.startswith("/api/costs/") else path,
+                                        ("refuel_events", "refuel"))
             record = conn.execute(f"SELECT * FROM {table} WHERE id=?", (receipt["id"],)).fetchone()
             payload = {field: dict(record) if record else {"id": receipt["id"]}}
         else:
@@ -1920,7 +1946,10 @@ def _check_idempotency():
     g.operation = None
     raw = request.headers.get("Idempotency-Key", "").strip()
     refuel_write = request.endpoint in {"api_refuel_update", "api_refuel_confirm"}
-    if not raw or not (refuel_write or (request.method == "POST" and request.path in _CREATES)):
+    scope = request.headers.get("X-Venue-Scope")
+    if scope is not None and scope != _offline_scope():
+        return jsonify(error="Hub changed. Review this change before retrying."), 409
+    if not raw or not (request.endpoint == "api_cost_update" or refuel_write or (request.method == "POST" and request.path in _CREATES)):
         return None
     if len(raw) > 128:
         return jsonify(error="Operation ID too long."), 400
