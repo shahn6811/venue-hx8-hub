@@ -2815,7 +2815,10 @@ function applyDashboard(payload, fromRead = false, sample = false) {
     dashboardSeq += 1;
   }
   if (!demoMode && payload.active_vehicle_id != null) state.vehicleId = String(payload.active_vehicle_id);
-  if (state.data?.feature_flags?.external_location !== payload.feature_flags?.external_location) clearLocationMaps();
+  if (state.data?.feature_flags?.external_location !== payload.feature_flags?.external_location ||
+      state.data?.feature_flags?.geo_resilience !== payload.feature_flags?.geo_resilience) {
+    clearLocationMaps();
+  }
   document.documentElement.classList.toggle("location-private", isPrivacyMode());
   state.data = payload;
   state.nextPollIn = payload.poller?.next_poll_in_s ?? null;
@@ -3155,6 +3158,11 @@ function wireEvents() {
   };
   $("themeToggleBtn").onclick = () => {
     cycleTheme();
+    if (state.data?.feature_flags?.geo_resilience === true) {
+      clearLocationMaps();
+      redrawLocal();
+      if (state.selectedTrip) loadTripDetail(state.selectedTrip.id, state.selectedTrip.source);
+    }
     if (state.activeTab === "journeys" && state.activeTripSub === "monthly") renderMonthlyTripsChart();
     showToast(`Theme updated.`, "info");
   };

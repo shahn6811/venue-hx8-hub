@@ -62,11 +62,25 @@ export function ensureMap(key, elId) {
       if (useCarto) {
         const isLight = document.documentElement.dataset.theme === "light";
         const variant = isLight ? "light_all" : "dark_all";
-        L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/${variant}/{z}/{x}/{y}{r}.png`, {
+        const cartoLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/${variant}/{z}/{x}/{y}{r}.png`, {
           maxZoom: 19,
           subdomains: "abcd",
           attribution: "© OpenStreetMap contributors © CARTO",
         }).addTo(maps[key]);
+        let cartoErrs = 0;
+        let fellBack = false;
+        cartoLayer.on("tileerror", () => {
+          if (fellBack) return;
+          cartoErrs += 1;
+          if (cartoErrs >= 3 && maps[key]) {
+            fellBack = true;
+            maps[key].removeLayer(cartoLayer);
+            L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+              maxZoom: 18,
+              attribution: "© OpenStreetMap contributors",
+            }).addTo(maps[key]);
+          }
+        });
       } else {
         L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
           maxZoom: 18, attribution: "© OpenStreetMap contributors",
