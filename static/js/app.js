@@ -1797,9 +1797,16 @@ function renderTrips() {
   const priv = isPrivacyMode();
   $("jHeroDist").textContent = fmtDist(st.all_trips_dist_km, 0);
   if ($("jHeroDistSub")) {
-    const hasGap = Number(st.recovered_gap_km || 0) > 0;
+    const gap = Number(st.recovered_gap_km || 0);
+    const sparseKm = Number(st.sparse_gap_km || 0);
+    const hasGap = gap > 0 || sparseKm > 0;
     $("jHeroDistSub").classList.toggle("hidden", !hasGap);
-    if (hasGap) $("jHeroDistSub").textContent = `${fmtDist(st.live_timed_km ?? 0, 1)} timed · ${fmtDist(st.recovered_gap_km, 1)} PC Off`;
+    if (hasGap) {
+      const parts = [`${fmtDist(st.live_timed_km ?? 0, 1)} timed`];
+      if (sparseKm > 0) parts.push(`${fmtDist(sparseKm, 1)} sparse`);
+      if (gap > 0) parts.push(`${fmtDist(gap, 1)} PC Off`);
+      $("jHeroDistSub").textContent = parts.join(" · ");
+    }
   }
   $("jHeroCount").textContent = st.all_trips_count;
   $("jHeroTime").textContent = fmtDur(st.all_trips_min);
@@ -1831,8 +1838,9 @@ function renderTrips() {
   document.querySelectorAll("[data-trip-filter]").forEach((b) => b.classList.toggle("is-active", b.dataset.tripFilter === activeFilter));
   const q = ($("tripSearchInput").value || "").trim().toLowerCase();
   const trips = allTrips.filter((t) => {
-    if (activeFilter === "bluelink" && (t.source !== "bluelink" || t.status === "recovered")) return false;
+    if (activeFilter === "bluelink" && (t.source !== "bluelink" || t.status === "recovered" || t.quality === "sparse")) return false;
     if (activeFilter === "manual" && t.source === "bluelink") return false;
+    if (activeFilter === "sparse" && t.quality !== "sparse") return false;
     if (activeFilter === "recovered" && t.status !== "recovered") return false;
     if (activeFilter === "gps" && !(t.point_count > 0 || (t.start_lat != null && t.start_lon != null))) return false;
     if (!q) return true;
@@ -1858,22 +1866,30 @@ function renderTrips() {
       ${dRows.map((t) => {
         const selected = state.selectedTrip?.id === t.id && state.selectedTrip?.source === t.source;
         const isRec = t.status === "recovered";
-        const tone = isRec ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
+        const isSparse = t.quality === "sparse";
+        const isPhone = t.quality === "phone_fused";
+        const isEst = t.quality === "estimated";
+        const isGap = isRec || isSparse;
+        const tone = isGap ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
+        const badgeCls = isGap ? "badge-warn" : isPhone ? "badge-accent" : t.source === "bluelink" ? "badge-ok" : "";
+        const badgeTxt = isRec ? "PC Off" : isSparse ? "Sparse" : isPhone ? "Phone GPS" : isEst ? "Est" : t.source;
         const fromTxt = priv ? "Hidden" : (t.start_name || "Start");
         const toTxt = priv ? "Hidden" : (t.end_name || "End");
         const metaParts = isRec
           ? ["<span>Gap span (PC off)</span>"]
-          : [
-              `<span>${fmtDur(t.duration_min)}</span>`,
-              t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : "",
-              t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : "",
-            ].filter(Boolean);
+          : isSparse
+            ? ["<span>Sparse poll gap</span>"]
+            : [
+                `<span>${t.duration_min != null ? fmtDur(t.duration_min) : "—"}</span>`,
+                t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : "",
+                t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : "",
+              ].filter(Boolean);
         return `
         <button type="button" class="trip-card ${selected ? "is-selected" : ""} text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" data-tone="${tone}">
           <div class="flex justify-between items-center gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-muted tabular-nums font-semibold">${esc(String(t.start_time || "").slice(11, 16))}</span>
-              <span class="badge ${isRec ? "badge-warn" : t.source === "bluelink" ? "badge-ok" : ""}">${esc(isRec ? "PC Off" : t.source)}</span>
+              <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
               ${t.category_name && t.category_name !== "Private" ? `<span class="badge">${esc(t.category_name)}</span>` : ""}
             </div>
             <span class="badge badge-accent tabular-nums shrink-0">${fmtDist(t.distance_km, 1)}</span>
@@ -1889,6 +1905,26 @@ function renderTrips() {
     </div>`;
   }).join("") || `<div class="trip-empty-state"><span class="text-xs text-muted">${emptyMsg}</span></div>`;
   $("tripsGroupedList").querySelectorAll("[data-tid]").forEach((el) => el.onclick = () => loadTripDetail(Number(el.dataset.tid), el.dataset.tsrc));
+  const hiddenBar = $("hiddenTripsBar");
+  const hiddenRows = f.hidden_trips || [];
+  if (hiddenBar) {
+    hiddenBar.classList.toggle("hidden", !hiddenRows.length);
+    if (hiddenRows.length) {
+      hiddenBar.innerHTML = `<div class="flex items-center justify-between gap-2"><span>${hiddenRows.length} hidden trip${hiddenRows.length === 1 ? "" : "s"}</span></div>` +
+        hiddenRows.map((h) => `<div class="flex items-center justify-between gap-2"><span class="truncate">${esc(String(h.start_time || "").slice(0, 16))} · ${esc(priv ? maskText(h.label || "Hidden drive") : (h.label || "Hidden drive"))} (${fmtDist(h.distance_km, 1)})</span><button type="button" class="btn btn-sm" data-unhide-tid="${h.id}">Restore</button></div>`).join("");
+      hiddenBar.querySelectorAll("[data-unhide-tid]").forEach((btn) => btn.onclick = async () => {
+        if (demoMode) return showToast("Exit Demo Mode to restore trips.", "info");
+        try {
+          const r = await fetch(`/api/journeys/${btn.dataset.unhideTid}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: "bluelink", hidden: false }) });
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Trip restored to Trip Log.", "success"); }
+          else showToast(j.error || "Could not restore trip.", "warning");
+        } catch { showToast("Network error while restoring trip.", "danger"); }
+      });
+    } else {
+      hiddenBar.innerHTML = "";
+    }
+  }
 
   const wkRows = f.trends?.weekly_trips || [];
   $("weeklyTripsBody").innerHTML = wkRows.length
@@ -1963,6 +1999,7 @@ async function loadTripDetail(id, source = "bluelink") {
   gpxBtn.href = hasGps ? `/api/journeys/${id}/export.gpx` : "#";
   $("journeyExportJson").href = `/api/journeys/${id}/export.json?source=${encodeURIComponent(source)}`;
   $("deleteTripBtn").classList.toggle("hidden", source === "bluelink");
+  $("hideTripBtn")?.classList.toggle("hidden", source !== "bluelink");
   $("journeyLabelInput").value = priv ? maskText(j.label || j.title || "") : (j.label || j.title || "");
   $("journeyNotesInput").value = priv ? "" : (j.notes || "");
   $("journeyNotesInput").placeholder = priv ? "Hidden in privacy mode" : "Trip notes…";
@@ -1973,6 +2010,9 @@ async function loadTripDetail(id, source = "bluelink") {
   const isEst = j.trip_cost_estimated === true || (!hasCost && tripCostVal != null);
   const tripCostSub = isEst ? "est" : "";
   const isRec = j.status === "recovered";
+  const isSparse = j.quality === "sparse";
+  const isGap = isRec || isSparse;
+  const distSub = isRec ? "PC Off gap" : isSparse ? "sparse poll" : j.quality === "phone_fused" ? "phone GPS + odo" : j.quality === "estimated" ? `${source} · est` : source;
   const tripMetric = (label, value, sub = "") => `
     <div class="trip-metric-tile">
       <div class="micro-label">${esc(label)}</div>
@@ -1980,12 +2020,12 @@ async function loadTripDetail(id, source = "bluelink") {
       ${sub ? `<div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(sub)}</div>` : ""}
     </div>`;
   $("journeyMetricsGrid").innerHTML = [
-    tripMetric("Distance", fmtDist(j.distance_km, 2), isRec ? "PC Off gap" : source),
-    tripMetric("Duration", isRec ? "Gap span" : fmtDur(j.duration_min)),
-    tripMetric("Avg / Max", isRec ? "—" : fmtSpeed(j.avg_speed_kmh), isRec ? "" : `max ${fmtSpeed(j.max_speed_kmh)}`),
+    tripMetric("Distance", fmtDist(j.distance_km, 2), distSub),
+    tripMetric("Duration", isGap ? "Gap span" : (j.duration_min != null ? fmtDur(j.duration_min) : "—")),
+    tripMetric("Avg / Max", isGap ? "—" : fmtSpeed(j.avg_speed_kmh), isGap ? "" : `max ${fmtSpeed(j.max_speed_kmh)}`),
     tripMetric("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", tripCostSub),
     tripMetric("MID", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—"),
-    tripMetric("GPS Pts", `${(j.points || []).length}`),
+    tripMetric("GPS Pts", `${(j.points || []).length}`, j.route_source === "phone" ? "phone track" : ""),
   ].join("");
   currentTripSnaps = j.snapshots || [];
   $("journeySnapshotsWrap").classList.toggle("hidden", priv || !currentTripSnaps.length);
@@ -3305,8 +3345,8 @@ function wireEvents() {
             <span class="badge badge-accent shrink-0">${esc(label)}</span>
           </div>
           <div class="trip-cmp-row"><span class="text-muted">Distance</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong>${delta("distance_km", dFac, dUnit, false)}</span></div>
-          <div class="trip-cmp-row"><span class="text-muted">Duration</span><span class="flex items-center gap-1.5"><strong class="text-primary">${x.status === "recovered" ? "Gap span" : fmtDur(x.duration_min)}</strong></span></div>
-          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${x.status === "recovered" ? "—" : fmtSpeed(x.avg_speed_kmh)}</strong>${x.status === "recovered" ? "" : ` <span class="text-muted">/ ${fmtSpeed(x.max_speed_kmh)}</span>`}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Duration</span><span class="flex items-center gap-1.5"><strong class="text-primary">${x.status === "recovered" || x.quality === "sparse" ? "Gap span" : (x.duration_min != null ? fmtDur(x.duration_min) : "—")}</strong></span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${x.status === "recovered" || x.quality === "sparse" ? "—" : fmtSpeed(x.avg_speed_kmh)}</strong>${x.status === "recovered" || x.quality === "sparse" ? "" : ` <span class="text-muted">/ ${fmtSpeed(x.max_speed_kmh)}</span>`}</span></div>
           <div class="trip-cmp-row"><span class="text-muted">Cost</span><strong class="text-primary tabular-nums">${esc(costTxt)}</strong></div>
           <div class="trip-cmp-row"><span class="text-muted">Fuel Used</span><strong class="text-primary tabular-nums">${esc(fuelTxt)}</strong></div>
           <div class="trip-cmp-row"><span class="text-muted">MID</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong>${delta("trip_avg_kml", eFac, eUnit, true)}</span></div>
@@ -3872,6 +3912,28 @@ function wireEvents() {
     } catch { showToast("Network error saving trip notes.", "danger"); }
     finally { btn.disabled = false; }
   };
+  $("hideTripBtn")?.addEventListener("click", async () => {
+    if (!state.selectedTrip || state.selectedTrip.source !== "bluelink") return;
+    if (demoMode) return showToast("Exit Demo Mode to hide trips.", "info");
+    if (!confirm("Hide this trip from Trip Log and analytics? (Raw telemetry stays intact and you can restore it anytime.)")) return;
+    const btn = $("hideTripBtn");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch(`/api/journeys/${state.selectedTrip.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: "bluelink", hidden: true }) });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) {
+        clearSelectedTrip();
+        applyDashboard(j.dashboard);
+        showToast("Trip hidden from Trip Log.", "info");
+      } else showToast(j.error || `Hide failed (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while hiding trip.", "danger");
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $("deleteTripBtn").onclick = async () => {
     if (!state.selectedTrip || state.selectedTrip.source === "bluelink") return;
     if (demoMode) return showToast("Exit Demo Mode to delete trips.", "info");

@@ -43,6 +43,8 @@ def match_geofence(lat: Optional[float], lon: Optional[float], geofences: List[D
 
 def compute_driving_score(trip: Dict[str, Any], baseline_kml: Optional[float]) -> Optional[int]:
     """0-100 smoothness/efficiency score based purely on real trip metrics."""
+    if trip.get("status") == "recovered" or trip.get("quality") in ("sparse", "recovered") or trip.get("is_idle_only"):
+        return None
     dist = trip.get("distance_km")
     if dist is not None and float(dist) < 1.0:
         return None
@@ -467,7 +469,7 @@ def compute_smart_insights(
         reverse=True,
     )
     timed_trips_desc = sorted(
-        [t for t in trips if t.get("status") != "recovered" and t.get("avg_speed_kmh")],
+        [t for t in trips if t.get("status") != "recovered" and t.get("quality") not in ("sparse", "recovered") and not t.get("is_idle_only") and t.get("avg_speed_kmh")],
         key=lambda t: _parse_dt(t.get("start_time")) or datetime.min.replace(tzinfo=IST),
         reverse=True,
     )
@@ -607,7 +609,7 @@ def compute_smart_insights(
 
     # Check if there are mergeable micro-stop Bluelink trips (< 6 min gap)
     bl_trips = sorted(
-        [t for t in trips if t.get("source") == "bluelink" and t.get("status") != "recovered" and t.get("start_time") and t.get("end_time")],
+        [t for t in trips if t.get("source") == "bluelink" and t.get("status") != "recovered" and t.get("quality") not in ("sparse", "recovered") and not t.get("is_idle_only") and t.get("start_time") and t.get("end_time")],
         key=lambda x: x["start_time"],
     )
     merge_suggestions = []
@@ -712,6 +714,8 @@ def compute_smart_insights(
     }
     mode_total_km = 0.0
     for t in trips:
+        if t.get("status") == "recovered" or t.get("quality") in ("sparse", "recovered") or t.get("is_idle_only"):
+            continue
         sp = t.get("avg_speed_kmh")
         dist = float(t.get("distance_km") or 0.0)
         if sp is None or sp <= 0 or dist <= 0:

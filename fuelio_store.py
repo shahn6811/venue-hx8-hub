@@ -603,24 +603,37 @@ class FuelioStore:
         sql_j += "ORDER BY start_time ASC, id ASC"
         for seq_num, r in enumerate(conn.execute(sql_j, params).fetchall(), start=1):
             d = dict(r)
+            if d.get("hidden"):
+                continue
+            quality = d.get("quality") or ("recovered" if d.get("status") == "recovered" else "verified")
+            is_gap_like = d.get("status") == "recovered" or quality in ("sparse", "recovered")
+            raw_dur = d.get("duration_min")
+            dur_val = None if (is_gap_like or raw_dur is None) else round(float(raw_dur), 1)
             trips.append({
                 "uid": f"bluelink:{d['id']}",
                 "id": d["id"],
                 "source": "bluelink",
                 "status": d["status"],
+                "quality": quality,
+                "route_source": d.get("route_source") or "none",
+                "is_idle_only": bool(d.get("is_idle_only")),
+                "phone_trip_id": d.get("phone_trip_id"),
+                "phone_start_time": d.get("phone_start_time"),
+                "phone_end_time": d.get("phone_end_time"),
+                "hidden": False,
                 "title": d.get("label") or d.get("title") or f"Venue Drive #{seq_num}",
                 "label": d.get("label"),
                 "notes": d.get("notes"),
                 "start_name": d.get("start_name"),
                 "end_name": d.get("end_name"),
-                "start_time": d["start_time"],
-                "end_time": d["end_time"],
+                "start_time": d.get("phone_start_time") or d["start_time"],
+                "end_time": d.get("phone_end_time") or d["end_time"],
                 "start_odo_km": d.get("start_odo_km"),
                 "end_odo_km": d.get("end_odo_km"),
                 "distance_km": round(d.get("distance_km") or 0.0, 2),
-                "duration_min": round(d.get("duration_min") or 0.0, 1),
-                "avg_speed_kmh": d.get("avg_speed_kmh"),
-                "max_speed_kmh": d.get("max_speed_kmh"),
+                "duration_min": dur_val,
+                "avg_speed_kmh": None if is_gap_like else d.get("avg_speed_kmh"),
+                "max_speed_kmh": None if is_gap_like else d.get("max_speed_kmh"),
                 "trip_avg_kml": d.get("trip_avg_kml"),
                 "fuel_used_l_est": d.get("fuel_used_l_est"),
                 "start_battery_pct": d.get("start_battery_pct"),
@@ -647,6 +660,9 @@ class FuelioStore:
                 "id": d["id"],
                 "source": d["source"],
                 "status": "completed",
+                "quality": "verified",
+                "route_source": "none",
+                "is_idle_only": False,
                 "title": d.get("label") or d.get("title") or "Drive",
                 "label": d.get("label"),
                 "notes": d.get("notes"),
@@ -678,7 +694,7 @@ class FuelioStore:
 
         for t in trips:
             spd = t.get("avg_speed_kmh")
-            if t.get("status") == "recovered" or spd is None or spd <= 0:
+            if t.get("status") == "recovered" or t.get("quality") in ("sparse", "recovered") or t.get("is_idle_only") or spd is None or spd <= 0:
                 t["speed_class"] = None
             elif spd < 25:
                 t["speed_class"] = "city"
@@ -727,6 +743,17 @@ class FuelioStore:
             tank_cap = float((active_veh or {}).get("tank_capacity_l") or 45.0)
             draft_refuels = self._list_draft_refuels(conn, vehicle_id=vehicle_id, tank_l=tank_cap)
             trips = self._unified_trips(conn, vehicle_id=vehicle_id)
+            hidden_trips = []
+            try:
+                hj_sql = "SELECT id, start_time, end_time, label, distance_km, status, quality FROM journeys WHERE COALESCE(hidden, 0) = 1 "
+                hj_params: Tuple[Any, ...] = ()
+                if vehicle_id is not None:
+                    hj_sql += "AND COALESCE(vehicle_id, 1) = ? "
+                    hj_params = (vehicle_id,)
+                hj_sql += "ORDER BY start_time DESC"
+                hidden_trips = [dict(r) for r in conn.execute(hj_sql, hj_params).fetchall()]
+            except sqlite3.OperationalError:
+                hidden_trips = []
 
             sql_c = "SELECT * FROM costs WHERE deleted_at IS NULL "
             params: Tuple[Any, ...] = ()
@@ -792,7 +819,7 @@ class FuelioStore:
                 period_trips.append(t)
 
             p_dist = round(sum(t["distance_km"] for t in period_trips), 2)
-            p_timed = [t for t in period_trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
+            p_timed = [t for t in period_trips if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None]
             p_timed_dist = sum(t["distance_km"] for t in p_timed)
             p_dur = round(sum(t["duration_min"] for t in p_timed), 1)
             p_cost = round(sum((t.get("trip_cost") or 0.0) for t in period_trips), 2)
@@ -852,11 +879,11 @@ class FuelioStore:
                 monthly[m]["month"] = m
                 monthly[m]["trip_dist_km"] = round(monthly[m]["trip_dist_km"] + t["distance_km"], 2)
                 monthly[m]["trip_count"] += 1
-                if t.get("status") != "recovered" and t.get("source") != "recovered":
+                if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None:
                     monthly[m]["trip_min"] = round(monthly[m]["trip_min"] + t["duration_min"], 1)
             monthly_series = [monthly[k] for k in sorted(monthly.keys())]
 
-            # Weekly trip report (PRO) — excludes PC-OFF recovered durations
+            # Weekly trip report (PRO) — excludes PC-OFF recovered & sparse durations
             weekly: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"week": "", "trips": 0, "distance_km": 0.0, "duration_min": 0.0, "cost": 0.0})
             for t in trips:
                 dt = _parse_dt(t["start_time"])
@@ -867,7 +894,7 @@ class FuelioStore:
                 weekly[wk]["week"] = wk
                 weekly[wk]["trips"] += 1
                 weekly[wk]["distance_km"] = round(weekly[wk]["distance_km"] + t["distance_km"], 2)
-                if t.get("status") != "recovered" and t.get("source") != "recovered":
+                if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None:
                     weekly[wk]["duration_min"] = round(weekly[wk]["duration_min"] + t["duration_min"], 1)
                 weekly[wk]["cost"] = round(weekly[wk]["cost"] + (t.get("trip_cost") or 0.0), 2)
             weekly_series = [weekly[k] for k in sorted(weekly.keys(), reverse=True)]
@@ -954,7 +981,7 @@ class FuelioStore:
             yir_year = years[0]
             yir_fills = [r for r in refuels if r["event_time"].startswith(yir_year)]
             yir_trips = [t for t in trips if t["start_time"].startswith(yir_year)]
-            yir_timed_trips = [t for t in yir_trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
+            yir_timed_trips = [t for t in yir_trips if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None]
             yir_costs = [c for c in costs if c["event_time"].startswith(yir_year) and not c["is_income"]]
             yir_cycles = [r for r in yir_fills if r.get("computed_kml") is not None
                           and r.get("cycle_distance_km") and r.get("cycle_liters")
@@ -990,12 +1017,14 @@ class FuelioStore:
             }
 
             all_trip_dist = round(sum(t["distance_km"] for t in trips), 2)
-            # Exclude PC-OFF gap-bridge ("recovered") spans from driving duration & avg speed
-            # so a multi-day gap never distorts real driving stats (e.g. "25d 10h / 1.3 km/h").
-            timed_trips = [t for t in trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
+            # Exclude PC-OFF recovered and sparse cloud-gap entries from driving duration & avg speed
+            # so unpolled gaps never distort real driving stats.
+            timed_trips = [t for t in trips if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None]
             recovered_trips = [t for t in trips if t.get("status") == "recovered" or t.get("source") == "recovered"]
+            sparse_trips = [t for t in trips if t.get("quality") == "sparse"]
             timed_dist = sum(t["distance_km"] for t in timed_trips)
             recovered_gap_km = round(sum(t["distance_km"] for t in recovered_trips), 1)
+            sparse_gap_km = round(sum(t["distance_km"] for t in sparse_trips), 1)
             all_trip_min = round(sum(t["duration_min"] for t in timed_trips), 1)
             all_trip_cost = round(sum((t.get("trip_cost") or 0.0) for t in trips), 2)
 
@@ -1009,6 +1038,7 @@ class FuelioStore:
             "draft_refuels": draft_refuels,
             "costs": costs,
             "trips": trips,
+            "hidden_trips": hidden_trips,
             "reminders": reminders,
             "visited_stations": visited_stations,
             "fav_stations": fav_stations,
@@ -1035,9 +1065,11 @@ class FuelioStore:
                 "fill_count": len(refuels),
                 "draft_count": len(draft_refuels),
                 "all_trips_count": len(trips),
+                "hidden_trips_count": len(hidden_trips),
                 "all_trips_dist_km": all_trip_dist,
                 "live_timed_km": round(timed_dist, 1),
                 "recovered_gap_km": recovered_gap_km,
+                "sparse_gap_km": sparse_gap_km,
                 "all_trips_min": all_trip_min,
                 "all_trips_cost": all_trip_cost,
                 "all_trips_avg_speed": round(timed_dist / (all_trip_min / 60.0), 1) if all_trip_min >= 1.0 else None,

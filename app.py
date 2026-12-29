@@ -1138,7 +1138,15 @@ def api_journey_update(journey_id: int):
             return jsonify({"error": str(exc)}), 404
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
-    updated = store.update_journey_meta(journey_id, body.get("label"), body.get("notes"))
+    hidden_val = bool(body["hidden"]) if "hidden" in body and body.get("hidden") is not None else None
+    updated = store.update_journey_meta(
+        journey_id,
+        body.get("label"),
+        body.get("notes"),
+        hidden=hidden_val,
+        update_label=("label" in body),
+        update_notes=("notes" in body),
+    )
     if not updated:
         return jsonify({"error": "Journey not found."}), 404
     _enrich_trip_detail(updated, source)

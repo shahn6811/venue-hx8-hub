@@ -266,7 +266,14 @@ class TelemetryStore:
                     end_lat REAL,
                     end_lon REAL,
                     snapshot_count INTEGER DEFAULT 0,
-                    point_count INTEGER DEFAULT 0
+                    point_count INTEGER DEFAULT 0,
+                    quality TEXT DEFAULT 'verified',
+                    route_source TEXT DEFAULT 'none',
+                    is_idle_only INTEGER DEFAULT 0,
+                    phone_trip_id TEXT,
+                    phone_start_time TEXT,
+                    phone_end_time TEXT,
+                    hidden INTEGER DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS refuel_events (
@@ -329,6 +336,18 @@ class TelemetryStore:
             ):
                 if col not in refuel_cols:
                     conn.execute(f"ALTER TABLE refuel_events ADD COLUMN {col} {ddl}")
+            journey_cols = {r["name"] for r in conn.execute("PRAGMA table_info(journeys)").fetchall()}
+            for col, ddl in (
+                ("quality", "TEXT DEFAULT 'verified'"),
+                ("route_source", "TEXT DEFAULT 'none'"),
+                ("is_idle_only", "INTEGER DEFAULT 0"),
+                ("phone_trip_id", "TEXT"),
+                ("phone_start_time", "TEXT"),
+                ("phone_end_time", "TEXT"),
+                ("hidden", "INTEGER DEFAULT 0"),
+            ):
+                if col not in journey_cols:
+                    conn.execute(f"ALTER TABLE journeys ADD COLUMN {col} {ddl}")
 
     def reserve_wake(self, seconds: int, attempt=None) -> bool:
         """Atomically reserve against DB time, including legacy last-force metadata."""
@@ -866,85 +885,152 @@ class TelemetryStore:
         gap_min = float(self._get_meta(conn, "setting:journey_gap_min", DEFAULT_SETTINGS["journey_gap_min"]))
         merge_stop_min = float(self._get_meta(conn, "setting:merge_stop_gap_min", DEFAULT_SETTINGS["merge_stop_gap_min"]))
         tank_l = float(self._get_meta(conn, "setting:tank_capacity_l", DEFAULT_SETTINGS["tank_capacity_l"]))
+        sparse_gap_s = max(gap_min, 20.0) * 60.0
 
-        # Preserve existing id, label, and notes by exact start_time with overlap fallback.
+        # Preserve existing id, label, notes, and hidden state by exact start_time with overlap fallback.
         existing_rows = [
-            dict(r) for r in conn.execute("SELECT id, start_time, end_time, label, notes FROM journeys").fetchall()
+            dict(r) for r in conn.execute("SELECT id, start_time, end_time, label, notes, COALESCE(hidden, 0) AS hidden FROM journeys").fetchall()
         ]
         existing_by_start = {r["start_time"]: r for r in existing_rows}
 
         def _is_auto_recovered_text(lbl: Optional[str], nt: Optional[str]) -> bool:
             return bool((lbl or "").startswith("Unrecorded Drive(s) — PC Off") or (nt or "").startswith("Auto-recovered from odometer gap"))
 
-        def _find_preserved_meta(st_s: str, et_s: str, st_status: str) -> tuple[Optional[str], Optional[str]]:
+        def _find_preserved_meta(st_s: str, et_s: str, st_status: str) -> tuple[Optional[str], Optional[str], int]:
             exact = existing_by_start.get(st_s)
-            if exact and (exact.get("label") or exact.get("notes")):
-                lbl, nt = exact.get("label"), exact.get("notes")
-                if st_status != "recovered" and _is_auto_recovered_text(lbl, nt):
-                    return None, None
-                return lbl, nt
+            if exact:
+                lbl, nt, hid = exact.get("label"), exact.get("notes"), int(exact.get("hidden") or 0)
+                if lbl or nt:
+                    if st_status != "recovered" and _is_auto_recovered_text(lbl, nt):
+                        return None, None, hid
+                    return lbl, nt, hid
+                if hid:
+                    return None, None, hid
             wt0, wt1 = _parse_dt(st_s), _parse_dt(et_s)
             if wt0 and wt1:
                 for er in existing_rows:
-                    lbl, nt = er.get("label"), er.get("notes")
+                    lbl, nt, hid = er.get("label"), er.get("notes"), int(er.get("hidden") or 0)
                     if not (lbl or nt) or _is_auto_recovered_text(lbl, nt):
                         continue
                     rt0, rt1 = _parse_dt(er["start_time"]), _parse_dt(er["end_time"])
                     if rt0 and rt1 and rt0 < wt1 and rt1 > wt0:
-                        return lbl, nt
-            return None, None
+                        return lbl, nt, hid
+            return None, None, 0
 
-        def is_active_row(r: Dict[str, Any], prev_r: Optional[Dict[str, Any]]) -> bool:
+        # Tier 1: Monotonic odometer ordering guard (ignore stale/backward cached drops without mutating snapshots).
+        clean_odo: List[Optional[float]] = []
+        max_odo_seen: Optional[float] = None
+        for r in rows:
+            raw_odo = r.get("odometer_km")
+            if raw_odo is None:
+                clean_odo.append(None)
+                continue
+            val = float(raw_odo)
+            if max_odo_seen is not None and val < max_odo_seen - 0.5:
+                clean_odo.append(None)
+                continue
+            if max_odo_seen is None or val > max_odo_seen:
+                max_odo_seen = val
+            clean_odo.append(val)
+
+        # Track index of row -> clean odometer value
+        row_odo_by_time: Dict[str, Optional[float]] = {r["vehicle_time"]: co for r, co in zip(rows, clean_odo)}
+
+        def _row_odo(r: Optional[Dict[str, Any]]) -> Optional[float]:
+            if r is None:
+                return None
+            return row_odo_by_time.get(r["vehicle_time"])
+
+        def _clean_speed_samples(seg_rows: List[Dict[str, Any]]) -> List[float]:
+            """Filter single-point GPS speed spikes (>180 km/h or contradicting wheel speed)."""
+            cleaned: List[float] = []
+            for r in seg_rows:
+                ws = r.get("wheel_speed_kmh")
+                gs = r.get("gps_speed_kmh")
+                ws_valid = ws is not None and 0.0 <= float(ws) <= 220.0
+                if ws_valid:
+                    cleaned.append(float(ws))
+                if gs is not None and 0.0 <= float(gs) <= 180.0:
+                    gval = float(gs)
+                    if ws_valid:
+                        wval = float(ws)
+                        if wval == 0.0 and gval > 40.0:
+                            continue
+                        if gval > wval * 1.6 + 25.0:
+                            continue
+                    cleaned.append(gval)
+            return cleaned
+
+        def is_active_row(r: Dict[str, Any], prev_r: Optional[Dict[str, Any]], gap_s: float, odo_d: float) -> bool:
             act = classify_activity(r)
             if act in ("driving", "idle"):
                 return True
-            if prev_r is not None and r.get("odometer_km") is not None and prev_r.get("odometer_km") is not None:
-                if (r["odometer_km"] - prev_r["odometer_km"]) >= 0.2:
-                    t0, t1 = _parse_dt(prev_r["vehicle_time"]), _parse_dt(r["vehicle_time"])
-                    if t0 and t1 and (t1 - t0).total_seconds() <= 3 * 3600:
-                        return True
+            if prev_r is not None and odo_d >= 0.2 and 0.0 <= gap_s <= sparse_gap_s:
+                return True
             return False
 
         # Build journey segments
         segments: List[List[Dict[str, Any]]] = []
         current: List[Dict[str, Any]] = []
         gap_bridge_segments: List[List[Dict[str, Any]]] = []
+        sparse_segments: List[List[Dict[str, Any]]] = []
 
+        last_odo_row: Optional[Dict[str, Any]] = None
+        last_odo_val: Optional[float] = None
         for i, row in enumerate(rows):
             prev_row = rows[i - 1] if i > 0 else None
-            active = is_active_row(row, prev_row)
-            odo_delta = (
-                (row["odometer_km"] - prev_row["odometer_km"])
-                if (prev_row is not None and row.get("odometer_km") is not None and prev_row.get("odometer_km") is not None)
-                else 0.0
-            )
+            r_odo = clean_odo[i]
+            ref_row = last_odo_row if (r_odo is not None and last_odo_row is not None) else prev_row
+            ref_odo = last_odo_val if (r_odo is not None and last_odo_val is not None) else _row_odo(prev_row)
+            odo_delta = (r_odo - ref_odo) if (r_odo is not None and ref_odo is not None and r_odo >= ref_odo) else 0.0
             odo_jumped = odo_delta >= 0.2
             gap_sec = 0.0
-            if prev_row is not None:
-                t0, t1 = _parse_dt(prev_row["vehicle_time"]), _parse_dt(row["vehicle_time"])
+            if ref_row is not None:
+                t0, t1 = _parse_dt(ref_row["vehicle_time"]), _parse_dt(row["vehicle_time"])
                 if t0 and t1:
                     gap_sec = (t1 - t0).total_seconds()
+            step_gap_sec = 0.0
+            if prev_row is not None:
+                tp0, tp1 = _parse_dt(prev_row["vehicle_time"]), _parse_dt(row["vehicle_time"])
+                if tp0 and tp1:
+                    step_gap_sec = (tp1 - tp0).total_seconds()
 
             # Gap-Bridge Recovery: if PC was off/asleep (> 3h gap) and odometer jumped >= 0.5 km,
             # create an honest "Recovered Drive (PC Off)" entry so zero km are lost!
-            if prev_row is not None and gap_sec > 3 * 3600 and odo_delta >= 0.5:
+            if ref_row is not None and gap_sec > 3 * 3600 and odo_delta >= 0.5:
                 if current:
-                    # Avoid flushing a 1-row segment whose start_time collides with the gap bridge.
-                    if len(current) > 1 or current[0]["vehicle_time"] != prev_row["vehicle_time"]:
+                    if len(current) > 1 or current[0]["vehicle_time"] != ref_row["vehicle_time"]:
                         segments.append(current)
                     current = []
-                gap_bridge_segments.append([prev_row, row])
+                gap_bridge_segments.append([ref_row, row])
                 # Do not skip `row` — if the car is actively driving at `row`, let it start the new live segment!
                 prev_row = row
+                ref_row = row
                 odo_delta = 0.0
                 odo_jumped = False
                 gap_sec = 0.0
+                step_gap_sec = 0.0
+            # Tier 1: Sparse cloud-poll jump (> max(gap_min, 20) min up to 3h) — preserve exact distance,
+            # never stretch driving duration or wreck avg_speed_kmh across an unpolled gap!
+            elif ref_row is not None and gap_sec > sparse_gap_s and odo_delta >= 0.2:
+                if current:
+                    if len(current) > 1 or current[0]["vehicle_time"] != ref_row["vehicle_time"]:
+                        segments.append(current)
+                    current = []
+                sparse_segments.append([ref_row, row])
+                prev_row = row
+                ref_row = row
+                odo_delta = 0.0
+                odo_jumped = False
+                gap_sec = 0.0
+                step_gap_sec = 0.0
 
+            active = is_active_row(row, ref_row, gap_sec, odo_delta)
             if active:
                 if not current:
-                    if odo_jumped and prev_row is not None and classify_activity(prev_row) in ("parked", "sleeping"):
-                        if gap_sec <= 3 * 3600:
-                            current.append(prev_row)
+                    if odo_jumped and ref_row is not None and classify_activity(ref_row) in ("parked", "sleeping"):
+                        if gap_sec <= sparse_gap_s:
+                            current.append(ref_row)
                     current.append(row)
                 else:
                     t_last = _parse_dt(current[-1]["vehicle_time"])
@@ -954,6 +1040,11 @@ class TelemetryStore:
                         current = [row]
                     else:
                         current.append(row)
+                # Close segment immediately on a parked/sleeping end snapshot so a subsequent drive
+                # cannot stay glued onto it past the locked-stop check.
+                if current and classify_activity(row) in ("parked", "sleeping"):
+                    segments.append(current)
+                    current = []
             else:
                 if current:
                     t_last = _parse_dt(current[-1]["vehicle_time"])
@@ -963,26 +1054,58 @@ class TelemetryStore:
                     segments.append(current)
                     current = []
 
+            if r_odo is not None:
+                last_odo_row = row
+                last_odo_val = r_odo
+
         if current:
             segments.append(current)
 
-        # Smart micro-stop merge (combine quick stops <= merge_stop_min)
+        # Smart micro-stop merge: combine quick stops <= merge_stop_min ONLY when not crossing
+        # a parked/locked/sleeping transition or an unrecorded >0.5 km odometer jump.
         if merge_stop_min > 0 and len(segments) >= 2:
+            row_idx_by_time = {r["vehicle_time"]: idx for idx, r in enumerate(rows)}
             merged: List[List[Dict[str, Any]]] = [segments[0]]
             for seg in segments[1:]:
-                t_prev_end = _parse_dt(merged[-1][-1]["vehicle_time"])
-                t_next_start = _parse_dt(seg[0]["vehicle_time"])
-                if t_prev_end and t_next_start and (t_next_start - t_prev_end).total_seconds() <= merge_stop_min * 60:
+                prev_end = merged[-1][-1]
+                next_start = seg[0]
+                t_prev_end = _parse_dt(prev_end["vehicle_time"])
+                t_next_start = _parse_dt(next_start["vehicle_time"])
+                can_merge = bool(t_prev_end and t_next_start and (t_next_start - t_prev_end).total_seconds() <= merge_stop_min * 60)
+                if can_merge:
+                    i0 = row_idx_by_time.get(prev_end["vehicle_time"], 0)
+                    i1 = row_idx_by_time.get(next_start["vehicle_time"], i0)
+                    between = rows[i0:i1 + 1] if i1 >= i0 else []
+                    if any(r.get("sleep_mode") == 1 or (classify_activity(r) == "parked" and r.get("all_locked") == 1) for r in between):
+                        can_merge = False
+                    o0, o1 = _row_odo(prev_end), _row_odo(next_start)
+                    if o0 is not None and o1 is not None and (o1 - o0) > 0.5:
+                        can_merge = False
+                if can_merge:
                     merged[-1].extend(seg)
                 else:
                     merged.append(seg)
             segments = merged
 
-        # Keep only real journeys (distance >= 0.1 km OR >= 2 active snapshots OR currently live).
+        # Pre-load vehicle GPS points once so we can also detect GPS-only movement on <0.2 km idle candidates.
+        points = [dict(r) for r in conn.execute("SELECT * FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') ORDER BY location_time ASC").fetchall()]
+        point_dts = [_parse_dt(p["location_time"]) for p in points]
+
+        def _seg_has_gps_move(seg: List[Dict[str, Any]]) -> bool:
+            wt0, wt1 = _parse_dt(seg[0]["vehicle_time"]), _parse_dt(seg[-1]["vehicle_time"])
+            if not (wt0 and wt1):
+                return False
+            s_pts = [p for p, pt in zip(points, point_dts) if pt and (wt0 - timedelta(minutes=2)) <= pt <= (wt1 + timedelta(minutes=2))]
+            if len(s_pts) < 2:
+                return False
+            d = sum(_haversine_km(a["lat"], a["lon"], b["lat"], b["lon"]) for a, b in zip(s_pts, s_pts[1:]))
+            return d >= 0.2
+
+        # Tier 1: Exclude completed 0.0 / <0.2 km idle-only phantom trips (keep live active idle session visible).
         now_dt = datetime.now(IST)
-        valid_segments: List[tuple[List[Dict[str, Any]], str]] = []
+        valid_segments: List[tuple[List[Dict[str, Any]], str, str, int]] = []
         for idx, seg in enumerate(segments):
-            odos = [r["odometer_km"] for r in seg if r.get("odometer_km") is not None]
+            odos = [_row_odo(r) for r in seg if _row_odo(r) is not None]
             dist = (max(odos) - min(odos)) if len(odos) >= 2 else 0.0
             last_dt = _parse_dt(seg[-1]["vehicle_time"])
             is_tail = idx == len(segments) - 1
@@ -992,20 +1115,64 @@ class TelemetryStore:
                 and (now_dt - last_dt).total_seconds() <= gap_min * 60
                 and classify_activity(seg[-1]) in ("driving", "idle")
             )
-            if dist >= 0.1 or len(seg) >= 2 or still_active:
-                valid_segments.append((seg, "active" if still_active else "completed"))
+            has_driving = any(classify_activity(r) == "driving" for r in seg)
+            has_gps_move = (dist < 0.2) and _seg_has_gps_move(seg)
+            idle_only = 1 if (dist < 0.2 and not has_driving and not has_gps_move) else 0
+            if dist >= 0.2 or has_gps_move or still_active:
+                valid_segments.append((seg, "active" if still_active else "completed", "verified", idle_only))
 
-        # Append recovered PC-off gap bridges cleanly (distinct status 'recovered')
+        for sseg in sparse_segments:
+            valid_segments.append((sseg, "completed", "sparse", 0))
+
+        # Append recovered PC-off gap bridges cleanly (distinct status & quality 'recovered')
         for gseg in gap_bridge_segments:
-            valid_segments.append((gseg, "recovered"))
+            valid_segments.append((gseg, "recovered", "recovered", 0))
+
+        # Tier 3: Load phone Hybrid GPS trips from phone_fixes (if table exists) for fusion without polluting location_points.
+        phone_trips: List[Dict[str, Any]] = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='phone_fixes'").fetchone():
+            p_rows = conn.execute(
+                "SELECT trip, t, lat, lon, accuracy, speed FROM phone_fixes ORDER BY trip ASC, t ASC"
+            ).fetchall()
+            grouped_phone: Dict[str, List[Dict[str, Any]]] = {}
+            for pr in p_rows:
+                pd = dict(pr)
+                grouped_phone.setdefault(pd["trip"], []).append(pd)
+            for trip_id, plist in grouped_phone.items():
+                if len(plist) < 2:
+                    continue
+                p_t0 = datetime.fromtimestamp(plist[0]["t"] / 1000.0, tz=IST)
+                p_t1 = datetime.fromtimestamp(plist[-1]["t"] / 1000.0, tz=IST)
+                if p_t1 < p_t0:
+                    continue
+                p_dur_min = round(max(0.0, (plist[-1]["t"] - plist[0]["t"]) / 60000.0), 1)
+                p_dist_km = sum(
+                    _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
+                    for a, b in zip(plist, plist[1:])
+                )
+                p_speeds = [float(p["speed"]) for p in plist if p.get("speed") is not None and 0.0 <= float(p["speed"]) <= 180.0]
+                phone_trips.append({
+                    "trip": trip_id,
+                    "points": plist,
+                    "t0": p_t0,
+                    "t1": p_t1,
+                    "start_time": p_t0.strftime(FMT),
+                    "end_time": p_t1.strftime(FMT),
+                    "dur_min": p_dur_min,
+                    "gps_dist_km": round(p_dist_km, 2),
+                    "max_speed": round(max(p_speeds), 1) if p_speeds else None,
+                    "start_lat": plist[0]["lat"],
+                    "start_lon": plist[0]["lon"],
+                    "end_lat": plist[-1]["lat"],
+                    "end_lon": plist[-1]["lon"],
+                    "count": len(plist),
+                })
 
         writes = _JourneyWrites()
         writes.execute("UPDATE location_points SET journey_id = NULL WHERE journey_id IS NOT NULL")
-        points = [dict(r) for r in conn.execute("SELECT * FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') ORDER BY location_time ASC").fetchall()]
-        point_dts = [_parse_dt(p["location_time"]) for p in points]
 
-        # Pre-assign every GPS point to at most ONE journey (closest time window)
-        seg_windows = [(_parse_dt(seg[0]["vehicle_time"]), _parse_dt(seg[-1]["vehicle_time"])) for seg, _status in valid_segments]
+        # Pre-assign every vehicle GPS point to at most ONE journey (closest time window)
+        seg_windows = [(_parse_dt(seg[0]["vehicle_time"]), _parse_dt(seg[-1]["vehicle_time"])) for seg, _status, _q, _idle in valid_segments]
         assigned_pts: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(len(valid_segments))}
         for p, pt in zip(points, point_dts):
             if not pt:
@@ -1026,15 +1193,60 @@ class TelemetryStore:
             if best_idx is not None:
                 assigned_pts[best_idx].append(p)
 
+        # Tier 3: Match each phone trip to at most ONE Bluelink journey within ±5 min tolerance.
+        seg_phone_match: Dict[int, Dict[str, Any]] = {}
+        used_phone_ids: set[str] = set()
+        if phone_trips:
+            candidates: List[tuple[float, int, Dict[str, Any]]] = []
+            tol_s = 300.0
+            for idx, (seg, status, q_tag, idle_only) in enumerate(valid_segments):
+                if idle_only:
+                    continue
+                wt0, wt1 = seg_windows[idx]
+                if not (wt0 and wt1):
+                    continue
+                odos_i = [_row_odo(r) for r in seg if _row_odo(r) is not None]
+                dist_i = (max(odos_i) - min(odos_i)) if len(odos_i) >= 2 else 0.0
+                for ptrip in phone_trips:
+                    ov_start = max(wt0 - timedelta(seconds=tol_s), ptrip["t0"])
+                    ov_end = min(wt1 + timedelta(seconds=tol_s), ptrip["t1"])
+                    ov_s = (ov_end - ov_start).total_seconds()
+                    if ov_s <= 0:
+                        continue
+                    p_span_s = max(1.0, (ptrip["t1"] - ptrip["t0"]).total_seconds())
+                    if status == "recovered" or q_tag == "sparse":
+                        # For sparse/recovered gaps, only fuse if the phone trip substantially explains the jump
+                        if ov_s < min(60.0, p_span_s * 0.5):
+                            continue
+                        if status == "recovered" and dist_i >= 2.0 and ptrip["gps_dist_km"] < dist_i * 0.55:
+                            continue
+                        if status == "recovered" and dist_i >= 2.0 and ptrip["gps_dist_km"] > dist_i * 1.45:
+                            continue
+                    else:
+                        if ov_s < 60.0 and ov_s < p_span_s * 0.4:
+                            continue
+                    candidates.append((ov_s, idx, ptrip))
+            candidates.sort(key=lambda x: x[0], reverse=True)
+            for _ov, idx, ptrip in candidates:
+                if idx in seg_phone_match or ptrip["trip"] in used_phone_ids:
+                    continue
+                seg_phone_match[idx] = ptrip
+                used_phone_ids.add(ptrip["trip"])
+
         seen_start_times: set[str] = set()
-        for idx, (seg, status) in enumerate(valid_segments):
+        prev_end_drive_avg: Optional[float] = None
+        for idx, (seg, status, base_quality, idle_only) in enumerate(valid_segments):
             start_r, end_r = seg[0], seg[-1]
             start_time, end_time = start_r["vehicle_time"], end_r["vehicle_time"]
             seen_start_times.add(start_time)
             t0, t1 = _parse_dt(start_time), _parse_dt(end_time)
-            dur_min = round(max(0.0, (t1 - t0).total_seconds() / 60.0), 1) if (t0 and t1) else 0.0
+            quality = base_quality
+            is_gap_like = status == "recovered" or base_quality == "sparse"
+            dur_min: Optional[float] = None if is_gap_like else (
+                round(max(0.0, (t1 - t0).total_seconds() / 60.0), 1) if (t0 and t1) else 0.0
+            )
 
-            odos = [r["odometer_km"] for r in seg if r.get("odometer_km") is not None]
+            odos = [_row_odo(r) for r in seg if _row_odo(r) is not None]
             start_odo = odos[0] if odos else None
             end_odo = odos[-1] if odos else None
             dist_km = round(max(0.0, end_odo - start_odo), 1) if (start_odo is not None and end_odo is not None) else 0.0
@@ -1045,18 +1257,32 @@ class TelemetryStore:
             fuel_used_pct = max(0, (start_fuel - end_fuel)) if (start_fuel is not None and end_fuel is not None) else 0
             fuel_used_l = round((fuel_used_pct / 100.0) * tank_l, 2)
 
-            drive_avgs = [r["avg_drive_kml"] for r in seg if r.get("avg_drive_kml") is not None and r["avg_drive_kml"] > 0]
-            trip_avg = round(drive_avgs[-1], 1) if drive_avgs else None
-            if trip_avg is None and dist_km >= 1.0 and fuel_used_l >= 0.3:
-                trip_avg = round(dist_km / fuel_used_l, 1)
+            drive_avgs = [float(r["avg_drive_kml"]) for r in seg if r.get("avg_drive_kml") is not None and float(r["avg_drive_kml"]) > 0]
+            trip_avg: Optional[float] = None
+            if drive_avgs:
+                cand_avg = drive_avgs[-1]
+                # Guard against stale carry-over from previous trip on short/unchanged snapshots
+                all_same_as_prev = (
+                    prev_end_drive_avg is not None
+                    and all(abs(x - prev_end_drive_avg) < 1e-6 for x in drive_avgs)
+                    and dist_km < 2.0
+                    and len(drive_avgs) == 1
+                )
+                if not all_same_as_prev:
+                    trip_avg = round(cand_avg, 1)
+                prev_end_drive_avg = cand_avg
+            if trip_avg is None and dist_km >= 5.0 and fuel_used_l >= 1.5:
+                est_kml = round(dist_km / fuel_used_l, 1)
+                if 2.0 <= est_kml <= 45.0:
+                    trip_avg = est_kml
+                    if quality == "verified":
+                        quality = "estimated"
 
-            speeds = [
-                s for r in seg
-                for s in (r.get("wheel_speed_kmh"), r.get("gps_speed_kmh"))
-                if s is not None and s >= 0
-            ]
-            max_speed = round(max(speeds), 1) if speeds else None
-            if dist_km > 0 and dur_min >= 1.0:
+            speeds = _clean_speed_samples(seg)
+            max_speed = round(max(speeds), 1) if (speeds and not is_gap_like) else None
+            if is_gap_like:
+                avg_speed = None
+            elif dist_km > 0 and dur_min is not None and dur_min >= 1.0:
                 avg_speed = round(dist_km / (dur_min / 60.0), 1)
             elif speeds:
                 avg_speed = round(sum(speeds) / len(speeds), 1)
@@ -1099,12 +1325,43 @@ class TelemetryStore:
                 for a, b in zip(matched_pts, matched_pts[1:]):
                     gps_dist += _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
                 dist_km = round(gps_dist, 1)
+                if quality == "verified":
+                    quality = "estimated"
 
-            label, notes = _find_preserved_meta(start_time, end_time, status)
+            route_source = "vehicle" if matched_pts else "none"
+            point_count = len(matched_pts)
+            phone_trip_id: Optional[str] = None
+            phone_start_time: Optional[str] = None
+            phone_end_time: Optional[str] = None
+
+            # Tier 3: Fuse Phone Hybrid GPS timing, speeds, and route polyline while keeping Bluelink odometer distance_km.
+            ptrip = seg_phone_match.get(idx)
+            if ptrip is not None:
+                quality = "phone_fused"
+                route_source = "phone"
+                phone_trip_id = ptrip["trip"]
+                phone_start_time = ptrip["start_time"]
+                phone_end_time = ptrip["end_time"]
+                dur_min = ptrip["dur_min"]
+                if dist_km <= 0.0 and ptrip["gps_dist_km"] > 0.0:
+                    dist_km = round(ptrip["gps_dist_km"], 1)
+                if dist_km > 0.0 and dur_min >= 1.0:
+                    avg_speed = round(dist_km / (dur_min / 60.0), 1)
+                elif ptrip["max_speed"] is not None:
+                    avg_speed = ptrip["max_speed"]
+                if ptrip["max_speed"] is not None:
+                    max_speed = ptrip["max_speed"]
+                start_lat, start_lon = ptrip["start_lat"], ptrip["start_lon"]
+                end_lat, end_lon = ptrip["end_lat"], ptrip["end_lon"]
+                point_count = ptrip["count"]
+
+            label, notes, hidden_flag = _find_preserved_meta(start_time, end_time, status)
             if status == "recovered" and not label:
                 label = f"Unrecorded Drive(s) — PC Off (+{dist_km} km)"
             if status == "recovered" and not notes:
                 notes = f"Auto-recovered from odometer gap {start_odo} → {end_odo} km between {start_time} and {end_time}."
+            if base_quality == "sparse" and quality == "sparse" and not notes:
+                notes = f"Sparse cloud poll gap between {start_time} and {end_time}; odometer distance preserved, duration unknown."
             writes.execute(
                 """
                 INSERT INTO journeys (
@@ -1114,8 +1371,9 @@ class TelemetryStore:
                     trip_avg_kml, avg_speed_kmh, max_speed_kmh,
                     start_battery_pct, end_battery_pct, max_fine_dust, driving_modes_json,
                     start_lat, start_lon, end_lat, end_lon,
-                    snapshot_count, point_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    snapshot_count, point_count,
+                    quality, route_source, is_idle_only, phone_trip_id, phone_start_time, phone_end_time, hidden
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(start_time) DO UPDATE SET
                     end_time=excluded.end_time,
                     status=excluded.status,
@@ -1141,7 +1399,14 @@ class TelemetryStore:
                     end_lat=excluded.end_lat,
                     end_lon=excluded.end_lon,
                     snapshot_count=excluded.snapshot_count,
-                    point_count=excluded.point_count
+                    point_count=excluded.point_count,
+                    quality=excluded.quality,
+                    route_source=excluded.route_source,
+                    is_idle_only=excluded.is_idle_only,
+                    phone_trip_id=excluded.phone_trip_id,
+                    phone_start_time=excluded.phone_start_time,
+                    phone_end_time=excluded.phone_end_time,
+                    hidden=COALESCE(journeys.hidden, excluded.hidden)
                 """,
                 (
                     start_time, end_time, status, label, notes,
@@ -1152,7 +1417,8 @@ class TelemetryStore:
                     max(dusts) if dusts else None,
                     json.dumps(modes),
                     start_lat, start_lon, end_lat, end_lon,
-                    len(seg), len(matched_pts),
+                    len(seg), point_count,
+                    quality, route_source, idle_only, phone_trip_id, phone_start_time, phone_end_time, hidden_flag,
                 ),
             )
             for offset in range(0, len(matched_pts), 400):
@@ -1168,10 +1434,11 @@ class TelemetryStore:
                 severity="info",
                 dedupe_key=f"jstart:{start_time}",
             )
-            if status == "completed" and dist_km >= 0.5:
+            if status == "completed" and dist_km >= 0.5 and quality != "sparse":
+                dur_txt = f"{dur_min} min" if dur_min is not None else "duration unknown"
                 self._log_event(
                     writes, end_time, "journey_ended",
-                    f"Journey completed: {dist_km} km in {dur_min} min"
+                    f"Journey completed: {dist_km} km in {dur_txt}"
                     + (f" ({trip_avg} km/L)." if trip_avg else "."),
                     severity="info",
                     dedupe_key=f"jend:{start_time}",
@@ -1295,12 +1562,32 @@ class TelemetryStore:
         self._sync_json_mirror()
         return count
 
-    def update_journey_meta(self, journey_id: int, label: Optional[str], notes: Optional[str]) -> Optional[Dict[str, Any]]:
+    def update_journey_meta(
+        self,
+        journey_id: int,
+        label: Optional[str] = None,
+        notes: Optional[str] = None,
+        hidden: Optional[bool] = None,
+        *,
+        update_label: bool = True,
+        update_notes: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        sets: List[str] = []
+        args: List[Any] = []
+        if update_label:
+            sets.append("label = ?")
+            args.append((label or "").strip() or None)
+        if update_notes:
+            sets.append("notes = ?")
+            args.append((notes or "").strip() or None)
+        if hidden is not None:
+            sets.append("hidden = ?")
+            args.append(1 if hidden else 0)
+        if not sets:
+            return self.get_journey_detail(journey_id)
+        args.append(journey_id)
         with self._lock, self._connect() as conn:
-            cur = conn.execute(
-                "UPDATE journeys SET label = ?, notes = ? WHERE id = ?",
-                ((label or "").strip() or None, (notes or "").strip() or None, journey_id),
-            )
+            cur = conn.execute(f"UPDATE journeys SET {', '.join(sets)} WHERE id = ?", tuple(args))
             if cur.rowcount == 0:
                 return None
         return self.get_journey_detail(journey_id)
@@ -1452,14 +1739,44 @@ class TelemetryStore:
                 return None
             jd = dict(j)
             jd["driving_modes"] = json.loads(jd.pop("driving_modes_json") or "[]")
-            pts = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km "
-                    "FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') AND journey_id = ? ORDER BY location_time ASC",
-                    (journey_id,),
-                ).fetchall()
-            ]
+            jd["quality"] = jd.get("quality") or ("recovered" if jd.get("status") == "recovered" else "verified")
+            jd["route_source"] = jd.get("route_source") or "none"
+            jd["is_idle_only"] = bool(jd.get("is_idle_only"))
+            jd["hidden"] = bool(jd.get("hidden"))
+            pts: List[Dict[str, Any]] = []
+            if jd.get("route_source") == "phone" and jd.get("phone_trip_id"):
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='phone_fixes'").fetchone():
+                    cnt_row = conn.execute("SELECT count(*) AS c, max(t) AS last_t FROM phone_fixes WHERE trip = ?", (jd["phone_trip_id"],)).fetchone()
+                    total_p = int(cnt_row["c"] or 0) if cnt_row else 0
+                    if total_p > 0:
+                        step = max(1, math.ceil(total_p / 500))
+                        p_rows = conn.execute(
+                            "SELECT t, lat, lon, speed FROM ("
+                            "  SELECT t, lat, lon, speed, row_number() OVER (ORDER BY t) AS n "
+                            "  FROM phone_fixes WHERE trip = ?"
+                            ") WHERE (n - 1) % ? = 0 OR t = ? ORDER BY t",
+                            (jd["phone_trip_id"], step, cnt_row["last_t"]),
+                        ).fetchall()
+                        for pr in p_rows:
+                            pts.append({
+                                "location_time": datetime.fromtimestamp(pr["t"] / 1000.0, tz=IST).strftime(FMT),
+                                "lat": pr["lat"],
+                                "lon": pr["lon"],
+                                "alt_m": None,
+                                "heading_deg": None,
+                                "gps_speed_kmh": pr["speed"],
+                                "odometer_km": None,
+                                "point_source": "phone",
+                            })
+            if not pts:
+                pts = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, point_source "
+                        "FROM location_points WHERE point_source='vehicle' AND location_time <= datetime('now','+335 minutes') AND journey_id = ? ORDER BY location_time ASC",
+                        (journey_id,),
+                    ).fetchall()
+                ]
             snaps = [
                 self._row_to_snapshot_dict(r, include_raw=False)
                 for r in conn.execute(
@@ -1547,7 +1864,7 @@ class TelemetryStore:
                     drain_per_day = round(parked_drain_pct / parked_hours * 24.0, 1)
 
         total_trip_km = round(sum(j["distance_km"] for j in journeys), 1)
-        total_trip_min = round(sum(j["duration_min"] for j in journeys), 1)
+        total_trip_min = round(sum(j["duration_min"] for j in journeys if j.get("duration_min") is not None and j.get("status") != "recovered" and j.get("quality") not in ("sparse", "recovered")), 1)
         trip_effs = [j["trip_avg_kml"] for j in journeys if j.get("trip_avg_kml")]
         avg_trip_kml = round(sum(trip_effs) / len(trip_effs), 1) if trip_effs else None
 
