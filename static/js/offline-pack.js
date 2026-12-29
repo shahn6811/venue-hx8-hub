@@ -35,7 +35,10 @@ export function packInfo() {
 export async function checkPack(data) {
   const meta = packInfo();
   if (!meta) return;
-  if (meta.signature !== await signature(data) && packInfo()?.id === meta.id) forgetPack();
+  let current;
+  try { current = await signature(data); }
+  catch { current = null; }
+  if (meta.signature !== current && packInfo()?.id === meta.id) await forgetPack();
 }
 export async function savePack(data, pass, latest) {
   if (!navigator.onLine || !data?.app_meta?.offline_scope || pass.length < 12) throw Error();

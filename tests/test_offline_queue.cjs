@@ -156,5 +156,37 @@ globalThis.Event = class Event { constructor(t) { this.type = t; } };
   assert.equal((await q.flushQueue()).retrying,1);
   assert.equal(rows[0].lastStatus,429);
   await q.clearQueue();
+  // Missing record, expired authentication, stale edit and storage failure.
+  await q.enqueueWrite("/api/costs","POST",body);
+  globalThis.fetch = async (_, opts) => response(200,opts.headers["Idempotency-Key"],{});
+  assert.equal((await q.flushQueue()).retrying,1);
+  rows[0].nextRetryAt = 0;
+  globalThis.fetch = async () => response(401,"");
+  assert.equal((await q.flushQueue()).authExpired,true);
+  assert.equal(rows.length,1);
+  rows[0].nextRetryAt = 0;
+  globalThis.fetch = async () => response(409,"",{error:"Changed"});
+  assert.equal((await q.flushQueue()).rejected,1);
+  assert.equal((await q.getQueueStats()).pending,0);
+  await q.clearQueue();
+
+  const slots = new Map();
+  globalThis.sessionStorage = {
+    getItem:k=>slots.get(k), setItem:(k,v)=>slots.set(k,v), removeItem:k=>slots.delete(k)
+  };
+  const ids = [];
+  globalThis.fetch = async (_, opts) => {
+    ids.push(opts.headers["Idempotency-Key"]);
+    return response(ids.length === 1 ? 500 : 201,ids.at(-1),{document:{id:9}});
+  };
+  const form = new FormData();
+  form.append("file",new Blob(["synthetic"]),"example.pdf");
+  await assert.rejects(q.uploadOnce("/api/documents","POST",form));
+  assert.equal((await q.uploadOnce("/api/documents","POST",form)).ok,true);
+  assert.equal(ids[0],ids[1]);
+  assert.equal(slots.size,0);
+
+  globalThis.indexedDB = undefined;
+  assert.equal((await q.smartWrite("/api/costs","POST",body)).ok,false);
   console.log("Offline queue tests passed");
 })();

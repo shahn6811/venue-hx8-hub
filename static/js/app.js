@@ -3765,7 +3765,10 @@ wireGuideEvents(() => state.data);
 
 const initParams = new URLSearchParams(window.location.search);
 const initTab = initParams.get("tab");
-if (initParams.get("demo") === "1") bootDemo();
+if (initParams.get("demo") === "1") {
+  document.querySelectorAll('#forgetPack, a[href="/static/offline.html"], #installHelp').forEach(el => el.remove());
+  bootDemo();
+}
 else {
   initPWA(fetchDashboard);
   void fetchDashboard();

@@ -26,6 +26,9 @@ async function retry() {
 if (pendingLogout()) retry();
 window.addEventListener("online",retry);
 window.addEventListener("storage",lock);
+navigator.serviceWorker?.addEventListener("message", e => {
+  if (e.data?.type === "PACK_REVOKED") { forgetPack(); lock(); }
+});
 window.addEventListener("pagehide",lock);
 document.addEventListener("visibilitychange",()=>{if(document.hidden) lock();});
 el("retry").onclick=retry;

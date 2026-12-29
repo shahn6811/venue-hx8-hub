@@ -561,6 +561,10 @@ def _optimize_response(resp: Response) -> Response:
             "frame-ancestors 'none'; base-uri 'self'"
         )
 
+    if request.path == "/" and request.args.get("demo") == "1" and resp.mimetype == "text/html":
+        policy = resp.headers["Content-Security-Policy"]
+        resp.headers["Content-Security-Policy"] = policy.replace("connect-src 'self'", "connect-src 'none'") + "; form-action 'none'"
+
     if request.path.startswith("/api/") and request.path != "/api/health":
         resp.headers["Cache-Control"] = "private, no-store"
     if request.path.startswith("/static/vendor/"):

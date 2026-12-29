@@ -333,3 +333,29 @@ def test_phase3_valet_crossing():
     assert not check(53, 21, 90)
     assert not check(54, 20, 0)
     assert check(55, 21, 0) == {"valet_geofence"}
+
+
+def test_offline_cost_receipts_and_stale_edits(sandbox):
+    from uuid import uuid4
+    c = hub.app.test_client()
+    scope = c.get("/api/dashboard").get_json()["app_meta"]["offline_scope"]
+    payload = dict(vehicle_id=1, title="Fixture", amount=99)
+    headers = {"X-Venue-Scope": scope, "Idempotency-Key": str(uuid4())}
+    result = c.post("/api/costs", json=payload, headers=headers)
+    assert result.status_code == 201
+    assert result.headers.get("X-Venue-Receipt") == headers["Idempotency-Key"]
+    cost = result.get_json()["cost"]
+    path = f"/api/costs/{cost['id']}"
+    edit = dict(amount=110, edit_revision=cost["edit_revision"])
+    headers["Idempotency-Key"] = str(uuid4())
+    for replay in (False, True):
+        response = c.patch(path, json=edit, headers=headers)
+        assert response.status_code == 200
+        assert ("X-Idempotent-Replay" in response.headers) == replay
+        assert response.get_json()["cost"]["edit_revision"] == 1
+    headers["Idempotency-Key"] = str(uuid4())
+    assert c.patch(path, json=dict(edit, amount=101), headers=headers).status_code == 409
+    headers["X-Venue-Scope"] = "other-hub"
+    assert c.post("/api/costs", json=payload, headers=headers).status_code == 409
+    with sandbox.connect() as db:
+        assert [r[0] for r in db.execute("SELECT amount FROM costs")] == [110]
