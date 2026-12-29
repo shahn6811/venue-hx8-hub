@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from collections import Counter
 import sqlite3
 import sys
 
@@ -31,6 +32,9 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
 
     try:
         src.execute("BEGIN")
+        from scripts.recovery import check, check_files
+        check(src)
+        check_files(src)
         if dst.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
             raise RuntimeError("Migration requires a fresh staging database. Discard partial targets.")
         # 1. Create tables & indexes in dependency-safe order
@@ -77,7 +81,6 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
                 raise RuntimeError(
                     f"Migration verification failed on {tbl}: destination has {dst_count} rows, source had {len(rows)}."
                 )
-            from collections import Counter
             expected = Counter(tuple(row) for row in rows)
             actual = Counter(tuple(row) for row in dst.execute(f'SELECT * FROM "{tbl}"').fetchall())
             if expected != actual:

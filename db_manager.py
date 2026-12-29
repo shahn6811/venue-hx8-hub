@@ -628,7 +628,7 @@ class DatabaseManager:
             if path.suffix == ".zip":
                 with zipfile.ZipFile(path) as archive:
                     return "manifest.json" in archive.namelist() and "telemetry.db" in archive.namelist() and archive.testzip() is None
-            with closing(sqlite3.connect(path)) as db:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?immutable=1", uri=True)) as db:
                 return "app_meta" in tables(db) and db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         except (sqlite3.Error, OSError, zipfile.BadZipFile):
             return False
@@ -874,8 +874,13 @@ class DatabaseManager:
         """A missing or changed file aborts the stream before the JSON closing delimiter."""
         import base64
         yield b'{"backup":'
+        buffer = bytearray()
         for part in json.JSONEncoder(ensure_ascii=False).iterencode(payload):
-            yield part.encode()
+            buffer.extend(part.encode())
+            if len(buffer) >= 65536:
+                yield bytes(buffer)
+                buffer.clear()
+        yield bytes(buffer)
         yield b',"items":['
         chunk = 192 * 1024  # multiple of three for concatenated base64
         for index, item in enumerate(payload["files"]):

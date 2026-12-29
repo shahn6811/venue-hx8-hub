@@ -178,10 +178,10 @@ def start_background_services() -> None:
     db_mgr.maybe_weekly_zip_backup(keep_weeks=12)
     if (
         not os.environ.get("VERCEL")
-        and os.environ.get("VENUE_DISABLE_POLLER") != "1"
         and (not DEBUG or os.environ.get("WERKZEUG_RUN_MAIN") == "true")
     ):
-        poller.start()
+        if os.environ.get("VENUE_DISABLE_POLLER") != "1":
+            poller.start()
         if not is_turso_enabled():
             def maintain_backups():
                 while True:
@@ -450,6 +450,8 @@ def _valid_phone_upload(ticket):
 @app.before_request
 def _security_guard():
     path = request.path
+    if not path.startswith("/static/") and session.get("venue_auth") and session.get("auth_epoch", 0) != _get_token_epoch():
+        session.clear()
     if path.startswith("/static/") or path in ("/login", "/favicon.ico", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login", "/api/webhooks/fastag"):
         if path == "/login" and request.method == "POST":
             sfs = (request.headers.get("Sec-Fetch-Site") or "").lower()
@@ -703,6 +705,7 @@ def login_page():
                 _clear_passcode_failures(ip)
                 session.permanent = True
                 session["venue_auth"] = True
+                session["auth_epoch"] = _get_token_epoch()
                 logger.info("AUDIT | web_login_success | ip=%s", ip)
                 return redirect("/")
             time.sleep(0.35)
@@ -748,6 +751,7 @@ def api_auth_login():
         token = _issue_mobile_token(passcode)
         session.permanent = True
         session["venue_auth"] = True
+        session["auth_epoch"] = _get_token_epoch()
         logger.info("AUDIT | api_login_success | ip=%s", ip)
         return jsonify({
             "ok": True,
@@ -2395,7 +2399,7 @@ def api_backup_restore():
         except Exception:
             return jsonify({**res, "reload": True})
     except Exception as exc:
-        return jsonify({"error": f"Restore failed: {exc}"}), 400
+        return jsonify(error="Restore rejected. Check the archive, version and file integrity."), 400
     finally:
         tmp_path.unlink(missing_ok=True)
 

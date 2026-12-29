@@ -53,7 +53,26 @@ def publish(stage, target):
                     marks = ",".join("?" for _ in columns.split(","))
                     src.executemany(f"INSERT OR REPLACE INTO {table} ({columns}) VALUES ({marks})",
                                     dst.execute(f"SELECT {columns} FROM {table}"))
+            if "app_meta" in new:
+                # Revoke-all is represented by a monotonically increasing epoch.
+                # A fresh target has no current revocation history to consult.
+                def epoch(db):
+                    row = db.execute("SELECT value FROM app_meta WHERE key='auth_token_epoch'").fetchone()
+                    return int(row[0]) if row else 0
+
+                if "app_meta" in old and "wake_attempts" in old:
+                    generation = max(epoch(src), epoch(dst))
+                else:
+                    import time
+                    generation = max(epoch(src) + 1, time.time_ns())
+                    src.execute("INSERT OR REPLACE INTO app_meta(key,value) VALUES "
+                                "('recovery_until',datetime('now','+330 minutes','+900 seconds'))")
+                src.execute("INSERT OR REPLACE INTO app_meta(key,value) VALUES ('auth_token_epoch',?)",
+                            (str(generation),))
             if "app_meta" in old:
+                src.executemany("INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)",
+                                dst.execute("SELECT key,value FROM app_meta WHERE key IN "
+                                            "('recovery_until','setting:force_cooldown_s','fastag_webhook_key')"))
                 last = dst.execute("SELECT value FROM app_meta WHERE key='last_force_at'").fetchone()
                 if last:
                     src.execute("INSERT INTO app_meta VALUES ('last_force_at',?) ON CONFLICT(key) "

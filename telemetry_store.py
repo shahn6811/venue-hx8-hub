@@ -327,6 +327,9 @@ class TelemetryStore:
                      WHERE max(protected_until,datetime(reserved_at,'+'||?||' seconds'))
                          > datetime('now','+330 minutes'))
                    AND NOT EXISTS (
+                     SELECT 1 FROM app_meta WHERE key='recovery_until'
+                        AND value > datetime('now','+330 minutes'))
+                   AND NOT EXISTS (
                      SELECT 1 FROM app_meta WHERE key='last_force_at'
                        AND datetime(value,'+'||?||' seconds') > datetime('now','+330 minutes'))""",
                 (attempt or uuid.uuid4().hex, seconds, seconds, seconds),
@@ -342,8 +345,10 @@ class TelemetryStore:
             row = conn.execute("""SELECT count(*) AS total,
                 count(CASE WHEN reserved_at >= datetime('now','+330 minutes','-24 hours') THEN 1 END) AS today,
                 max(reserved_at) AS last_attempt,
-                max(strftime('%s',max(protected_until,datetime(reserved_at,'+'||?||' seconds')))
-                    - strftime('%s','now','+330 minutes')) AS remaining
+                max(coalesce(max(strftime('%s',max(protected_until,datetime(reserved_at,'+'||?||' seconds')))
+                    - strftime('%s','now','+330 minutes')),0),coalesce((
+                  SELECT strftime('%s',value)-strftime('%s','now','+330 minutes')
+                  FROM app_meta WHERE key='recovery_until'),0)) AS remaining
                 FROM wake_attempts""", (seconds,)).fetchone()
             return dict(row)
 

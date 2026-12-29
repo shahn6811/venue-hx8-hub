@@ -1184,7 +1184,7 @@
             </div>
 
             <div data-flag="offsite_backups" class="card p-4 text-xs text-muted">
-              <strong class="text-primary">Automated Off-Site Backups:</strong> GitHub Actions workflow <code>.github/workflows/weekly_backup.yml</code> exports and test-restores a JSON snapshot from <code>/api/export/json</code> every Sunday at 03:00 IST and stores it for 90 days as a private Actions artifact.
+              <strong class="text-primary">Automated Off-Site Backups:</strong> GitHub Actions workflow <code>.github/workflows/weekly_backup.yml</code> exports and test-restores a JSON snapshot from <code>/api/export/json</code> every Sunday at 03:00 IST and stores the encrypted file for 90 days. Requires the backup passphrase in GitHub Actions.
             </div>
           </div>
         </section>

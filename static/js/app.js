@@ -1842,6 +1842,7 @@ async function openTrash(offset = 0) {
     if (offset && first) first.querySelector("button").focus();
   } catch {
     if (generation !== trashGeneration) return;
+    list.replaceChildren();
     $("trashCount").textContent = "Unavailable";
     more.classList.remove("hidden");
     more.textContent = "Retry";

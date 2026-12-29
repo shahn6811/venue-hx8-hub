@@ -1,9 +1,9 @@
 """
-Restore a lossless venue-hx8-full-backup-v1 JSON (+ optional blobs JSON)
+Restore a manifest-bound full JSON backup with inline or matching external files
 into an empty/isolated SQLite database and verify SHA-256 and row counts.
 
 Usage:
-  python scripts/restore_json_backup.py backup.json target.db --blobs blobs.json
+  python scripts/restore_json_backup.py backup.json target.db
 """
 
 from __future__ import annotations
@@ -60,14 +60,15 @@ def _restore(backup_json_path, target_db_path, blobs_json_path):
     if not isinstance(tables, dict) or not isinstance(ddl, list):
         raise ValueError("Invalid backup payload: missing tables or ddl.")
 
-    canonical = json.dumps(tables, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    actual_sha = hashlib.sha256(canonical).hexdigest()
+    actual_sha = digest_json(tables)
     if actual_sha != payload.get("sha256_tables"):
         raise ValueError("Backup tables SHA-256 verification failed.")
 
     manifest = payload.pop("manifest_sha256", None)
     if not manifest or digest_json(payload) != manifest:
         raise ValueError("Backup manifest SHA-256 missing or invalid")
+    if payload.get("app") != "Venue HX8 Hub" or not {"app_meta", "telemetry_snapshots", "refuel_events"} <= tables.keys():
+        raise ValueError("Missing required Venue tables")
     inventory = {item["filename"]: item for item in payload["files"]}
     if len(inventory) != expected_counts["file_blobs"] or len(inventory) != len(payload["files"]):
         raise ValueError("Invalid file inventory")
@@ -176,10 +177,12 @@ def main() -> int:
     args = parser.parse_args()
     res = restore_json_backup(args.backup_json, args.target_db, args.blobs, overwrite=args.overwrite)
     print(f"Restore verified: {res['tables']} tables, schema v{res['schema_version']} ({res['schema_rev']}).")
-    for tbl, cnt in sorted(res["row_counts"].items()):
-        print(f"  {tbl}: {cnt} rows")
+
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        raise SystemExit(f"Restore rejected ({type(exc).__name__})") from None
