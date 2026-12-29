@@ -1,5 +1,5 @@
 import { isPrivacyMode } from "./demo-mode.js";
-import { $, esc, fmtDist, fmtEcon, fmtINR, fmtSpeed, state } from "./core.js";
+import { $, esc, fmtDist, fmtEcon, fmtINR, fmtSpeed, fmtVol, state } from "./core.js";
 
 export function applyFeatureFlags(flags) {
   if (!flags || typeof flags !== "object") return;
@@ -300,15 +300,18 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   if ($("valetRadiusM") && !document.activeElement?.isEqualNode($("valetRadiusM"))) $("valetRadiusM").value = vm.radius_m ?? 500;
   if ($("valetMeta")) {
     $("valetMeta").textContent = vm.enabled
-      ? `Started ${vm.started_at || ""} · Max ${vm.max_seen_speed ?? 0} km/h · Driven ${vm.distance_driven_km ?? 0} km · ${(vm.alerts || []).length} alert(s)`
+      ? `Started ${vm.started_at || ""} · Max ${fmtSpeed(vm.max_seen_speed ?? 0)} · Driven ${fmtDist(vm.distance_driven_km ?? 0, 1)} · ${(vm.alerts || []).length} alert(s)`
       : "Turn ON before handing keys to a valet or Hyundai service center (0 extra car wakes).";
   }
 
   // Parking note form
+  const priv = isPrivacyMode();
   const pn = data.parking_note || {};
   if (pn && $("parkPillarInput") && document.activeElement !== $("parkPillarInput") && document.activeElement !== $("parkNoteInput")) {
-    $("parkPillarInput").value = pn.pillar || "";
-    $("parkNoteInput").value = pn.note || "";
+    $("parkPillarInput").value = priv ? "" : (pn.pillar || "");
+    $("parkNoteInput").value = priv ? "" : (pn.note || "");
+    $("parkPillarInput").placeholder = priv ? "Hidden in Privacy Mode" : "e.g. B2 · Pillar 14";
+    $("parkNoteInput").placeholder = priv ? "Hidden in Privacy Mode" : "Near lift / mall wing…";
   }
   if ($("parkTimerMeta")) {
     $("parkTimerMeta").textContent = pn?.timer_ends_at ? formatTimerLeft(pn.timer_ends_at) : "No active meter timer";
@@ -328,7 +331,10 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   };
   Object.entries(mapEm).forEach(([id, field]) => {
     const el = $(id);
-    if (el && document.activeElement !== el) el.value = em[field] || "";
+    if (el && document.activeElement !== el) {
+      el.value = priv ? "" : (em[field] || "");
+      el.disabled = priv;
+    }
   });
 
   // FASTag webhook status
@@ -424,6 +430,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   // Parking note + meter timer
   const savePark = async (timerMin = 0) => {
     if (state.data?.demo_mode) return showToast("Exit Demo Mode to save parking note.", "info");
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit parking note.", "info");
     const body = {
       pillar: ($("parkPillarInput")?.value || "").trim(),
       note: ($("parkNoteInput")?.value || "").trim(),
@@ -480,6 +487,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (state.data?.demo_mode) return showToast("Exit demo mode first.", "info");
       try {
         const response = await fetch("/api/webhooks/fastag/config", {cache:"no-store"});
+        if (response.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
         const { key } = await response.json();
         if (!response.ok || !key) return showToast("Generate a key first.", "warning");
         await navigator.clipboard.writeText(id === "tagValue" ? key : "X-Fastag-Key: " + key);
@@ -529,9 +537,16 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     if (btn?.disabled) return;
     if (btn) btn.disabled = true;
     try {
+      const headers = { "Content-Type": "application/json" };
+      const cfgResp = await fetch("/api/webhooks/fastag/config", { cache: "no-store" });
+      if (cfgResp.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+      if (cfgResp.ok) {
+        const cfg = await cfgResp.json().catch(() => ({}));
+        if (cfg.key) headers["X-Fastag-Key"] = cfg.key;
+      }
       const r = await fetch("/api/webhooks/fastag", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ text: txt }),
       });
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
@@ -561,6 +576,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          vehicle_id: state.vehicleId || undefined,
           distance_km: dist,
           round_trip: Boolean($("planRoundTrip")?.checked),
           buffer_pct: Number($("planBufferPct")?.value || 15),
@@ -579,9 +595,9 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
               <span class="text-muted tabular-nums">${fmtDist(p.total_km, 1)} @ ${fmtEcon(p.avg_kml_used)}</span>
             </div>
             <div class="grid grid-cols-3 gap-2 tabular-nums">
-              <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${fmtVol(p.liters_needed, 1)}</strong></div>
               <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
-              <div><div class="text-[10px] text-muted uppercase">Arrival Left</div><strong class="text-primary">${p.arrival_fuel_l} L (${p.arrival_fuel_pct}%)</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Arrival Left</div><strong class="text-primary">${fmtVol(p.arrival_fuel_l, 1)} (${p.arrival_fuel_pct}%)</strong></div>
             </div>
           </div>`;
       }
@@ -592,8 +608,16 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     }
   });
 
+  $("splitStart")?.addEventListener("change", () => {
+    if ($("splitEnd")) $("splitEnd").min = $("splitStart").value || "";
+  });
   // Road-Trip Cost Split
   $("runSplitBtn")?.addEventListener("click", async () => {
+    const startDate = $("splitStart")?.value || "";
+    const endDate = $("splitEnd")?.value || "";
+    if (startDate && endDate && startDate > endDate) {
+      return showToast("Start date must be on or before end date.", "warning");
+    }
     const btn = $("runSplitBtn");
     if (btn) btn.disabled = true;
     try {
@@ -601,10 +625,11 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          vehicle_id: state.vehicleId || undefined,
           title: $("splitTitle")?.value || "Road Trip",
           people: Number($("splitPeople")?.value || 2),
-          start_date: $("splitStart")?.value || "",
-          end_date: $("splitEnd")?.value || "",
+          start_date: startDate,
+          end_date: endDate,
           distance_km: Number($("splitDistKm")?.value || 0),
           extra_tolls_inr: Number($("splitTolls")?.value || 0),
           fuel_mode: $("splitMode")?.value || "auto",
@@ -637,6 +662,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   $("emergencyCardForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (state.data?.demo_mode) return showToast("Exit Demo Mode to save your Emergency Card.", "info");
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit Emergency Card.", "info");
     const submitBtn = e.submitter || $("emergencyCardForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
@@ -727,6 +753,9 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   // A → B Route Planner & Stations on Route
   $("runRoutePlanBtn")?.addEventListener("click", async () => {
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
+    if (state.data?.feature_flags?.external_location === false) {
+      return showToast("Enable 'Online maps & place names' in Feature Flags first.", "warning");
+    }
     const dest = ($("rpDest")?.value || "").trim();
     if (!dest) return showToast("Enter a destination city or address.", "warning");
     const btn = $("runRoutePlanBtn");
@@ -738,6 +767,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          vehicle_id: state.vehicleId || undefined,
           origin: ($("rpOrigin")?.value || "").trim(),
           destination: dest,
           round_trip: Boolean($("rpRoundTrip")?.checked),
@@ -766,9 +796,9 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
               <span class="badge ${bCls}">${esc(p.verdict_label)}</span>
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
-              <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${p.liters_needed} L</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${fmtVol(p.liters_needed, 1)}</strong></div>
               <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
-              <div><div class="text-[10px] text-muted uppercase">Arrival Fuel</div><strong class="text-primary">${p.arrival_fuel_l} L (${p.arrival_fuel_pct}%)</strong></div>
+              <div><div class="text-[10px] text-muted uppercase">Arrival Fuel</div><strong class="text-primary">${fmtVol(p.arrival_fuel_l, 1)} (${p.arrival_fuel_pct}%)</strong></div>
               <div><a href="${esc(j.google_maps_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary w-full">Open Route →</a></div>
             </div>
             <div class="micro-label pt-1">Stations Along Route (${(j.stations || []).length})</div>
