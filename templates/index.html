@@ -583,7 +583,7 @@
             <div class="card overflow-hidden">
               <div class="p-4 border-b" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Fuel Grade Comparison (91 vs 95 vs E20)</h3></div>
               <div class="overflow-x-auto">
-                <table class="data-table">
+                <table class="data-table data-table-compact">
                   <thead><tr><th>Grade</th><th class="num">Fills</th><th id="smGradePriceCol" class="num">Avg ₹/L</th><th id="smGradeEconCol" class="num">Avg km/L</th><th id="smGradeCostCol" class="num">Actual ₹/km</th></tr></thead>
                   <tbody id="smGradeBody"></tbody>
                 </table>
@@ -1204,7 +1204,7 @@
 
             <!-- Inline SVG Data-Flow Diagram -->
             <div class="relative z-10 overflow-x-auto pt-1">
-              <svg viewBox="0 0 860 120" class="w-full min-w-[640px]" role="img" aria-label="Venue HX8 Hub data flow diagram">
+              <svg viewBox="0 0 860 132" class="w-full min-w-[640px]" role="img" aria-label="Venue HX8 Hub data flow diagram">
                 <defs>
                   <marker id="gArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                     <path d="M 0 1 L 10 5 L 0 9 z" fill="#818cf8" />
@@ -1241,8 +1241,8 @@
                 <line x1="682" y1="51" x2="717" y2="51" stroke="#818cf8" stroke-width="2" marker-end="url(#gArrow)" />
 
                 <!-- Guarded Wake Car bypass -->
-                <path d="M 440 82 L 440 105 L 76 105 L 76 86" fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#gArrowWarn)" />
-                <text x="258" y="100" text-anchor="middle" fill="#fbbf24" font-size="9.5" font-weight="600">Only Wake Car (confirmed {force:true}) wakes cellular modem — normal Refresh uses 0 wakes</text>
+                <path d="M 440 82 L 440 102 L 76 102 L 76 86" fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#gArrowWarn)" />
+                <text x="258" y="121" text-anchor="middle" fill="#fbbf24" font-size="9.5" font-weight="600">Only Wake Car (confirmed {force:true}) wakes cellular modem — normal Refresh uses 0 wakes</text>
               </svg>
             </div>
           </div>

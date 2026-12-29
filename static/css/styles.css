@@ -931,6 +931,9 @@ section[id^="tab-"]:not(.hidden) {
 }
 .data-table tbody tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover td { background: var(--surface-hover); }
+.data-table-compact { font-size: 12px; }
+.data-table-compact thead th { padding: 8px 8px; font-size: 10.5px; letter-spacing: 0.04em; }
+.data-table-compact tbody td { padding: 8px 8px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* Helpers */

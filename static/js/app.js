@@ -13,6 +13,7 @@ import { renderGuidePage, wireGuideEvents } from "./guide.js";
 let currentRoutePoints = [];
 let currentTripSnaps = [];
 let demoMode = false;
+let lastRealDashboard = null;
 let sessionGeneration = 0;
 let pollRequest = null;
 function changeMode(demo) {
@@ -136,6 +137,7 @@ function applyPrivacyMaskToDom() {
 }
 
 function enterDemoMode() {
+if (!demoMode && state.data) lastRealDashboard = state.data;
   if (dashboardAbort) dashboardAbort.abort();
   dashboardSeq += 1;
   changeMode(true);
@@ -150,7 +152,16 @@ function exitDemoMode() {
   changeMode(false);
   $("demoRibbon")?.classList.add("hidden");
   hideBanner();
-  fetchDashboard();
+  state.calcSeeded = false;
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("demo")) {
+      url.searchParams.delete("demo");
+      window.history.replaceState({}, "", url.pathname + (url.search || "") + url.hash);
+    }
+  } catch {}
+  if (lastRealDashboard) { applyDashboard(lastRealDashboard, true, false); }
+  fetchDashboard(true);
 }
 
 function switchTab(tab) {
@@ -889,17 +900,17 @@ function renderSmart() {
       : g.sample_status === "tie"
         ? '<span class="badge badge-accent">Tie (±3%)</span>'
         : g.sample_status === "insufficient"
-          ? '<span class="badge">Need ≥2</span>'
+          ? `<span class="badge" title="Needs ≥2 measured full-tank cycles (measured: ${g.cycles_measured || 0})">Need ≥2 cycles</span>`
           : "";
     return `
     <tr>
       <td class="font-semibold text-primary">
-        <span class="flex items-center gap-2 whitespace-nowrap">${esc(g.fuel_type)}${tag}</span>
+        <span class="flex items-center gap-1.5 whitespace-nowrap">${esc(g.fuel_type)}${tag}</span>
       </td>
       <td class="num whitespace-nowrap">${g.fills} (${fmtVol(g.total_liters, 1)})</td>
-      <td class="num">${fmtPricePerVol(g.avg_price_l)}</td>
-      <td class="num text-ok font-medium">${fmtEcon(g.avg_kml)}</td>
-      <td class="num font-semibold text-primary">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
+      <td class="num whitespace-nowrap">${fmtPricePerVol(g.avg_price_l)}</td>
+      <td class="num text-ok font-medium whitespace-nowrap">${fmtEcon(g.avg_kml)}</td>
+      <td class="num font-semibold text-primary whitespace-nowrap">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
     </tr>`;
   }).join("") : `<tr><td colspan="5" class="text-center text-muted py-5">Log fill-ups with fuel grade to compare real ₹/km.</td></tr>`;
 
@@ -1853,7 +1864,7 @@ function applyDashboard(payload, fromRead = false, sample = false) {
   if (!demoMode && payload.active_vehicle_id != null) state.vehicleId = String(payload.active_vehicle_id);
   if (state.data?.feature_flags?.external_location !== payload.feature_flags?.external_location) clearLocationMaps();
   document.documentElement.classList.toggle("location-private", isPrivacyMode());
-  state.data = payload;
+  state.data = payload; if (!sample) lastRealDashboard = payload;
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
     link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
   });
