@@ -659,7 +659,17 @@
             <div class="card p-5 space-y-2"><h3 class="text-sm font-semibold text-primary">Consumption per Fill-Up</h3><div class="h-[260px] relative"><canvas id="fuelEffFullChart"></canvas><div id="fuelEffFullEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">Need 2 full fill-ups to plot efficiency.</div></div></div>
             <div class="card p-5 space-y-2"><h3 class="text-sm font-semibold text-primary">Monthly Fuel Spend &amp; Liters</h3><div class="h-[260px] relative"><canvas id="fuelMonthlyChart"></canvas><div id="fuelMonthlyEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No monthly fuel data yet.</div></div></div>
           </div>
-          <div id="fuelSub-map" class="hidden card p-5 space-y-2"><h3 class="text-sm font-semibold text-primary">Fill-Up Locations Map</h3><div id="fuelLogMap" class="h-[440px] w-full themed-tiles"></div></div>
+          <div id="fuelSub-map" class="hidden card p-5 space-y-2">
+            <h3 class="text-sm font-semibold text-primary">Fill-Up Locations Map</h3>
+            <div class="relative h-[440px] w-full">
+              <div id="fuelLogMap" class="h-full w-full themed-tiles"></div>
+              <div id="fuelMapOverlay" class="hidden absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center rounded-[10px]" style="background:var(--surface-2);border:1px dashed var(--border-strong);z-index:450">
+                <span id="fuelMapOverlayTitle" class="text-xs font-semibold text-primary">Online maps are off</span>
+                <span id="fuelMapOverlaySub" class="text-[11px] text-muted max-w-[260px]">Enable in Feature Flags to view fill-up locations on street tiles.</span>
+                <button id="fuelEnableMapsBtn" type="button" class="btn btn-sm" data-goto="features">Open Feature Flags</button>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- ==================== TAB: COSTS (PRO) ==================== -->

@@ -958,34 +958,50 @@ function renderSmart() {
 
 function renderFuel() {
   const f = state.data.fuelio;
+  const allRefuels = f.refuels || [];
   const q = ($("fuelSearchInput").value || "").trim().toLowerCase();
-  const refuels = (f.refuels || []).filter((r) => !q || `${r.event_time} ${r.station || ""} ${r.notes || ""} ${r.fuel_type}`.toLowerCase().includes(q));
+  const refuels = allRefuels.filter((r) => !q || `${r.event_time} ${r.station || ""} ${r.notes || ""} ${r.fuel_type}`.toLowerCase().includes(q));
   const groups = {};
   refuels.forEach((r) => { const m = String(r.event_time || "").slice(0, 7); (groups[m] = groups[m] || []).push(r); });
   const badges = {
-    baseline: ["", "Baseline"],
-    full: ["badge-ok", "Full"],
-    partial: ["badge-warn", "Partial"],
-    missed_prev: ["badge-danger", "Missed prev"],
-    first_full_after_missed: ["badge-accent", "First full after missed"],
-    invalid_delta: ["badge-danger", "Invalid odo"],
-    incomplete: ["badge-warn", "Incomplete"],
+    baseline: ["", "Baseline", "Starting full tank anchor for mileage calculations"],
+    full: ["badge-ok", "Full", "Closed full-to-full cycle"],
+    partial: ["badge-warn", "Partial", "Counted on the next full tank"],
+    missed_prev: ["badge-danger", "Missed prev", "Chain reset to avoid skewed mileage"],
+    first_full_after_missed: ["badge-accent", "First full after missed", "New clean full-tank baseline"],
+    invalid_delta: ["badge-danger", "Invalid odo", "Odometer did not advance since previous anchor"],
+    incomplete: ["badge-warn", "Incomplete", "Missing liters or odometer"],
   };
 
+  const matchBar = q
+    ? `<div class="text-xs text-muted px-1 tabular-nums">Showing <strong class="text-primary">${refuels.length}</strong> of ${allRefuels.length} fill-ups</div>`
+    : "";
+
   // Clean 3-zone Fuel Log card anatomy with deduplicated station text
-  $("fuelSub-list").innerHTML = Object.keys(groups).sort().reverse().map((m) => `
+  const monthsHtml = Object.keys(groups).sort().reverse().map((m) => {
+    const mRows = groups[m];
+    const mSpend = mRows.reduce((s, r) => s + Number(r.effective_cost_inr ?? r.cost_inr ?? 0), 0);
+    const mLit = mRows.reduce((s, r) => s + Number(r.liters_actual ?? 0), 0);
+    return `
     <div class="space-y-3">
-      <div class="micro-label px-1">${esc(monthLabel(m))}</div>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">${groups[m].map((r) => {
-        const [bc, bt] = badges[r.status_badge] || badges.full;
-        const cleanNotes = dedupeStationNotes(r.notes, r.station);
+      <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div class="micro-label">${esc(monthLabel(m))}</div>
+        <div class="text-[11px] text-muted tabular-nums">${mRows.length} fill${mRows.length === 1 ? "" : "s"} · ${fmtVol(mLit, 1)} · ${fmtINR(mSpend)}</div>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">${mRows.map((r) => {
+        const [bc, bt, bTitle] = badges[r.status_badge] || badges.full;
+        const cleanNotes = maskText(dedupeStationNotes(r.notes, r.station));
         const stDisplay = r.station ? maskStation(r.station) : "";
+        const disc = Number(r.discount || 0);
         return `
         <article class="card card-hover p-4 flex flex-col gap-3 text-xs">
           <!-- Zone 1: Cost & Volume Left | Odometer & Delta Right -->
           <div class="flex items-start justify-between gap-3">
             <div>
-              <div class="kpi-num text-xl text-primary">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <div class="kpi-num text-xl text-primary">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
+                ${disc > 0 ? `<span class="badge badge-ok tabular-nums text-[10px]">−${fmtINR(disc)} disc</span>` : ""}
+              </div>
               <div class="text-[11.5px] text-muted tabular-nums mt-0.5">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
             </div>
             <div class="text-right tabular-nums shrink-0">
@@ -998,7 +1014,7 @@ function renderFuel() {
           <div class="flex flex-wrap items-center gap-1.5">
             ${stDisplay ? `<span class="inline-flex items-center gap-1.5 font-medium text-primary mr-1">${icon("pin", 12, "text-muted")}${esc(stDisplay)}</span>` : ""}
             <span class="badge">${esc(r.fuel_type)}</span>
-            <span class="badge ${bc}">${bt}</span>
+            <span class="badge ${bc}" title="${esc(bTitle)}">${bt}</span>
             ${r.computed_kml != null ? `<span class="badge badge-ok tabular-nums">${fmtEcon(r.computed_kml)}</span>` : ""}
             ${r.weather_temp_c !== null && r.weather_temp_c !== undefined ? `<span class="badge tabular-nums">${icon("cloudSun", 11)} ${r.weather_temp_c}°C</span>` : ""}
             ${r.attachments?.length ? `<span class="badge tabular-nums">${icon("paperclip", 11)} ${r.attachments.length}</span>` : ""}
@@ -1014,7 +1030,20 @@ function renderFuel() {
           </div>
         </article>`;
       }).join("")}</div>
-    </div>`).join("") || '<div class="card p-8 text-center text-xs text-muted">No matching fill-ups found.</div>';
+    </div>`;
+  }).join("");
+
+  $("fuelSub-list").innerHTML = monthsHtml
+    ? matchBar + monthsHtml
+    : `${matchBar}<div class="card p-8 text-center space-y-3 text-xs text-muted">
+        <div>${q ? "No fill-ups match your search." : "No fill-ups logged yet."}</div>
+        <div class="flex flex-wrap justify-center gap-2">
+          <button type="button" class="btn btn-primary btn-sm" id="emptyAddFuelBtn">+ Add Fill-Up</button>
+          ${!q ? '<button type="button" class="btn btn-sm" id="emptyImportFuelBtn">Import CSV Backup</button>' : ""}
+        </div>
+      </div>`;
+  $("emptyAddFuelBtn")?.addEventListener("click", () => openRefuelModal(null, false));
+  $("emptyImportFuelBtn")?.addEventListener("click", () => switchTab("reports"));
 
   $("fuelSub-list").querySelectorAll("[data-edit-refuel]").forEach((b) => b.onclick = () => openRefuelModal(f.refuels.find((x) => x.id === Number(b.dataset.editRefuel))));
   $("fuelSub-list").querySelectorAll("[data-del-refuel]").forEach((b) => b.onclick = async () => {
@@ -1036,25 +1065,31 @@ function renderFuel() {
   });
 
   const st = f.stats;
+  const avgPriceL = st.total_fuel_liters > 0 ? st.total_fuel_spend / st.total_fuel_liters : null;
   $("fuelSub-stats").innerHTML = [
     statusTile("Weighted Avg", fmtEcon(st.weighted_avg_kml), true, "Exact full-to-full"),
+    statusTile("Last Cycle", fmtEcon(st.last_kml), true, st.weighted_avg_kml && st.last_kml ? `${st.last_kml >= st.weighted_avg_kml ? "+" : ""}${(st.last_kml - st.weighted_avg_kml).toFixed(2)} vs avg` : ""),
     statusTile("Best / Worst", fmtEcon(st.best_kml), true, `Worst ${fmtEcon(st.worst_kml)}`),
-    statusTile("Total Spend", fmtINR(st.total_fuel_spend), true, fmtVol(st.total_fuel_liters, 2)),
+    statusTile("Fill-Ups", `${st.fill_count ?? 0}`, true, `${fmtVol(st.total_fuel_liters, 1)} total`),
+    statusTile("Total Spend", fmtINR(st.total_fuel_spend), true, avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : ""),
     statusTile("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", true),
+    `<button type="button" id="fuelCompareGradesBtn" class="card-subtle card-hover px-3 py-2.5 text-left cursor-pointer col-span-1 sm:col-span-2 flex items-center justify-between gap-2"><div><div class="text-[10px] uppercase tracking-wider text-muted font-semibold">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-0.5">Compare 91 vs 95 vs E20 →</div></div></button>`,
   ].join("");
+  $("fuelCompareGradesBtn")?.addEventListener("click", () => switchTab("smart"));
   if (state.activeFuelSub === "charts") renderFuelCharts();
 }
 
 function renderFuelCharts() {
+  const pal = getChartPalette();
   const pts = state.data?.fuelio?.trends?.consumption_points || [];
   if (pts.length) {
     $("fuelEffFullEmpty")?.classList.add("hidden");
     renderBarChart("fuelEffFull", "fuelEffFullChart", pts.map((p) => String(p.date || "")), [{
       label: state.unit === "imperial" ? "mpg" : "km/L",
       data: pts.map((p) => state.unit === "imperial" ? Number((p.kml * 2.35215).toFixed(1)) : p.kml),
-      backgroundColor: "rgba(99,102,241,0.78)",
+      backgroundColor: pal.accent,
       borderRadius: 5,
-    }]);
+    }], false, false, { y: state.unit === "imperial" ? " mpg" : " km/L" });
   } else {
     $("fuelEffFullEmpty")?.classList.remove("hidden");
     destroyChart("fuelEffFull");
@@ -1063,9 +1098,9 @@ function renderFuelCharts() {
   if (mo.length) {
     $("fuelMonthlyEmpty")?.classList.add("hidden");
     renderBarChart("fuelMonthly", "fuelMonthlyChart", mo.map((m) => monthLabel(m.month)), [
-      { label: "Spend ₹", data: mo.map((m) => m.fuel_spend), backgroundColor: "rgba(99,102,241,0.78)", borderRadius: 4, yAxisID: "y" },
-      { label: state.unit === "imperial" ? "gal" : "Liters", data: mo.map((m) => state.unit === "imperial" ? Number((m.fuel_liters * 0.264172).toFixed(1)) : m.fuel_liters), type: "line", borderColor: "#10b981", yAxisID: "y1" },
-    ], false, true);
+      { label: "Spend ₹", data: mo.map((m) => m.fuel_spend), backgroundColor: pal.accent, borderRadius: 4, yAxisID: "y" },
+      { label: state.unit === "imperial" ? "gal" : "Liters", data: mo.map((m) => state.unit === "imperial" ? Number((m.fuel_liters * 0.264172).toFixed(1)) : m.fuel_liters), type: "line", borderColor: pal.ok, yAxisID: "y1" },
+    ], false, true, { y: "₹", y1: state.unit === "imperial" ? " gal" : " L" });
   } else {
     $("fuelMonthlyEmpty")?.classList.remove("hidden");
     destroyChart("fuelMonthly");
@@ -2315,7 +2350,12 @@ function wireEvents() {
     }
     updateRefuelLiveEff();
   }));
-  $("refuelPrice").oninput = () => { const p = Number($("refuelPrice").value), l = Number($("refuelLiters").value); if (p > 0 && l > 0) $("refuelCost").value = (p * l).toFixed(2); updateRefuelLiveEff(); };
+  $("refuelPrice").oninput = () => {
+    const p = Number($("refuelPrice").value), l = Number($("refuelLiters").value), c = Number($("refuelCost").value);
+    if (p > 0 && l > 0) $("refuelCost").value = (p * l).toFixed(2);
+    else if (p > 0 && c > 0) $("refuelLiters").value = (c / p).toFixed(2);
+    updateRefuelLiveEff();
+  };
   $("refuelCost").oninput = $("refuelLiters").oninput = () => {
     const c = Number($("refuelCost").value), l = Number($("refuelLiters").value);
     if (c > 0 && l > 0) $("refuelPrice").value = (c / l).toFixed(2);

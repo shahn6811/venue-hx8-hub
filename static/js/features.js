@@ -367,6 +367,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (p.station) $("refuelStation").value = p.station;
       if (p.fuel_type) $("refuelType").value = p.fuel_type;
       if (p.event_time) $("refuelTime").value = p.event_time.slice(0, 16);
+      $("refuelCost")?.dispatchEvent(new Event("input"));
       showToast(`Parsed ${j.fields_found} field(s) (${j.confidence} confidence). Review & save!`, "success");
     } catch {
       showToast("Network error while parsing receipt text.", "danger");

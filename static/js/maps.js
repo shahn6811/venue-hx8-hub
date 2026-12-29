@@ -106,17 +106,48 @@ export function renderOverviewMap(points) {
 }
 
 export function renderFuelMap(refuels) {
+  const overlay = document.getElementById("fuelMapOverlay");
+  const ovTitle = document.getElementById("fuelMapOverlayTitle");
+  const ovSub = document.getElementById("fuelMapOverlaySub");
+  const ovBtn = document.getElementById("fuelEnableMapsBtn");
+  const gpsFills = (refuels || []).filter((r) => r.lat != null && r.lon != null);
+  if (isPrivacyMode()) {
+    if (overlay) {
+      overlay.classList.remove("hidden");
+      if (ovTitle) ovTitle.textContent = "Locations hidden";
+      if (ovSub) ovSub.textContent = "Turn off Privacy Mode to view fill-up station pins.";
+      if (ovBtn) ovBtn.classList.add("hidden");
+    }
+    return;
+  }
+  if (!onlineMaps()) {
+    if (overlay) {
+      overlay.classList.remove("hidden");
+      if (ovTitle) ovTitle.textContent = "Online maps are off";
+      if (ovSub) ovSub.textContent = "Privacy default — enable in Feature Flags to load street tiles.";
+      if (ovBtn) ovBtn.classList.remove("hidden");
+    }
+    return;
+  }
+  if (!gpsFills.length) {
+    if (overlay) {
+      overlay.classList.remove("hidden");
+      if (ovTitle) ovTitle.textContent = "No geotagged fill-ups yet";
+      if (ovSub) ovSub.textContent = "Add lat/lon inside a fill-up entry to pin petrol stations here.";
+      if (ovBtn) ovBtn.classList.add("hidden");
+    }
+    return;
+  }
+  overlay?.classList.add("hidden");
   const map = ensureMap("fuel", "fuelLogMap");
   if (!map) return;
   const layer = layers.fuel;
   layer.clearLayers();
-  const gpsFills = (refuels || []).filter((r) => r.lat != null && r.lon != null);
-  if (!gpsFills.length) return;
   const lls = [];
   gpsFills.forEach((r) => {
     lls.push([r.lat, r.lon]);
-    L.circleMarker([r.lat, r.lon], { radius: 7.5, color: "#fff", weight: 2, fillColor: "#6366f1", fillOpacity: 0.95 })
-      .bindPopup(isPrivacyMode() ? "<strong>Fuel Station (masked)</strong>" : `<strong>${esc(r.station || r.event_time)}</strong><br/>₹${r.cost_inr} · ${r.liters_actual} L · ₹${r.price_per_l}/L`)
+    L.circleMarker([r.lat, r.lon], { radius: 7.5, color: "#fff", weight: 2, fillColor: "#4f46e5", fillOpacity: 0.95 })
+      .bindPopup(isPrivacyMode() ? "<strong>Fuel Station (masked)</strong>" : `<strong>${esc(r.station || r.event_time)}</strong><br/>₹${r.effective_cost_inr ?? r.cost_inr} · ${r.liters_actual} L · ₹${r.price_per_l}/L`)
       .addTo(layer);
   });
   map.fitBounds(lls, { padding: [30, 30], maxZoom: 14 });
