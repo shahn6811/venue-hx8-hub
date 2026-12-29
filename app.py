@@ -1650,7 +1650,11 @@ def api_vehicle_update(vehicle_id: int):
 # -------------------- Soft-Delete Trash & Restore --------------------
 @app.get("/api/trash")
 def api_trash_list():
-    return jsonify(db_mgr.list_trash_summary())
+    try:
+        offset = _int_arg("offset", 0, 0, 2147483647)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(db_mgr.list_trash_summary(offset=offset))
 
 
 @app.post("/api/trash/restore")

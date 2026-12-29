@@ -485,7 +485,7 @@ class DatabaseManager:
                 total += int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
         return total
 
-    def list_trash_summary(self, per_table_limit: int = 100) -> Dict[str, Any]:
+    def list_trash_summary(self, per_table_limit: int = 100, offset: int = 0) -> Dict[str, Any]:
         lim = max(1, min(500, int(per_table_limit)))
         items: List[Dict[str, Any]] = []
         total = 0
@@ -496,11 +496,11 @@ class DatabaseManager:
                     continue
                 cnt = int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
                 total += cnt
-                if cnt > lim:
+                if cnt > lim + offset:
                     truncated = True
                 rows = conn.execute(
-                    f"SELECT * FROM {tbl} WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?",
-                    (lim,),
+                    f"SELECT * FROM {tbl} WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?",
+                    (lim, offset),
                 ).fetchall()
                 for r in rows:
                     d = dict(r)
@@ -906,10 +906,16 @@ class DatabaseManager:
             yield b'"}'
         yield b']}'
 
+    def _verified_at(self):
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM app_meta WHERE key='backup_verified_at'").fetchone()
+            return row[0] if row else None
+
     def get_backup_summary(self) -> Dict[str, Any]:
         if is_turso_enabled():
             return {
                 "storage": "turso",
+                "verified_at": self._verified_at(),
                 "daily_count": 0,
                 "latest_daily": None,
                 "weekly_count": 0,
