@@ -1546,10 +1546,13 @@ def api_stations_nearby():
         radius_m = int(body.get("radius_m") or 8000)
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
+    if not get_feature_flags(store.get_runtime_meta).get("external_location"):
+        return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
     try:
         return jsonify({"stations": fetch_nearby_stations(lat, lon, radius_m=radius_m)})
     except Exception as exc:
-        return jsonify({"error": f"Station search failed: {exc}"}), 502
+        logger.warning("Nearby station search failed: %s", type(exc).__name__)
+        return jsonify({"error": "Station search failed — try again later."}), 502
 
 
 @app.post("/api/stations/on-route")
@@ -1574,10 +1577,13 @@ def api_stations_on_route():
         buffer_km = max(0.5, min(10.0, buffer_km))
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
+    if not get_feature_flags(store.get_runtime_meta).get("external_location"):
+        return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
     try:
         return jsonify({"stations": fetch_stations_on_route(pts, buffer_km=buffer_km)})
     except Exception as exc:
-        return jsonify({"error": f"On-route station search failed: {exc}"}), 502
+        logger.warning("On-route station search failed: %s", type(exc).__name__)
+        return jsonify({"error": "On-route station search failed — try again later."}), 502
 
 
 @app.post("/api/geofences")
@@ -2029,16 +2035,17 @@ def api_trip_planner():
             dlat, dlon = _validate_lat_lon(body["dest_lat"], body["dest_lon"])
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
-        latest = dash.get("latest") or {}
-        if latest.get("lat") is not None and latest.get("lon") is not None:
-            try:
-                pts = [
-                    (float(latest["lat"]), float(latest["lon"])),
-                    (dlat, dlon),
-                ]
-                stations = fetch_stations_on_route(pts, buffer_km=3.0)[:10]
-            except Exception:
-                stations = []
+        if get_feature_flags(store.get_runtime_meta).get("external_location"):
+            latest = dash.get("latest") or {}
+            if latest.get("lat") is not None and latest.get("lon") is not None:
+                try:
+                    pts = [
+                        (float(latest["lat"]), float(latest["lon"])),
+                        (dlat, dlon),
+                    ]
+                    stations = fetch_stations_on_route(pts, buffer_km=3.0)[:10]
+                except Exception:
+                    stations = []
     return jsonify({"ok": True, "plan": plan, "stations": stations})
 
 
@@ -2148,6 +2155,8 @@ def api_route_planner():
     dest_q = str(body.get("destination") or "").strip()
     if not dest_q:
         return jsonify({"error": "Enter a destination (city or place)."}), 400
+    if not get_feature_flags(store.get_runtime_meta).get("external_location"):
+        return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
 
     # Resolve origin (defaults to car's latest parked GPS if blank)
     origin_info = None
