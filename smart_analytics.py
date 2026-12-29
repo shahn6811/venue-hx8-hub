@@ -424,6 +424,7 @@ def compute_smart_insights(
                 drop = float(seg_start["battery_12v_pct"]) - float(prev_s["battery_12v_pct"])
                 if hours >= 6.0 and 0.0 <= drop <= 35.0:
                     drain_rates.append((drop / hours) * 24.0)
+                    total_parked_hours += hours
             seg_start = None
             prev_s = None
     if seg_start is not None and prev_s is not None and prev_s is not seg_start:
@@ -432,8 +433,10 @@ def compute_smart_insights(
         drop = float(seg_start["battery_12v_pct"]) - float(prev_s["battery_12v_pct"])
         if hours >= 6.0 and 0.0 <= drop <= 35.0:
             drain_rates.append((drop / hours) * 24.0)
+            total_parked_hours += hours
 
     avg_drop_day = round(sum(drain_rates) / len(drain_rates), 2) if drain_rates else None
+    batt_conf = "none" if not drain_rates else ("high" if (len(drain_rates) >= 3 and total_parked_hours >= 24.0) else ("medium" if (len(drain_rates) >= 2 or total_parked_hours >= 18.0) else "low"))
     curr_batt = latest.get("battery_12v_pct") if latest else None
     days_to_warn = None
     if avg_drop_day is not None and avg_drop_day > 0.1 and curr_batt is not None:
@@ -442,16 +445,16 @@ def compute_smart_insights(
         batt_health = "Need ≥6h parked span"
     elif avg_drop_day <= 1.2:
         batt_health = "Healthy"
-    elif avg_drop_day <= 2.8:
-        batt_health = "Elevated drain"
+    elif avg_drop_day <= 2.8 or batt_conf == "low":
+        batt_health = "Elevated drain" if avg_drop_day <= 2.8 else "Elevated (low sample)"
     else:
         batt_health = "Check battery / dashcam"
 
     # 12. City vs Mixed vs Highway Auto-Tagging (from timed trips)
     mode_buckets = {
-        "city": {"key": "city", "label": "City (<25 km/h)", "trips": 0, "distance_km": 0.0, "kml_sum": 0.0, "kml_n": 0},
-        "mixed": {"key": "mixed", "label": "Mixed (25–48)", "trips": 0, "distance_km": 0.0, "kml_sum": 0.0, "kml_n": 0},
-        "highway": {"key": "highway", "label": "Highway (≥48)", "trips": 0, "distance_km": 0.0, "kml_sum": 0.0, "kml_n": 0},
+        "city": {"key": "city", "label": "City (<25 km/h)", "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
+        "mixed": {"key": "mixed", "label": "Mixed (25–48)", "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
+        "highway": {"key": "highway", "label": "Highway (≥48)", "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
     }
     mode_total_km = 0.0
     for t in trips:
@@ -465,8 +468,8 @@ def compute_smart_insights(
         b["distance_km"] += dist
         mode_total_km += dist
         if t.get("trip_avg_kml") and float(t["trip_avg_kml"]) > 0:
-            b["kml_sum"] += float(t["trip_avg_kml"])
-            b["kml_n"] += 1
+            b["eff_km"] += dist
+            b["eff_l"] += dist / float(t["trip_avg_kml"])
     modes_list = []
     for k in ("city", "mixed", "highway"):
         b = mode_buckets[k]
@@ -476,11 +479,13 @@ def compute_smart_insights(
             "trips": b["trips"],
             "distance_km": round(b["distance_km"], 1),
             "pct": round((b["distance_km"] / mode_total_km) * 100.0, 1) if mode_total_km > 0 else 0.0,
-            "avg_kml": round(b["kml_sum"] / b["kml_n"], 2) if b["kml_n"] > 0 else None,
+            "avg_kml": round(b["eff_km"] / b["eff_l"], 2) if b["eff_l"] > 0 else None,
         })
 
     return {
         "avg_km_per_day": avg_km_per_day,
+        "velocity_basis_days": velocity_basis_days,
+        "velocity_confidence": velocity_confidence,
         "tracked_coverage_pct": tracked_coverage_pct,
         "battery_forecast": {
             "current_pct": curr_batt,
@@ -488,6 +493,8 @@ def compute_smart_insights(
             "drop_pct_per_day": avg_drop_day,
             "days_to_warning": days_to_warn,
             "segments_analyzed": len(drain_rates),
+            "total_parked_hours": round(total_parked_hours, 1),
+            "confidence": batt_conf,
             "health_status": batt_health,
         },
         "city_highway_split": {
@@ -508,6 +515,7 @@ def compute_smart_insights(
         "station_ranking": station_ranking,
         "efficiency_drift": eff_drift,
         "driving_score_avg": avg_drive_score,
+        "driving_score_trips": len(scored_trips),
         "heatmap": {
             "by_hour": by_hour,
             "by_day": by_dow,
@@ -521,6 +529,7 @@ def compute_smart_insights(
             "projected_inr": projected_mo_spend,
             "budget_inr": monthly_budget_inr,
             "used_pct": budget_pct,
+            "early_month": early_month,
         },
         "work_deduction": {
             "work_trips": work_count,
