@@ -1305,15 +1305,20 @@
         </section>
         <!-- ==================== TAB: FEATURE FLAGS, SMART TOOLS & AUTOMATIONS ==================== -->
         <section id="tab-features" class="hidden space-y-4">
-          <div class="card p-5 flex flex-wrap justify-between items-center gap-3">
-            <div>
-              <h2 class="text-base font-semibold text-primary">Feature Flags &amp; Smart Tools</h2>
-              <p class="text-xs text-muted mt-0.5">Toggle any feature ON/OFF — changes sync to both Web and React Native (iOS / Android) automatically.</p>
+          <div class="feat-hero-card">
+            <div class="flex items-center gap-3 min-w-0">
+              <span class="trip-icon-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+              </span>
+              <div class="min-w-0">
+                <h2 class="text-base font-semibold text-primary">Feature Flags &amp; Smart Tools</h2>
+                <p class="text-xs text-muted mt-0.5">Toggle any feature ON/OFF — changes sync to both Web and React Native (iOS / Android) automatically.</p>
+              </div>
             </div>
-            <a data-flag="service_brief" href="/api/reports/service-brief?format=html" target="_blank" class="btn btn-primary btn-sm">Open Service Visit Brief (PDF)</a>
+            <a data-flag="service_brief" href="/api/reports/service-brief?format=html" target="_blank" class="btn btn-primary btn-sm shrink-0">Open Service Visit Brief (PDF)</a>
           </div>
 
-          <div class="seg-group">
+          <div class="seg-group cost-filter-scroll" role="group" aria-label="Feature sections">
             <button type="button" class="subtab-btn active" data-feat-sub="flags">Feature Flags</button>
             <button type="button" class="subtab-btn" data-feat-sub="tools">Trip Tools</button>
             <button type="button" class="subtab-btn" data-feat-sub="safety">Safety &amp; Parking</button>
@@ -1510,11 +1515,11 @@
               <span class="badge badge-ok">Onboarding</span>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
-              <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 1</div><strong class="text-primary block">Unlock Once</strong><span class="text-muted">Sign in with your Passcode on Web or the React Native app (90-day revocable token).</span></div>
-              <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 2</div><strong class="text-primary block">Check Cached Live</strong><span class="text-muted">Tap Refresh anytime—reads Hyundai's cloud cache with zero 12V battery impact.</span></div>
-              <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 3</div><strong class="text-primary block">Add Fuel Logs</strong><span class="text-muted">Import a Fuel Log CSV or log a 10-second fill-up (or paste SMS/UPI text to auto-fill).</span></div>
-              <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 4</div><strong class="text-primary block">Tailor Features</strong><span class="text-muted">Open Feature Flags to hide anything you don't need on both Web and mobile.</span></div>
-              <div class="card-subtle p-3 space-y-1"><div class="micro-label text-accent">Step 5</div><strong class="text-primary block">Offline Safety</strong><span class="text-muted">Fill your Emergency Card &amp; Glovebox docs so they work with zero signal.</span></div>
+              <div class="guide-step-card"><span class="badge badge-accent w-fit">Step 1</span><strong class="text-primary block">Unlock Once</strong><span class="text-muted">Sign in with your Passcode on Web or the React Native app (90-day revocable token).</span></div>
+              <div class="guide-step-card"><span class="badge badge-accent w-fit">Step 2</span><strong class="text-primary block">Check Cached Live</strong><span class="text-muted">Tap Refresh anytime—reads Hyundai's cloud cache with zero 12V battery impact.</span></div>
+              <div class="guide-step-card"><span class="badge badge-accent w-fit">Step 3</span><strong class="text-primary block">Add Fuel Logs</strong><span class="text-muted">Import a Fuel Log CSV or log a 10-second fill-up (or paste SMS/UPI text to auto-fill).</span></div>
+              <div class="guide-step-card"><span class="badge badge-accent w-fit">Step 4</span><strong class="text-primary block">Tailor Features</strong><span class="text-muted">Open Feature Flags to hide anything you don't need on both Web and mobile.</span></div>
+              <div class="guide-step-card"><span class="badge badge-accent w-fit">Step 5</span><strong class="text-primary block">Offline Safety</strong><span class="text-muted">Fill your Emergency Card &amp; Glovebox docs so they work with zero signal.</span></div>
             </div>
           </div>
 
@@ -1615,23 +1620,48 @@
 
   <!-- Mobile More Drawer (Bottom Sheet) -->
   <div id="moreDrawer" role="dialog" aria-modal="true" aria-label="More destinations" class="hidden modal-backdrop">
-    <div class="modal-panel max-w-md">
-      <div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)">
-        <h3 class="text-sm font-semibold text-primary">More Destinations</h3>
-        <div class="flex items-center gap-2">
-          <span class="text-[10.5px] text-muted tabular-nums">v{{ app_version }} · {{ build_sha }}</span>
-          <button id="closeMoreDrawerBtn" type="button" class="btn btn-sm">Close</button>
+    <div class="modal-panel max-w-md overflow-hidden">
+      <div class="pump-sheet-head">
+        <div>
+          <h3 class="text-sm font-semibold text-primary">More Destinations</h3>
+          <p class="text-[11px] text-muted tabular-nums mt-0.5">v{{ app_version }} · {{ build_sha }}</p>
         </div>
+        <button id="closeMoreDrawerBtn" type="button" class="btn btn-sm shrink-0">Close</button>
       </div>
       <div class="p-4 grid grid-cols-2 gap-2 text-xs">
-        <button type="button" class="btn justify-start" data-drawer-tab="smart">Smart Insights</button>
-        <button type="button" class="btn justify-start" data-drawer-tab="costs">Costs</button>
-        <button type="button" class="btn justify-start" data-drawer-tab="stations">Stations</button>
-        <button type="button" class="btn justify-start" data-drawer-tab="vault">Glovebox &amp; Tyres</button>
-        <button type="button" class="btn justify-start" data-drawer-tab="health">Health &amp; Reminders</button>
-        <button type="button" class="btn justify-start" data-drawer-tab="reports">Reports &amp; Backups</button>
-        <button type="button" class="btn justify-start col-span-2" data-drawer-tab="features">Feature Flags &amp; Smart Tools</button>
-        <button type="button" class="btn justify-start col-span-2" data-drawer-tab="guide">How It Works &amp; Onboarding Guide</button>
+        <button type="button" class="drawer-tile" data-drawer-tab="smart">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+          <span>Smart Insights</span>
+        </button>
+        <button type="button" class="drawer-tile" data-drawer-tab="costs">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+          <span>Costs</span>
+        </button>
+        <button type="button" class="drawer-tile" data-drawer-tab="stations">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+          <span>Stations</span>
+        </button>
+        <button type="button" class="drawer-tile" data-drawer-tab="vault">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Glovebox &amp; Tyres</span>
+        </button>
+        <button type="button" class="drawer-tile" data-drawer-tab="health">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span>Health &amp; Reminders</span>
+        </button>
+        <button type="button" class="drawer-tile" data-drawer-tab="reports">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+          <span>Reports &amp; Backups</span>
+        </button>
+        <button type="button" class="drawer-tile col-span-2" data-drawer-tab="features">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+          <span>Feature Flags &amp; Smart Tools</span>
+        </button>
+        <button type="button" class="drawer-tile col-span-2" data-drawer-tab="guide">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/></svg>
+          <span>How It Works &amp; Onboarding Guide</span>
+        </button>
+        <div class="drawer-divider" aria-hidden="true"></div>
         <button id="drawerAutoBtn" type="button" class="btn col-span-2">Automatic sync</button>
         <button id="drawerWakeBtn" type="button" class="btn btn-wake justify-start col-span-2">Wake Car (12V Warning)</button>
         <button id="drawerSetupBtn" type="button" class="btn justify-start">Setup &amp; Demo</button>
