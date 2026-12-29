@@ -44,7 +44,7 @@
   --border-accent: rgba(79, 70, 229, 0.35);
   --text: #0b1220;
   --text-2: #334155;
-  --muted: #64748b;
+  --muted: #4b5563;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-soft: rgba(79, 70, 229, 0.09);
@@ -87,8 +87,8 @@
   --text: #f3f5f8;
   --text-2: #bcc5d3;
   --muted: #7c8798;
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
+  --accent: #4f46e5;
+  --accent-hover: #6366f1;
   --accent-soft: rgba(99, 102, 241, 0.14);
   --accent-text: #a5b4fc;
   --ok: #10b981;
@@ -372,6 +372,10 @@ section[id^="tab-"]:not(.hidden) {
   flex: 1;
   min-width: 0;
   padding: 0 24px 40px;
+}
+.main-area > div.space-y-4 {
+  max-width: 1560px;
+  margin-inline: auto;
 }
 
 /* Sticky Single-Row Command Header */
@@ -995,6 +999,8 @@ section[id^="tab-"]:not(.hidden) {
   .refresh-group .refresh-main { padding: 0 9px; }
   .util-cluster { gap: 1px; padding: 2px; flex-shrink: 0; }
   .icon-btn { height: 28px; min-width: 27px; padding: 0 5px; }
+  .btn-sm { min-height: 40px; padding: 0 11px; }
+  .subtab-btn { min-height: 38px; padding: 4px 11px; }
   .modal-backdrop { align-items: flex-end; padding: 0; }
   .modal-panel {
     border-radius: 18px 18px 0 0;
