@@ -1785,21 +1785,76 @@ async function loadTripDetail(id, source = "bluelink") {
   if (selection === state.selectedTrip && !isPrivacyMode()) currentRoutePoints = renderedPoints;
 }
 
+const TYRE_EVENT_LABELS = {
+  inspection: "PSI Check",
+  air_check: "Air Top-Up",
+  rotation: "Rotation",
+  alignment: "Alignment & Balance",
+  balancing: "Wheel Balancing",
+  puncture: "Puncture Repair",
+  replacement: "Replacement",
+};
+
+function resetDocForm() {
+  if (!$("docForm")) return;
+  if ($("docEditId")) $("docEditId").value = "";
+  if ($("docFormTitle")) $("docFormTitle").textContent = "Add Document";
+  if ($("docSubmitBtn")) $("docSubmitBtn").textContent = "+ Save to Glovebox";
+  $("docCancelBtn")?.classList.add("hidden");
+  $("docFileWrap")?.classList.remove("hidden");
+  if ($("docExpiry")) $("docExpiry").min = "";
+  $("docForm").reset();
+}
+
 function renderVault() {
+  const priv = isPrivacyMode();
   const docs = state.data.documents || [];
-  $("documentsGrid").innerHTML = docs.length ? docs.map((d) => `
+  $("documentsGrid").innerHTML = docs.length ? docs.map((d) => {
+    const expiryTxt = d.expiry_date
+      ? (d.days_until_expiry != null && d.days_until_expiry < 0
+          ? `Expired ${Math.abs(d.days_until_expiry)}d ago (${esc(d.expiry_date)})`
+          : d.days_until_expiry === 0
+            ? `Expires today (${esc(d.expiry_date)})`
+            : `Expires ${esc(d.expiry_date)}${d.days_until_expiry != null ? ` (in ${d.days_until_expiry}d)` : ""}`)
+      : "";
+    const metaDates = [d.issue_date ? `Issued ${esc(d.issue_date)}` : "", expiryTxt].filter(Boolean).join(" · ");
+    const titleTxt = priv ? maskText(d.title || "") : (d.title || "");
+    const noteTxt = !priv && d.notes ? String(d.notes).trim() : "";
+    return `
     <div class="vault-doc-card" data-status="${esc(d.status || "valid")}">
       <div class="flex justify-between items-start gap-2">
         <div class="min-w-0">
-          <div class="font-semibold text-primary truncate">${esc(d.title)}</div>
+          <div class="font-semibold text-primary truncate">${esc(titleTxt)}</div>
           <span class="badge mt-1 ${d.status === "expired" ? "badge-danger" : d.status === "expiring_soon" ? "badge-warn" : "badge-ok"}">${esc(d.doc_type)} · ${esc(String(d.status || "valid").replace("_", " "))}</span>
         </div>
-        <button data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" data-edit-doc="${d.id}" class="btn btn-sm btn-ghost">Edit</button>
+          <button type="button" data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+        </div>
       </div>
-      ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(isPrivacyMode() ? "••••••" : d.doc_number)}</div>` : ""}
-      ${d.expiry_date ? `<div class="text-[11px] text-muted tabular-nums">${d.days_until_expiry != null && d.days_until_expiry < 0 ? `Expired ${Math.abs(d.days_until_expiry)}d ago (${esc(d.expiry_date)})` : `Expires ${esc(d.expiry_date)}${d.days_until_expiry != null ? ` (in ${d.days_until_expiry}d)` : ""}`}</div>` : ""}
-      ${d.filename ? (isPrivacyMode() ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2 pt-0.5"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
-    </div>`).join("") : '<div class="trip-empty-state" style="grid-column:1 / -1;padding:24px 16px"><span class="text-xs text-muted">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</span></div>';
+      ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(priv ? "••••••" : d.doc_number)}</div>` : ""}
+      ${metaDates ? `<div class="text-[11px] text-muted tabular-nums">${metaDates}</div>` : ""}
+      ${noteTxt ? `<div class="text-[11px] text-muted leading-snug">${esc(noteTxt)}</div>` : ""}
+      ${d.filename ? (priv ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2 pt-0.5"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
+    </div>`;
+  }).join("") : '<div class="trip-empty-state" style="grid-column:1 / -1;padding:24px 16px"><span class="text-xs text-muted">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</span></div>';
+  $("documentsGrid").querySelectorAll("[data-edit-doc]").forEach((b) => b.onclick = () => {
+    const d = docs.find((x) => String(x.id) === String(b.dataset.editDoc));
+    if (!d) return;
+    if ($("docEditId")) $("docEditId").value = d.id;
+    if ($("docFormTitle")) $("docFormTitle").textContent = `Edit Document #${d.id}`;
+    if ($("docSubmitBtn")) $("docSubmitBtn").textContent = "Update Document";
+    $("docTitle").value = d.title || "";
+    $("docType").value = d.doc_type || "Other";
+    $("docNumber").value = d.doc_number || "";
+    $("docIssue").value = d.issue_date || "";
+    $("docExpiry").value = d.expiry_date || "";
+    if ($("docExpiry")) $("docExpiry").min = d.issue_date || "";
+    $("docNotes").value = d.notes || "";
+    $("docFileWrap")?.classList.add("hidden");
+    $("docCancelBtn")?.classList.remove("hidden");
+    $("docTitle").focus();
+  });
   $("documentsGrid").querySelectorAll("[data-del-doc]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete documents.", "info");
     if (!confirm("Move this document to Trash? (Recoverable from Trash)")) return;
@@ -1816,6 +1871,7 @@ function renderVault() {
           cachedDocUrls.delete(url);
           navigator.serviceWorker?.controller?.postMessage({ type: "EVICT_DOC", url });
         }
+        if ($("docEditId")?.value === String(b.dataset.delDoc)) resetDocForm();
         applyDashboard(j.dashboard);
         showToast("Document moved to Trash.", "info");
       } else {
@@ -1841,22 +1897,41 @@ function renderVault() {
     ["Rear Left", latestVal("rl_psi"), latestVal("rl_tread_mm")],
     ["Rear Right", latestVal("rr_psi"), latestVal("rr_tread_mm")],
   ].map(([l, psi, mm]) => {
-    const tState = psi == null ? "none" : (psi >= 30 && psi <= 38) ? "ok" : "warn";
+    const lowPsi = psi != null && (psi < 30 || psi > 38);
+    const critTread = mm != null && mm < 2.0;
+    const watchTread = mm != null && mm >= 2.0 && mm < 3.0;
+    const tState = (lowPsi || critTread) ? "warn" : (psi == null && mm == null) ? "none" : "ok";
+    const treadCls = critTread ? "font-semibold" : watchTread ? "font-medium" : "";
+    const treadCol = critTread ? "color:var(--danger-text)" : watchTread ? "color:var(--warn-text)" : "";
+    const treadTxt = mm != null ? `Tread ${esc(mm)} mm${critTread ? " (Replace)" : watchTread ? " (Low)" : ""}` : "—";
     return `
     <div class="tyre-wheel-card" data-state="${tState}">
       <div class="micro-label">${esc(l)}</div>
-      <div class="tyre-wheel-val" style="${tState === "warn" ? "color:var(--danger-text)" : ""}">${psi != null ? `${esc(psi)} PSI` : "No log"}</div>
-      <div class="text-[10.5px] text-muted mt-1 tabular-nums">${mm != null ? `Tread ${esc(mm)} mm` : "—"}</div>
+      <div class="tyre-wheel-val" style="${lowPsi ? "color:var(--danger-text)" : ""}">${psi != null ? `${esc(psi)} PSI` : "No log"}</div>
+      <div class="text-[10.5px] text-muted mt-1 tabular-nums ${treadCls}" style="${treadCol}">${treadTxt}</div>
     </div>`;
   }).join("");
+  const latestSpare = latestVal("spare_psi");
+  const spareRow = $("tyreSpareRow");
+  if (spareRow) {
+    spareRow.classList.toggle("hidden", latestSpare == null);
+    if (latestSpare != null) {
+      spareRow.innerHTML = `<span class="badge ${latestSpare < 30 || latestSpare > 42 ? "badge-warn" : ""}">Spare tyre: ${esc(latestSpare)} PSI</span>`;
+    }
+  }
   $("tyreHistoryList").innerHTML = tyres.map((t) => {
     const spare = t.spare_psi != null ? ` · Spare ${t.spare_psi} PSI` : "";
     const psiSum = [t.fl_psi, t.fr_psi, t.rl_psi, t.rr_psi].some((v) => v != null)
       ? ` · ${t.fl_psi ?? "—"}/${t.fr_psi ?? "—"}/${t.rl_psi ?? "—"}/${t.rr_psi ?? "—"} PSI`
       : "";
+    const treadSum = [t.fl_tread_mm, t.fr_tread_mm, t.rl_tread_mm, t.rr_tread_mm].some((v) => v != null)
+      ? ` · Tread ${t.fl_tread_mm ?? "—"}/${t.fr_tread_mm ?? "—"}/${t.rl_tread_mm ?? "—"}/${t.rr_tread_mm ?? "—"} mm`
+      : "";
+    const evLabel = TYRE_EVENT_LABELS[t.event_type] || t.event_type;
+    const noteTxt = !priv && t.notes ? String(t.notes).trim() : "";
     return `
     <div class="tyre-history-row">
-      <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(t.event_type)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km != null ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}</span>${t.notes ? `<div class="text-[10.5px] text-muted truncate">${esc(t.notes)}</div>` : ""}</div>
+      <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(evLabel)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km != null ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}${esc(treadSum)}</span>${noteTxt ? `<div class="text-[10.5px] text-muted truncate">${esc(noteTxt)}</div>` : ""}</div>
       <button type="button" data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
     </div>`;
   }).join("") || '<div class="text-muted py-2">No tyre inspections logged yet.</div>';
@@ -2736,6 +2811,7 @@ function wireEvents() {
     state.calcSeeded = false;
     clearSelectedTrip();
     resetCostForm();
+    resetDocForm();
     fetchDashboard(true);
   };
   $("homePeriodSelect").onchange = (e) => { state.period = e.target.value; localStorage.setItem("venue_period", state.period); fetchDashboard(true); };
@@ -3420,9 +3496,35 @@ function wireEvents() {
     }
   };
 
+  $("docCancelBtn")?.addEventListener("click", resetDocForm);
+  $("docIssue")?.addEventListener("change", () => {
+    if ($("docExpiry")) $("docExpiry").min = $("docIssue").value || "";
+  });
   $("docForm").onsubmit = async (e) => {
     e.preventDefault();
-    if (demoMode) return showToast("Exit Demo Mode to upload real documents.", "info");
+    if (demoMode) return showToast("Exit Demo Mode to save real documents.", "info");
+    const editId = $("docEditId")?.value;
+    if (editId) {
+      const btn = $("docForm").querySelector('button[type="submit"]');
+      if (btn?.disabled) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await smartWrite(`/api/documents/${editId}`, "PATCH", {
+          title: $("docTitle").value.trim(),
+          doc_type: $("docType").value,
+          doc_number: $("docNumber").value.trim(),
+          issue_date: $("docIssue").value,
+          expiry_date: $("docExpiry").value,
+          notes: $("docNotes").value.trim(),
+        }, showToast);
+        if (!res.ok && !res.queued) { showToast(res.json?.error || `Update failed (HTTP ${res.status}).`, "danger"); return; }
+        resetDocForm();
+        if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Document updated.", "success"); }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+      return;
+    }
     if (!navigator.onLine) {
       showToast($("docFile").files[0] ? "Document uploads require an internet connection — try again when online." : "Offline — connect to save documents to the Glovebox.", "warning");
       return;
@@ -3445,7 +3547,7 @@ function wireEvents() {
       });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { $("docForm").reset(); applyDashboard(j.dashboard); showToast("Document saved to Glovebox.", "success"); }
+      if (r.ok && j.dashboard) { resetDocForm(); applyDashboard(j.dashboard); showToast("Document saved to Glovebox.", "success"); }
       else showToast(j.error || `Upload failed (HTTP ${r.status}).`, "danger");
     } catch { showToast("Document upload failed — check connection.", "danger"); }
     finally { if (btn) btn.disabled = false; }
@@ -3456,17 +3558,21 @@ function wireEvents() {
     const submitBtn = e.submitter || $("tyreForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
+    const isBluelinkVeh = state.data?.smart?.is_bluelink_vehicle !== false;
     try {
       const res = await smartWrite("/api/tyres", "POST", {
         vehicle_id: state.vehicleId || 1,
         event_type: $("tyreEventType").value,
-        odometer_km: $("tyreOdo").value !== "" ? $("tyreOdo").value : (state.data?.latest?.odometer_km ?? null),
+        event_time: fromLocalInputVal($("tyreTime")?.value),
+        odometer_km: $("tyreOdo").value !== "" ? $("tyreOdo").value : (isBluelinkVeh ? (state.data?.latest?.odometer_km ?? null) : null),
         fl_psi: $("tyreFL").value, fr_psi: $("tyreFR").value, rl_psi: $("tyreRL").value, rr_psi: $("tyreRR").value, spare_psi: $("tyreSpare").value,
         fl_tread_mm: $("treadFL").value, fr_tread_mm: $("treadFR").value, rl_tread_mm: $("treadRL").value, rr_tread_mm: $("treadRR").value,
         notes: $("tyreNotes").value,
       }, showToast);
       if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save tyre log.", "danger"); return; }
       $("tyreForm").reset();
+      const det = $("tyreForm").querySelector("details");
+      if (det) det.open = false;
       if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Tyre log saved.", "success"); }
     } finally {
       if (submitBtn) submitBtn.disabled = false;
@@ -3474,7 +3580,8 @@ function wireEvents() {
   };
   $("tyreSpecPresetBtn")?.addEventListener("click", () => {
     $("tyreFL").value = 33; $("tyreFR").value = 33; $("tyreRL").value = 32; $("tyreRR").value = 32;
-    if (state.data?.latest?.odometer_km) $("tyreOdo").value = state.data.latest.odometer_km;
+    const isBluelinkVeh = state.data?.smart?.is_bluelink_vehicle !== false;
+    if (isBluelinkVeh && state.data?.latest?.odometer_km) $("tyreOdo").value = state.data.latest.odometer_km;
     showToast("Venue spec 33/33/32/32 PSI applied.", "info");
   });
   $("seedRemindersBtn")?.addEventListener("click", async () => {

@@ -1104,17 +1104,21 @@
             </div>
             <div class="card p-5 space-y-3 order-2 xl:order-1">
               <div>
-                <h2 class="text-sm font-semibold text-primary">Add Document</h2>
+                <h2 id="docFormTitle" class="text-sm font-semibold text-primary">Add Document</h2>
                 <p class="text-[11px] text-muted mt-0.5">Store PDFs or photos securely in your glovebox</p>
               </div>
               <form id="docForm" class="trip-form text-xs">
+                <input id="docEditId" type="hidden" />
                 <div><label for="docTitle" class="micro-label pump-label">Title</label><input id="docTitle" required placeholder="e.g. Comprehensive Insurance 2026-27" class="app-input" /></div>
                 <div><label for="docType" class="text-muted block mb-1">Type</label><select id="docType" class="app-input"><option>RC</option><option>Insurance</option><option>PUC</option><option>Warranty</option><option>Invoice</option><option>RSA</option><option>Service Bill</option><option>License</option><option>Other</option></select></div>
                 <div><label for="docNumber" class="text-muted block mb-1">Policy / Document No.</label><input id="docNumber" placeholder="Policy / Document No." class="app-input tabular-nums" /></div>
                 <div class="grid grid-cols-2 gap-2"><div><label for="docIssue" class="text-[10.5px] text-muted block mb-1">Issue</label><input id="docIssue" type="date" class="app-input" /></div><div><label for="docExpiry" class="text-[10.5px] text-muted block mb-1">Expiry</label><input id="docExpiry" type="date" class="app-input" /></div></div>
-                <div><label for="docFile" class="text-muted block mb-1">Attachment (PDF / Image)</label><input id="docFile" type="file" accept=".pdf,image/*" class="app-input" /></div>
+                <div id="docFileWrap"><label for="docFile" class="text-muted block mb-1">Attachment (PDF / Image)</label><input id="docFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.heic" class="app-input" /></div>
                 <input id="docNotes" aria-label="Document notes" placeholder="Notes / insurer helpline…" class="app-input" />
-                <button type="submit" class="btn btn-primary w-full">+ Save to Glovebox</button>
+                <div class="flex gap-2">
+                  <button id="docSubmitBtn" type="submit" class="btn btn-primary flex-1">+ Save to Glovebox</button>
+                  <button id="docCancelBtn" type="button" class="hidden btn">Cancel</button>
+                </div>
               </form>
             </div>
           </div>
@@ -1131,22 +1135,25 @@
               <form id="tyreForm" class="trip-form text-xs">
                 <div class="grid grid-cols-2 gap-2">
                   <select id="tyreEventType" aria-label="Tyre event type" class="app-input"><option value="inspection">PSI Check</option><option value="air_check">Air Top-Up</option><option value="rotation">Rotation</option><option value="alignment">Alignment &amp; Balance</option><option value="balancing">Wheel Balancing</option><option value="puncture">Puncture Repair</option><option value="replacement">Replacement</option></select>
-                  <input id="tyreOdo" type="number" step="0.1" aria-label="Odometer km" placeholder="Odo km" class="app-input tabular-nums" />
+                  <input id="tyreOdo" type="number" min="0" step="0.1" aria-label="Odometer km" placeholder="Odo km" class="app-input tabular-nums" />
                 </div>
                 <div class="grid grid-cols-4 gap-2">
-                  <div><label for="tyreFL" class="text-[10px] text-muted block mb-1">FL</label><input id="tyreFL" type="number" step="0.5" placeholder="33" class="app-input tabular-nums" /></div>
-                  <div><label for="tyreFR" class="text-[10px] text-muted block mb-1">FR</label><input id="tyreFR" type="number" step="0.5" placeholder="33" class="app-input tabular-nums" /></div>
-                  <div><label for="tyreRL" class="text-[10px] text-muted block mb-1">RL</label><input id="tyreRL" type="number" step="0.5" placeholder="32" class="app-input tabular-nums" /></div>
-                  <div><label for="tyreRR" class="text-[10px] text-muted block mb-1">RR</label><input id="tyreRR" type="number" step="0.5" placeholder="32" class="app-input tabular-nums" /></div>
+                  <div><label for="tyreFL" class="text-[10px] text-muted block mb-1">FL</label><input id="tyreFL" type="number" min="0" max="80" step="0.5" placeholder="33" class="app-input tabular-nums" /></div>
+                  <div><label for="tyreFR" class="text-[10px] text-muted block mb-1">FR</label><input id="tyreFR" type="number" min="0" max="80" step="0.5" placeholder="33" class="app-input tabular-nums" /></div>
+                  <div><label for="tyreRL" class="text-[10px] text-muted block mb-1">RL</label><input id="tyreRL" type="number" min="0" max="80" step="0.5" placeholder="32" class="app-input tabular-nums" /></div>
+                  <div><label for="tyreRR" class="text-[10px] text-muted block mb-1">RR</label><input id="tyreRR" type="number" min="0" max="80" step="0.5" placeholder="32" class="app-input tabular-nums" /></div>
                 </div>
-                <details class="pump-accordion space-y-2">
-                  <summary class="text-muted">Spare PSI, tread depth (mm) &amp; notes</summary>
-                  <div class="pump-accordion-body"><label for="tyreSpare" class="text-[10px] text-muted block mb-1">Spare PSI</label><input id="tyreSpare" type="number" step="0.5" placeholder="35" class="app-input tabular-nums" /></div>
+                <details class="pump-accordion pump-accordion-stack">
+                  <summary class="text-muted">Date, spare PSI, tread depth (mm) &amp; notes</summary>
+                  <div class="grid grid-cols-2 gap-2 pump-accordion-body">
+                    <div><label for="tyreTime" class="text-[10px] text-muted block mb-1">Date &amp; time</label><input id="tyreTime" type="datetime-local" step="60" class="app-input tabular-nums" /></div>
+                    <div><label for="tyreSpare" class="text-[10px] text-muted block mb-1">Spare PSI</label><input id="tyreSpare" type="number" min="0" max="80" step="0.5" placeholder="35" class="app-input tabular-nums" /></div>
+                  </div>
                   <div class="grid grid-cols-4 gap-2">
-                    <div><label for="treadFL" class="text-[10px] text-muted block mb-1">FL mm</label><input id="treadFL" type="number" step="0.1" placeholder="6.5" class="app-input tabular-nums" /></div>
-                    <div><label for="treadFR" class="text-[10px] text-muted block mb-1">FR mm</label><input id="treadFR" type="number" step="0.1" placeholder="6.5" class="app-input tabular-nums" /></div>
-                    <div><label for="treadRL" class="text-[10px] text-muted block mb-1">RL mm</label><input id="treadRL" type="number" step="0.1" placeholder="6.8" class="app-input tabular-nums" /></div>
-                    <div><label for="treadRR" class="text-[10px] text-muted block mb-1">RR mm</label><input id="treadRR" type="number" step="0.1" placeholder="6.8" class="app-input tabular-nums" /></div>
+                    <div><label for="treadFL" class="text-[10px] text-muted block mb-1">FL mm</label><input id="treadFL" type="number" min="0" max="20" step="0.1" placeholder="6.5" class="app-input tabular-nums" /></div>
+                    <div><label for="treadFR" class="text-[10px] text-muted block mb-1">FR mm</label><input id="treadFR" type="number" min="0" max="20" step="0.1" placeholder="6.5" class="app-input tabular-nums" /></div>
+                    <div><label for="treadRL" class="text-[10px] text-muted block mb-1">RL mm</label><input id="treadRL" type="number" min="0" max="20" step="0.1" placeholder="6.8" class="app-input tabular-nums" /></div>
+                    <div><label for="treadRR" class="text-[10px] text-muted block mb-1">RR mm</label><input id="treadRR" type="number" min="0" max="20" step="0.1" placeholder="6.8" class="app-input tabular-nums" /></div>
                   </div>
                   <input id="tyreNotes" aria-label="Tyre notes" placeholder="Nitrogen / workshop notes…" class="app-input" />
                 </details>
@@ -1159,6 +1166,7 @@
                 <span class="text-[11px] text-muted">Latest logged PSI &amp; tread</span>
               </div>
               <div id="tyreDiagram" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs"></div>
+              <div id="tyreSpareRow" class="hidden text-[11px] text-muted tabular-nums"></div>
               <div id="tyreHistoryList" class="space-y-2 max-h-48 overflow-y-auto text-xs"></div>
             </div>
           </div>
