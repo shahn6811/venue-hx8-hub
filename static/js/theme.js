@@ -49,6 +49,7 @@ export function getChartPalette() {
     ok: light ? "#059669" : "#10b981",
     okSoft: light ? "rgba(5, 150, 105, 0.10)" : "rgba(16, 185, 129, 0.16)",
     warn: light ? "#d97706" : "#f59e0b",
+    warnSoft: light ? "rgba(217, 119, 6, 0.12)" : "rgba(245, 158, 11, 0.16)",
     danger: light ? "#dc2626" : "#ef4444",
   };
 }

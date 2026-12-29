@@ -125,16 +125,20 @@ export function renderHomeSmartStrip(data) {
   const host = $("homeSmartStrip");
   if (!host || !data) return;
   const flags = data.feature_flags || {};
+  const priv = isPrivacyMode();
   const parts = [];
 
   if (flags.valet_guard !== false && data.valet_mode?.enabled) {
     const vm = data.valet_mode;
     const vAlerts = (vm.alerts || []).length;
+    const valetDetail = priv
+      ? `Active${vAlerts ? ` · <strong>${vAlerts} alert(s)</strong>` : ""}`
+      : `Cap ${esc(fmtSpeed(vm.max_speed_kmh))} · Radius ${vm.radius_m}m · Driven ${esc(fmtDist(vm.distance_driven_km ?? 0, 1))}${vAlerts ? ` · <strong>${vAlerts} alert(s)</strong>` : ""}`;
     parts.push(`
       <div class="card px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2" style="border-color:var(--warn-border);background:var(--warn-bg)">
         <div>
-          <strong class="text-warn">Valet · ${esc(vm.gps_state || "Checking GPS")}</strong>
-          <span class="text-secondary ml-2 tabular-nums">Cap ${esc(fmtSpeed(vm.max_speed_kmh))} · Radius ${vm.radius_m}m · Driven ${esc(fmtDist(vm.distance_driven_km ?? 0, 1))}${vAlerts ? ` · <strong>${vAlerts} alert(s)</strong>` : ""}</span>
+          <strong class="text-warn">Valet · ${esc(priv ? "Guard ON" : (vm.gps_state || "Checking GPS"))}</strong>
+          <span class="text-secondary ml-2 tabular-nums">${valetDetail}</span>
         </div>
         <button type="button" class="btn btn-sm" data-open-features="valet">Manage</button>
       </div>`);
@@ -143,12 +147,14 @@ export function renderHomeSmartStrip(data) {
   const pNote = data.demo_mode ? data.parking_note : (data.parking_note || readLocalJson(PARK_KEY, null));
   if (flags.parking_note !== false && pNote && (pNote.pillar || pNote.note || pNote.timer_ends_at)) {
     const timerTxt = pNote.timer_ends_at ? ` · ${formatTimerLeft(pNote.timer_ends_at)}` : "";
+    const spotLabel = priv ? "Hidden in Privacy Mode" : esc(pNote.pillar || "Saved");
+    const spotNote = !priv && pNote.note ? `<span class="text-secondary"> · ${esc(pNote.note)}</span>` : "";
     parts.push(`
       <div class="card px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
           <span class="badge badge-accent mr-2">Parked Spot</span>
-          <strong class="text-primary">${esc(pNote.pillar || "Saved")}</strong>
-          ${pNote.note ? `<span class="text-secondary"> · ${esc(pNote.note)}</span>` : ""}
+          <strong class="text-primary">${spotLabel}</strong>
+          ${spotNote}
           <span class="text-muted tabular-nums">${esc(timerTxt)}</span>
         </div>
         <div class="flex gap-1.5">

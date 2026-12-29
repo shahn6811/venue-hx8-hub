@@ -8,6 +8,7 @@ const observers = {};
 const lastViews = {};
 let playbackTimer = null;
 let playbackMarker = null;
+let lastOverviewSig = "";
 
 let routeVersion = 0;
 export const onlineMaps = () => !isPrivacyMode() && state.data?.feature_flags?.external_location === true;
@@ -28,6 +29,7 @@ export function clearLocationMaps() {
   routeVersion++;
   stopPlayback();
   playbackMarker = null;
+  lastOverviewSig = "";
   for (const key of Object.keys(observers)) {
     observers[key].disconnect();
     delete observers[key];
@@ -103,6 +105,8 @@ export function renderOverviewMap(points) {
   const ovSub = document.getElementById("overviewMapOverlaySub");
   const ovBtn = document.getElementById("overviewEnableMapsBtn");
   if (isPrivacyMode()) {
+    lastOverviewSig = "";
+    layers.overview?.clearLayers();
     if (metaEl) metaEl.textContent = "GPS masked";
     if (overlay) {
       overlay.classList.remove("hidden");
@@ -113,6 +117,8 @@ export function renderOverviewMap(points) {
     return;
   }
   if (!onlineMaps()) {
+    lastOverviewSig = "";
+    layers.overview?.clearLayers();
     if (metaEl) metaEl.textContent = points?.length ? "Maps off" : "Awaiting GPS";
     if (overlay) {
       overlay.classList.remove("hidden");
@@ -123,6 +129,8 @@ export function renderOverviewMap(points) {
     return;
   }
   if (!points || !points.length) {
+    lastOverviewSig = "";
+    layers.overview?.clearLayers();
     if (metaEl) metaEl.textContent = "Awaiting GPS";
     if (overlay) {
       overlay.classList.remove("hidden");
@@ -136,13 +144,18 @@ export function renderOverviewMap(points) {
   const map = ensureMap("overview", "overviewMap");
   if (!map) return;
   const layer = layers.overview;
+  const last = points[points.length - 1];
+  const first = points[0];
+  const sig = `${points.length}|${first.location_time}|${last.location_time}|${last.lat}|${last.lon}|${last.point_source || ""}`;
+  const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "Unknown source";
+  if (metaEl) metaEl.textContent = `${source} · ${relativeAge(last.location_time)}`;
+  if (sig === lastOverviewSig) return;
+  lastOverviewSig = sig;
   layer.clearLayers();
   const lls = points.map((p) => [p.lat, p.lon]);
   if (lls.length >= 2) L.polyline(lls, { color: "#6366f1", weight: 3.5, opacity: 0.9 }).addTo(layer);
-  const last = points[points.length - 1];
-  const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "Unknown source";
   L.circleMarker([last.lat, last.lon], { radius: 6.5, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
-    .bindPopup(isPrivacyMode() ? "Last GPS (masked)" : `${source} GPS: ${esc(last.location_time)}`).addTo(layer);
+    .bindPopup(`${source} GPS: ${esc(last.location_time)}`).addTo(layer);
   if (lls.length >= 2) {
     lastViews.overview = { bounds: lls, options: { padding: [22, 22], maxZoom: 15, animate: false } };
     map.fitBounds(lls, lastViews.overview.options);
@@ -151,7 +164,6 @@ export function renderOverviewMap(points) {
     map.setView([last.lat, last.lon], 13, { animate: false });
   }
   invalidateMap("overview");
-  if (metaEl) metaEl.textContent = isPrivacyMode() ? "GPS masked" : `${source} · ${relativeAge(last.location_time)}`;
 }
 
 export function renderFuelMap(refuels) {

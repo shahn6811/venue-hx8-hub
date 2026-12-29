@@ -35,6 +35,7 @@ let settingsPending = false;
 
 function dashboardSyncError(failed) {
   $("syncWarning").hidden = !failed;
+  $("homeEmptyRetry")?.classList.toggle("hidden", !(failed && !state.data));
 }
 
 async function savePollingSettings(changes, message) {
@@ -217,6 +218,9 @@ function renderHeader() {
   syncPrivacyUI();
 
   const act = latest ? latest.activity : "unknown";
+  const vehMs = latest ? parseIstMs(latest.vehicle_time) : NaN;
+  const vehAgeMin = Number.isFinite(vehMs) ? (Date.now() - vehMs) / 60000 : Infinity;
+  const vehStale = Boolean(latest) && vehAgeMin > 60;
   const bMap = {
     driving: ["badge-ok", "bg-emerald-500 pulse-dot", "Driving"],
     idle: ["badge-warn", "bg-amber-500", "Idle"],
@@ -225,9 +229,10 @@ function renderHeader() {
     unknown: ["", "bg-slate-400", "Waiting"],
   };
   const [bCls, dCls, txt] = bMap[act] || bMap.unknown;
-  $("activityBadge").className = `badge ${bCls}`;
-  $("activityDot").className = `w-1.5 h-1.5 rounded-full ${dCls}`;
-  $("activityText").textContent = txt;
+  $("activityBadge").className = `badge ${vehStale ? "badge-warn" : bCls}`;
+  $("activityDot").className = `w-1.5 h-1.5 rounded-full ${vehStale ? "bg-amber-500" : dCls}`;
+  $("activityText").textContent = vehStale ? `${txt} · stale` : txt;
+  $("activityBadge").title = latest ? `Last vehicle reading: ${latest.vehicle_time} IST (${relativeAge(latest.vehicle_time)})` : "Waiting for telemetry";
 
   $("vehicleTimeLabel").textContent = latest ? latest.vehicle_time : "—";
   $("relativeAgeLabel").textContent = latest ? relativeAge(latest.vehicle_time) : "waiting";
@@ -287,6 +292,12 @@ function updateCountdowns() {
   $("lastCloudSync").textContent = poller?.last_heartbeat ? relativeAge(poller.last_heartbeat) : "No sync yet";
   $("lastScheduled").textContent = scheduler === "cloud" ? (poller.scheduled_at ? relativeAge(poller.scheduled_at) : "Not recorded") : scheduleLabel;
   $("gpsAge").textContent = isPrivacyMode() ? "Hidden" : relativeAge(state.data?.latest?.location_time);
+  const fuelAgeEl = $("kpiFuelAge");
+  if (fuelAgeEl && fuelAgeEl.dataset.ageTs) fuelAgeEl.textContent = `read ${relativeAge(fuelAgeEl.dataset.ageTs)}`;
+  const dustSubEl = $("kpiDustSub");
+  if (dustSubEl && dustSubEl.dataset.ageTs && !isPrivacyMode()) {
+    dustSubEl.textContent = `${relativeAge(dustSubEl.dataset.ageTs)}${dustSubEl.dataset.ageSuffix || ""}`;
+  }
   const ring = $("pollProgressRing");
   if (ring) {
     const pct = autoOn && state.nextPollIn !== null ? Math.max(0, Math.min(1, (totalS - remS) / totalS)) : 0;
@@ -362,7 +373,13 @@ function renderAlerts() {
   const box = $("alertsStrip");
   if (!alerts.length) { box.classList.add("hidden"); return; }
   box.classList.remove("hidden");
-  box.innerHTML = alerts.map((a) => `
+  const vt = state.data?.latest?.vehicle_time;
+  const vtMs = parseIstMs(vt);
+  const isStale = Number.isFinite(vtMs) && (Date.now() - vtMs) > 30 * 60000;
+  const ageHdr = isStale
+    ? `<div class="text-[11px] text-muted px-1 tabular-nums">Vehicle alerts as of ${esc(relativeAge(vt))} (${esc(vt)} IST)</div>`
+    : "";
+  box.innerHTML = ageHdr + alerts.map((a) => `
     <div class="card px-3.5 py-2.5 text-xs flex items-center gap-2.5" style="border-color:${a.level === "danger" ? "var(--danger-border)" : a.level === "warning" ? "var(--warn-border)" : "var(--border-accent)"};background:${a.level === "danger" ? "var(--danger-bg)" : a.level === "warning" ? "var(--warn-bg)" : "var(--accent-soft)"}">
       <span class="${a.level === "danger" ? "text-danger" : a.level === "warning" ? "text-warn" : "text-accent"}">${icon("alert", 14)}</span>
       <span class="text-primary"><strong>${esc(a.title)}:</strong> <span class="text-secondary">${esc(a.detail)}</span></span>
@@ -418,8 +435,41 @@ function resolveParkPlaceLabel(lat, lon) {
   return `${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}`;
 }
 
+function setLocationTileInteractive(canOpen) {
+  const locTile = $("kpiLocationTile");
+  if (!locTile) return;
+  locTile.classList.toggle("cursor-pointer", canOpen);
+  locTile.classList.toggle("card-hover", canOpen);
+  if (canOpen) {
+    locTile.setAttribute("role", "button");
+    locTile.setAttribute("tabindex", "0");
+    locTile.setAttribute("aria-label", "Open parked vehicle location in Maps");
+    locTile.onclick = () => $("quickParkMapsBtn")?.click();
+    locTile.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("quickParkMapsBtn")?.click(); } };
+  } else {
+    locTile.removeAttribute("role");
+    locTile.removeAttribute("tabindex");
+    locTile.removeAttribute("aria-label");
+    locTile.onclick = null;
+    locTile.onkeydown = null;
+  }
+}
+
 function renderOverview() {
   const d = state.data || {}, f = d.fuelio || {}, fStats = f.stats || {}, latest = d.latest, an = d.analytics || {}, yir = f.year_in_review || {}, sm = d.smart || {};
+  const priv = isPrivacyMode();
+  const vehicles = f.vehicles || [];
+  const primaryVeh = vehicles[0];
+  const isBluelinkVeh = sm.is_bluelink_vehicle !== false;
+  const activeVeh = vehicles.find((v) => String(v.id) === String(state.vehicleId || primaryVeh?.id)) || primaryVeh;
+  const npNote = $("homeNonPrimaryNote");
+  if (npNote) {
+    const showNp = !isBluelinkVeh && primaryVeh && activeVeh;
+    npNote.classList.toggle("hidden", !showNp);
+    if (showNp) {
+      npNote.textContent = `Bluelink telemetry cards show ${primaryVeh.name || primaryVeh.model || "primary vehicle"} data. Fuel, trips & reports below reflect ${activeVeh.name || activeVeh.model || "selected vehicle"}.`;
+    }
+  }
   const vTitle = ($("headerVehicleTitle")?.textContent || "Car OS").trim();
   $("yirBannerTitle").textContent = `Your ${yir.year || new Date().getFullYear()} in ${vTitle}`;
   $("yirBannerSub").textContent = `${yir.fill_count ?? 0} fill-ups · ${yir.trip_count ?? 0} trips · Avg ${fmtEcon(yir.avg_kml)}`;
@@ -431,15 +481,18 @@ function renderOverview() {
   $("activeJourneyBanner").classList.toggle("hidden", !aj);
   if (aj) {
     const ajMs = parseIstMs(aj.start_time);
+    const sameDay = Number.isFinite(ajMs) && new Date(ajMs).toDateString() === new Date().toDateString();
     const ajStart = Number.isFinite(ajMs)
-      ? new Date(ajMs).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })
+      ? (sameDay
+          ? new Date(ajMs).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })
+          : new Date(ajMs).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))
       : String(aj.start_time || "");
     $("activeJourneySummary").textContent = `Started ${ajStart} · ${fmtDist(aj.distance_km)} · ${fmtDur(aj.duration_min)} (cached status)`;
   }
 
   const parkBtn = $("quickParkMapsBtn");
   if (parkBtn) {
-    const showPark = Boolean(sm.parking?.is_parked && sm.parking?.google_maps_url && !isPrivacyMode());
+    const showPark = Boolean(sm.parking?.is_parked && sm.parking?.google_maps_url && !priv);
     parkBtn.classList.toggle("hidden", !showPark);
     if (showPark) {
       parkBtn.href = sm.parking.google_maps_url;
@@ -455,19 +508,27 @@ function renderOverview() {
     const isParked = latest.activity === "parked" || latest.activity === "sleeping";
     $("kpiOdo").textContent = fmtDist(latest.odometer_km, 1);
     const driveMid = latest.avg_drive_kml && latest.avg_drive_kml > 0 ? fmtEcon(latest.avg_drive_kml) : null;
-    if (isParked && !driveMid && an.since_refuel_km != null) {
-      $("kpiOdoSub").textContent = `Since fill: ${fmtDist(an.since_refuel_km, 1)} · Acc ${fmtEcon(latest.avg_accum_kml)}`;
+    const sinceTxt = isBluelinkVeh && an.since_refuel_km != null ? `Since fill ${fmtDist(an.since_refuel_km, 1)}` : null;
+    if (driveMid && sinceTxt) {
+      $("kpiOdoSub").textContent = `MID ${driveMid} · ${sinceTxt}`;
+    } else if (sinceTxt) {
+      $("kpiOdoSub").textContent = `${sinceTxt} · Acc ${fmtEcon(latest.avg_accum_kml)}`;
     } else {
       $("kpiOdoSub").textContent = `MID ${driveMid || "—"} · Acc ${fmtEcon(latest.avg_accum_kml)}`;
     }
 
     $("kpiFuel").textContent = fp !== null ? `${fp}%` : "—";
+    const tankMeter = $("kpiTankMeter");
+    if (tankMeter) {
+      tankMeter.setAttribute("aria-valuenow", String(fp ?? 0));
+      tankMeter.setAttribute("aria-valuetext", fp !== null ? `${fp}% fuel remaining` : "Fuel level unavailable");
+    }
     if ($("kpiFuelLitersTag")) {
-      $("kpiFuelLitersTag").textContent = an.fuel_remaining_l_est != null ? `~${fmtVol(an.fuel_remaining_l_est, 1)}` : "—";
+      $("kpiFuelLitersTag").textContent = isBluelinkVeh && an.fuel_remaining_l_est != null ? `~${fmtVol(an.fuel_remaining_l_est, 1)}` : "—";
       $("kpiFuelLitersTag").className = `badge tabular-nums ${fp === null ? "" : fp <= 15 ? "badge-danger" : fp <= 28 ? "badge-warn" : "badge-ok"}`.trim();
     }
     if ($("kpiMidDteMini")) $("kpiMidDteMini").textContent = fmtDist(latest.range_km, 0);
-    const realDte = sm.range_comparison?.real_world_dte_km;
+    const realDte = isBluelinkVeh ? sm.range_comparison?.real_world_dte_km : null;
     if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = realDte != null ? fmtDist(realDte, 0) : "—";
     const deltaPill = $("kpiRangeDeltaPill");
     if (deltaPill) {
@@ -479,13 +540,19 @@ function renderOverview() {
         deltaPill.classList.add("hidden");
       }
     }
-    const rc = sm.range_comparison || {};
-    const readAge = latest.vehicle_time ? `read ${relativeAge(latest.vehicle_time)}` : "";
-    $("kpiFuelSub").textContent = (rc.days_to_refuel != null && rc.predicted_refuel_date)
-      ? `Next fill ~${rc.days_to_refuel}d (${rc.predicted_refuel_date})${readAge ? ` · ${readAge}` : ""}`
-      : (fp !== null && latest.fuel_pct !== null && latest.fuel_pct !== fp
-        ? `Smoothed from raw ${latest.fuel_pct}%${readAge ? ` · ${readAge}` : ""}`
-        : `Bluelink reading · ${relativeAge(latest.vehicle_time)}`);
+    const rc = isBluelinkVeh ? (sm.range_comparison || {}) : {};
+    const ageHtml = latest.vehicle_time ? ` · <span id="kpiFuelAge" data-age-ts="${esc(latest.vehicle_time)}">read ${esc(relativeAge(latest.vehicle_time))}</span>` : "";
+    if (rc.km_to_reserve === 0 && fp !== null) {
+      $("kpiFuelSub").innerHTML = `Refuel soon (at reserve)${ageHtml}`;
+    } else if (rc.days_to_refuel != null && rc.predicted_refuel_date) {
+      $("kpiFuelSub").innerHTML = `Next fill ~${esc(rc.days_to_refuel)}d (${esc(rc.predicted_refuel_date)})${ageHtml}`;
+    } else if (fp !== null && latest.fuel_pct !== null && latest.fuel_pct !== fp) {
+      $("kpiFuelSub").innerHTML = `Smoothed from raw ${esc(latest.fuel_pct)}%${ageHtml}`;
+    } else if (!isBluelinkVeh) {
+      $("kpiFuelSub").innerHTML = `Primary vehicle tank${ageHtml}`;
+    } else {
+      $("kpiFuelSub").innerHTML = `Bluelink reading${ageHtml}`;
+    }
     $("kpiFuelSub").title = (fp !== null && latest.fuel_pct !== null && latest.fuel_pct !== fp)
       ? `Smoothed from raw ${latest.fuel_pct}% (tank-slosh filtered)`
       : "Matches raw Bluelink tank sensor";
@@ -493,16 +560,18 @@ function renderOverview() {
     if ($("kpiTankSegments")) $("kpiTankSegments").style.opacity = fp == null ? "0.35" : "1";
 
     $("kpiEcon").textContent = fmtEcon(fStats.weighted_avg_kml);
-    $("kpiEconSub").textContent = `Best ${fmtEcon(fStats.best_kml)}`;
+    $("kpiEconSub").textContent = fStats.last_kml != null
+      ? `Last ${fmtEcon(fStats.last_kml)} · Best ${fmtEcon(fStats.best_kml)}`
+      : `Best ${fmtEcon(fStats.best_kml)}`;
 
     const batt = latest.battery_12v_pct;
-    const warnLvl = latest.battery_warning_level ?? 65;
+    const warnLvl = Number(d.settings?.low_12v_alert_pct ?? latest.battery_warning_level ?? 75);
     const bf = d.feature_flags?.battery_forecast !== false ? sm.battery_forecast : null;
     $("kpiBattery").textContent = batt !== null && batt !== undefined ? `${batt}%` : "—";
     if (bf?.drop_pct_per_day != null) {
       $("kpiBatterySub").textContent = `${bf.drop_pct_per_day === 0 ? "Stable" : `-${bf.drop_pct_per_day}%/d`}${bf.days_to_warning != null ? ` · ~${bf.days_to_warning}d to ${bf.warning_threshold_pct}%` : ""}`;
     } else {
-      $("kpiBatterySub").textContent = an.parked_drain_pct !== null && an.parked_drain_pct !== undefined ? `Drain ${an.parked_drain_pct}% / ${an.parked_hours ?? "?"}h` : `Warn ≤ ${warnLvl}%`;
+      $("kpiBatterySub").textContent = an.parked_drain_pct !== null && an.parked_drain_pct !== undefined ? `Drain ${an.parked_drain_pct}% / ${an.parked_hours ?? "?"}h (warn ≤ ${warnLvl}%)` : `Warn ≤ ${warnLvl}%`;
     }
     const arc = $("kpiBatteryArc");
     if (arc) {
@@ -512,71 +581,76 @@ function renderOverview() {
       arc.setAttribute("stroke", battState === "danger" ? "var(--danger)" : battState === "warn" ? "var(--warn)" : battState === "ok" ? "var(--ok)" : "var(--ring-track)");
       if (arc.parentElement) arc.parentElement.dataset.state = battState;
     }
+    const warnDot = $("kpiBatteryWarnDot");
+    if (warnDot) {
+      const cl = Math.max(0, Math.min(100, warnLvl));
+      const ang = ((-90 + (cl / 100) * 360) * Math.PI) / 180;
+      warnDot.setAttribute("cx", (32 + 25 * Math.cos(ang)).toFixed(2));
+      warnDot.setAttribute("cy", (32 + 25 * Math.sin(ang)).toFixed(2));
+    }
 
     // State-aware Home Card C: Security + Location when Parked/Sleeping vs Speed + Cabin when Driving/Idle
+    const dustSub = $("kpiDustSub");
     if (isParked) {
       const unlocked = latest.all_locked === false;
-      const panelOpen = Boolean(latest.trunk_open || latest.hood_open || latest.sunroof_open || latest.any_window_open);
+      const openParts = [
+        latest.any_window_open ? "Window" : null,
+        latest.trunk_open ? "Trunk" : null,
+        latest.hood_open ? "Hood" : null,
+        latest.sunroof_open ? "Sunroof" : null,
+      ].filter(Boolean);
+      const panelOpen = openParts.length > 0;
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Security";
       $("kpiSpeed").textContent = unlocked ? "UNLOCKED" : (latest.all_locked === true ? "Locked" : "Unknown");
       const secTone = unlocked || latest.doors_ok === false
         ? "text-danger"
-        : (panelOpen && latest.all_locked !== true ? "text-warn" : (latest.all_locked === true ? "text-ok" : "text-muted"));
+        : (panelOpen ? "text-warn" : (latest.all_locked === true ? "text-ok" : "text-muted"));
       $("kpiSpeed").className = `text-sm font-semibold tabular-nums mt-0.5 ${secTone}`;
-      $("kpiSpeedSub").textContent = latest.doors_ok === false ? "Door open" : panelOpen ? "Panel / window open" : (latest.doors_ok === true ? "All doors shut" : "Awaiting door state");
+      $("kpiSpeedSub").textContent = latest.doors_ok === false
+        ? "Door open"
+        : panelOpen
+          ? `${openParts.join(" / ")} open`
+          : (latest.doors_ok === true ? "All doors shut" : "Awaiting door state");
       if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Vehicle GPS";
       let locLabel = "No GPS";
-      if (sm.parking?.geofence && !isPrivacyMode()) {
+      if (sm.parking?.geofence && !priv) {
         locLabel = sm.parking.geofence;
-      } else if (sm.parking && sm.parking.lat != null && sm.parking.lon != null && !isPrivacyMode()) {
+      } else if (sm.parking && sm.parking.lat != null && sm.parking.lon != null && !priv) {
         locLabel = resolveParkPlaceLabel(sm.parking.lat, sm.parking.lon);
       } else if (sm.parking) {
         locLabel = "Parked";
       }
       $("kpiDust").textContent = locLabel;
-      $("kpiDust").title = locLabel;
+      $("kpiDust").title = priv ? "" : locLabel;
       const locTs = sm.parking?.location_time;
-      const lagMin = (locTs && latest.vehicle_time)
-        ? Math.round((parseIstMs(latest.vehicle_time) - parseIstMs(locTs)) / 60000)
-        : 0;
-      const isGpsStale = Boolean(locTs) && (lagMin > 30 || stalePin(sm.parking));
-      if (isGpsStale && $("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Last known";
-      $("kpiDustSub").textContent = locTs
-        ? `${relativeAge(locTs)}${isGpsStale ? " · stale" : ""}`
-        : "—";
-      $("kpiDustSub").className = `text-[10px] whitespace-normal ${isGpsStale ? "text-warn" : "text-muted"}`;
-      $("kpiDustSub").title = isGpsStale
-        ? `Last recorded GPS fix: ${locTs} IST. Current position unconfirmed.`
-        : (locTs ? `GPS updated ${locTs}` : "");
-      const locTile = $("kpiLocationTile");
-      if (locTile) {
-        const canOpen = Boolean(sm.parking?.google_maps_url && !isPrivacyMode());
-        locTile.classList.toggle("cursor-pointer", canOpen);
-        locTile.classList.toggle("card-hover", canOpen);
-        if (canOpen) {
-          locTile.setAttribute("role", "button");
-          locTile.setAttribute("tabindex", "0");
-          locTile.setAttribute("aria-label", "Open parked vehicle location in Maps");
-          locTile.onclick = () => $("quickParkMapsBtn")?.click();
-          locTile.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("quickParkMapsBtn")?.click(); } };
+      const vehMs = parseIstMs(latest.vehicle_time);
+      const locMs = parseIstMs(locTs);
+      const parkSinceMs = parseIstMs(sm.parking?.parked_since);
+      const lagMin = (Number.isFinite(vehMs) && Number.isFinite(locMs)) ? Math.round((vehMs - locMs) / 60000) : 0;
+      const vehFresh = Number.isFinite(vehMs) && (Date.now() - vehMs) <= 2 * 3600 * 1000;
+      const sameParkSession = Number.isFinite(locMs) && Number.isFinite(parkSinceMs) && locMs >= parkSinceMs - 30 * 60000 && vehFresh;
+      const isGpsStale = Boolean(locTs) && !sameParkSession && (lagMin > 30 || stalePin(sm.parking));
+      if (isGpsStale && !priv && $("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Last known";
+      if (dustSub) {
+        if (priv) {
+          dustSub.textContent = "Hidden";
+          dustSub.dataset.ageTs = "";
+          dustSub.dataset.ageSuffix = "";
+          dustSub.className = "text-[10px] text-muted";
+          dustSub.title = "";
         } else {
-          locTile.removeAttribute("role");
-          locTile.removeAttribute("tabindex");
-          locTile.removeAttribute("aria-label");
-          locTile.onclick = null;
-          locTile.onkeydown = null;
+          dustSub.dataset.ageTs = locTs || "";
+          dustSub.dataset.ageSuffix = isGpsStale ? " · stale" : "";
+          dustSub.textContent = locTs ? `${relativeAge(locTs)}${isGpsStale ? " · stale" : ""}` : "—";
+          dustSub.className = `text-[10px] whitespace-normal ${isGpsStale ? "text-warn" : "text-muted"}`;
+          dustSub.title = isGpsStale
+            ? `Last recorded GPS fix: ${locTs} IST. Current position unconfirmed.`
+            : (locTs ? `GPS updated ${locTs} IST` : "");
         }
       }
+      setLocationTileInteractive(Boolean(sm.parking?.google_maps_url && !priv));
     } else {
-      const locTile = $("kpiLocationTile");
-      if (locTile) {
-        locTile.classList.remove("cursor-pointer", "card-hover");
-        locTile.removeAttribute("role");
-        locTile.removeAttribute("tabindex");
-        locTile.removeAttribute("aria-label");
-        locTile.onclick = null;
-        locTile.onkeydown = null;
-      }
+      setLocationTileInteractive(false);
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Speed";
       $("kpiSpeed").textContent = fmtSpeed(latest.wheel_speed_kmh ?? (stalePin(latest) ? null : latest.gps_speed_kmh));
       $("kpiSpeed").className = "text-sm font-semibold text-primary tabular-nums mt-0.5";
@@ -584,14 +658,23 @@ function renderOverview() {
       if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Cabin";
       const hvacActive = latest.ignition1 === 1 || latest.driving_ready || (latest.fine_dust_pm !== null && latest.fine_dust_pm > 0);
       $("kpiDust").textContent = hvacActive && latest.fine_dust_pm !== null ? `${latest.fine_dust_pm} PM` : "HVAC Off";
-      $("kpiDustSub").textContent = hvacActive && latest.hvac_temp_c !== null ? `L${latest.fine_dust_level ?? "?"} · ${latest.hvac_temp_c}°C` : "Standby";
-      $("kpiDustSub").className = "text-[10px] text-muted truncate";
-      $("kpiDustSub").title = "";
+      if (dustSub) {
+        dustSub.dataset.ageTs = "";
+        dustSub.dataset.ageSuffix = "";
+        dustSub.textContent = hvacActive && latest.hvac_temp_c !== null ? `L${latest.fine_dust_level ?? "?"} · ${latest.hvac_temp_c}°C` : "Standby";
+        dustSub.className = "text-[10px] text-muted truncate";
+        dustSub.title = "";
+      }
     }
   } else {
+    setLocationTileInteractive(false);
     $("kpiOdo").textContent = "—";
     $("kpiOdoSub").textContent = "Awaiting first telemetry poll";
     $("kpiFuel").textContent = "—";
+    if ($("kpiTankMeter")) {
+      $("kpiTankMeter").setAttribute("aria-valuenow", "0");
+      $("kpiTankMeter").setAttribute("aria-valuetext", "Fuel level unavailable");
+    }
     if ($("kpiFuelLitersTag")) {
       $("kpiFuelLitersTag").textContent = "—";
       $("kpiFuelLitersTag").className = "badge tabular-nums";
@@ -617,9 +700,13 @@ function renderOverview() {
     $("kpiSpeedSub").textContent = "Waiting for vehicle";
     if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Location";
     $("kpiDust").textContent = "No GPS";
-    $("kpiDustSub").textContent = "—";
-    $("kpiDustSub").className = "text-[10px] text-muted truncate";
-    $("kpiDustSub").title = "";
+    if ($("kpiDustSub")) {
+      $("kpiDustSub").dataset.ageTs = "";
+      $("kpiDustSub").dataset.ageSuffix = "";
+      $("kpiDustSub").textContent = "—";
+      $("kpiDustSub").className = "text-[10px] text-muted truncate";
+      $("kpiDustSub").title = "";
+    }
   }
 
   $("homeFuelAvg").textContent = fmtEcon(fStats.weighted_avg_kml);
@@ -651,8 +738,8 @@ function renderOverview() {
   if ($("homeTripCoverage")) {
     const gap = Number(fStats.recovered_gap_km || 0);
     $("homeTripCoverage").textContent = sm.tracked_coverage_pct != null
-      ? `${sm.tracked_coverage_pct}% of odo tracked${gap > 0 ? ` (incl. ${fmtDist(gap, 0)} untracked gap)` : ""}`
-      : "—";
+      ? `All-time: ${sm.tracked_coverage_pct}% of odo tracked${gap > 0 ? ` (incl. ${fmtDist(gap, 0)} gap)` : ""}`
+      : (isBluelinkVeh ? "—" : "Manual vehicle log");
   }
 
   const pal = getChartPalette();
@@ -715,22 +802,35 @@ function renderPriceTrendChart() {
     fill: true,
     tension: 0.25,
     pointRadius: 3.5,
-  }], false, { y: "" });
+  }], false, { y: state.unit === "imperial" ? "₹/gal" : "₹/L" });
 }
 
 function renderMainChart() {
   if (!state.data) return;
   const metric = $("chartMetricSelect").value;
   const range = $("chartRangeSelect").value;
-  let snaps = state.data.snapshots || [];
+  const allSnaps = state.data.snapshots || [];
+  let snaps = allSnaps;
+  const lastSnapTs = allSnaps.length ? allSnaps[allSnaps.length - 1].vehicle_time : null;
   if (range !== "all" && snaps.length) {
     const h = range === "6h" ? 6 : range === "24h" ? 24 : 168;
-    const latestT = parseIstMs(snaps[snaps.length - 1].vehicle_time);
+    const latestT = parseIstMs(lastSnapTs);
     if (Number.isFinite(latestT)) {
       snaps = snaps.filter((s) => {
         const ms = parseIstMs(s.vehicle_time);
         return Number.isFinite(ms) && ms >= latestT - h * 3600 * 1000;
       });
+    }
+  }
+  const metaEl = $("mainChartMeta");
+  if (metaEl) {
+    if (!allSnaps.length) {
+      metaEl.textContent = "";
+    } else {
+      const capNote = allSnaps.length >= 300 && (range === "7d" || range === "all") ? " · capped at last 300 readings" : "";
+      const lastMs = parseIstMs(lastSnapTs);
+      const staleEnd = Number.isFinite(lastMs) && (Date.now() - lastMs) > 60 * 60000 ? ` · ending ${relativeAge(lastSnapTs)}` : "";
+      metaEl.textContent = `(${snaps.length} pts${capNote}${staleEnd})`;
     }
   }
   const emptyEl = $("mainChartEmpty");
@@ -749,7 +849,7 @@ function renderMainChart() {
     { label: "Fuel % (raw)", data: snaps.map((s) => s.fuel_pct), borderColor: pal.muted, borderDash: [3, 3], pointRadius: 0, yAxisID: "y" },
     { label: state.unit === "imperial" ? "Range (mi)" : "Range (km)", data: snaps.map((s) => s.range_km != null ? Number((s.range_km * distMul).toFixed(0)) : null), borderColor: pal.accent, tension: 0.3, yAxisID: "y1", pointRadius: 1.5 },
   ] : metric === "odometer" ? [{ label: state.unit === "imperial" ? "Odometer (mi)" : "Odometer (km)", data: snaps.map((s) => s.odometer_km != null ? Number((s.odometer_km * distMul).toFixed(1)) : null), borderColor: pal.accent, fill: true, backgroundColor: pal.accentSoft }]
-    : metric === "battery" ? [{ label: "12V %", data: snaps.map((s) => s.battery_12v_pct), borderColor: pal.warn, fill: true, backgroundColor: pal.accentSoft }]
+    : metric === "battery" ? [{ label: "12V %", data: snaps.map((s) => s.battery_12v_pct), borderColor: pal.warn, fill: true, backgroundColor: pal.warnSoft }]
     : metric === "efficiency" ? [
       { label: "Drive", data: snaps.map((s) => s.avg_drive_kml != null ? Number((s.avg_drive_kml * econMul).toFixed(1)) : null), borderColor: pal.ok },
       { label: "Refuel", data: snaps.map((s) => s.avg_refuel_kml != null ? Number((s.avg_refuel_kml * econMul).toFixed(1)) : null), borderColor: pal.accent },
@@ -2113,6 +2213,7 @@ function applyDashboard(payload, fromRead = false, sample = false) {
   if (state.data?.feature_flags?.external_location !== payload.feature_flags?.external_location) clearLocationMaps();
   document.documentElement.classList.toggle("location-private", isPrivacyMode());
   state.data = payload; if (!sample) lastRealDashboard = payload;
+  $("homeEmptyRetry")?.classList.add("hidden");
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
     link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
   });
@@ -2311,29 +2412,45 @@ function wireEvents() {
     syncSidebarBtn();
   });
 
-  // Freshness popover
-  $("freshnessTrigger")?.addEventListener("click", (e) => {
+  // Freshness popover (shared by desktop pill and mobile sync strip)
+  const closeFreshness = () => {
+    const pop = $("freshnessPopover");
+    if (!pop) return;
+    pop.classList.add("hidden");
+    pop.classList.remove("is-mobile-open");
+    $("freshnessTrigger")?.setAttribute("aria-expanded", "false");
+    $("mobileSync")?.setAttribute("aria-expanded", "false");
+  };
+  const toggleFreshness = (e, fromMobile) => {
     e.stopPropagation();
     const pop = $("freshnessPopover");
     if (!pop) return;
-    const open = pop.classList.toggle("hidden");
-    $("freshnessTrigger").setAttribute("aria-expanded", String(!open));
-  });
+    const willOpen = pop.classList.contains("hidden");
+    if (!willOpen) { closeFreshness(); return; }
+    pop.classList.toggle("is-mobile-open", fromMobile);
+    if (!fromMobile && $("freshnessTrigger")) {
+      const hdr = $("freshnessTrigger").closest(".cmd-bar");
+      if (hdr) {
+        const left = Math.max(12, $("freshnessTrigger").getBoundingClientRect().left - hdr.getBoundingClientRect().left);
+        pop.style.left = `${left}px`;
+      }
+    } else {
+      pop.style.left = "";
+    }
+    pop.classList.remove("hidden");
+    $("freshnessTrigger")?.setAttribute("aria-expanded", String(!fromMobile));
+    $("mobileSync")?.setAttribute("aria-expanded", String(fromMobile));
+  };
+  $("freshnessTrigger")?.addEventListener("click", (e) => toggleFreshness(e, false));
+  $("mobileSync")?.addEventListener("click", (e) => toggleFreshness(e, true));
   document.addEventListener("click", (e) => {
     const pop = $("freshnessPopover");
-    if (pop && !pop.classList.contains("hidden") && !pop.contains(e.target) && !$("freshnessTrigger")?.contains(e.target)) {
-      pop.classList.add("hidden");
-      $("freshnessTrigger")?.setAttribute("aria-expanded", "false");
+    if (pop && !pop.classList.contains("hidden") && !pop.contains(e.target) && !$("freshnessTrigger")?.contains(e.target) && !$("mobileSync")?.contains(e.target)) {
+      closeFreshness();
     }
   });
   $("yirBannerCard")?.addEventListener("click", (e) => {
     if (!e.target.closest("button")) switchTab("reports");
-  });
-  $("yirBannerCard")?.addEventListener("keydown", (e) => {
-    if ((e.key === "Enter" || e.key === " ") && !e.target.closest("button")) {
-      e.preventDefault();
-      switchTab("reports");
-    }
   });
 
   // Mobile More Drawer
@@ -2633,6 +2750,8 @@ function wireEvents() {
 
   $("openAddRefuelBtn").onclick = () => openRefuelModal(null, false);
   $("quickAddFuelBtn")?.addEventListener("click", () => openRefuelModal(null, false));
+  $("quickAddTripBtn")?.addEventListener("click", () => openAddTripModal());
+  $("homeRetryBtn")?.addEventListener("click", () => fetchDashboard(true));
   $("saveParkHomeBtn")?.addEventListener("click", async () => {
     if (demoMode) return showToast("Exit Demo Mode to save your real Home location.", "info");
     const pk = state.data?.smart?.parking;
@@ -3397,14 +3516,16 @@ function wireEvents() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openCmd(); return; }
     if (e.key === "Escape") {
       ["cmdModal", "rawModal", "trashModal", "settingsModal", "refuelModal", "tripModal", "vehicleModal", "onboardingModal", "wakeConfirmModal", "moreDrawer", "freshnessPopover"].forEach((id) => $(id)?.classList.add("hidden"));
+      $("freshnessPopover")?.classList.remove("is-mobile-open");
       $("freshnessTrigger")?.setAttribute("aria-expanded", "false");
+      $("mobileSync")?.setAttribute("aria-expanded", "false");
       return;
     }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === "r") { e.preventDefault(); $("refreshCachedBtn")?.click(); }
     else if (k === "p") { e.preventDefault(); togglePrivacy(); }
-    else if (k === "t") { e.preventDefault(); cycleTheme(); showToast("Theme switched.", "info"); }
+    else if (k === "t") { e.preventDefault(); cycleTheme(); showToast("Theme updated.", "info"); }
     else if (k === "f") { e.preventDefault(); openRefuelModal(null, false); }
     else if (e.key === "/") {
       e.preventDefault();

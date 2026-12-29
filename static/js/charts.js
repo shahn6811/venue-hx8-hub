@@ -63,7 +63,7 @@ export function renderLineChart(key, canvasId, labels, datasets, dualAxis = fals
         color: pal.muted,
         font: { size: 10.5 },
         padding: 6,
-        callback: yUnit ? (v) => `${v}${yUnit}` : undefined,
+        callback: yUnit ? (v) => (yUnit.startsWith("₹") ? `₹${v}${yUnit.slice(1)}` : `${v}${yUnit}`) : undefined,
       },
       grid: { color: pal.grid, drawTicks: false },
       border: { display: false },
