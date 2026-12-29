@@ -11,10 +11,15 @@
       el.textContent = data ? "Waiting for a recorded location" : "Map hidden";
       return;
     }
+    if (map && map.onlineTiles !== !!data.external_location) {
+      render(null);
+    }
     if (!map) {
       el.textContent = "";
       map = L.map(el, { attributionControl: true, scrollWheelZoom: false });
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      map.onlineTiles = !!data.external_location;
+      if (!map.onlineTiles) map.attributionControl.addAttribution("Local view · online maps off");
+      if (map.onlineTiles) L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         attribution: "© OpenStreetMap contributors",
         maxZoom: 18,
       }).addTo(map);

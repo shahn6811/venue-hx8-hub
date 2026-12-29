@@ -44,13 +44,13 @@ from smart_features import (
     build_service_brief,
     compute_trip_plan,
     compute_trip_split,
-    evaluate_valet_rules,
+    evaluate_valet_rules, can_anchor,
     parse_fastag_sms,
     parse_receipt_text,
     render_service_brief_html,
 )
 from itsdangerous import BadData, URLSafeTimedSerializer
-from hybrid_gps import read_track, save_points
+from hybrid_gps import read_track, save_points, prune_tracks
 from telemetry_store import TelemetryStore
 from time_utils import IST
 from vault_store import CarSuperAppStore
@@ -167,6 +167,7 @@ _MAGIC_SIGNATURES = {
 
 
 def start_background_services() -> None:
+    prune_tracks(db_mgr)
     db_mgr.maybe_daily_backup(keep_days=30)
     db_mgr.maybe_weekly_zip_backup(keep_weeks=12)
     if (
@@ -445,7 +446,7 @@ def _security_guard():
 
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
     token = os.environ.get("VENUE_API_TOKEN", API_TOKEN).strip()
-    if path.startswith("/api/tracking"):
+    if path.startswith("/api/tracking") or path == "/api/phone-history":
         if not passcode and not token and (os.environ.get("VERCEL") or not _is_loopback(request.remote_addr or "")):
             return jsonify(error="Protect the hub before sharing phone trips."), 403
     ticket = request.headers.get("X-Phone-Upload", "")
@@ -470,6 +471,9 @@ def _security_guard():
             return jsonify({"error": "Unauthorized — provide valid Bearer token."}), 401
     elif not token and not passcode and not _is_loopback(request.remote_addr or "") and path in _ADMIN_API_PATHS:
         return jsonify({"error": "Set VENUE_API_TOKEN before invoking admin/backup endpoints from non-loopback clients."}), 403
+
+    if path.startswith("/api/tracking") and not get_feature_flags(store.get_runtime_meta)["hybrid_gps"]:
+        return jsonify(error="Phone trips are disabled in Features."), 403
 
     if request.method in _UNSAFE_METHODS:
         sfs = (request.headers.get("Sec-Fetch-Site") or "").lower()
@@ -803,6 +807,8 @@ def index():
 
 @app.get("/phone-gps")
 def phone_gps_page():
+    if not get_feature_flags(store.get_runtime_meta)["hybrid_gps"]:
+        return redirect("/")
     return render_template("phone_gps.html")
 
 
@@ -921,6 +927,8 @@ def api_geocode():
         lat, lon = _validate_lat_lon(body["lat"], body["lon"])
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
+    if not get_feature_flags(store.get_runtime_meta)["external_location"]:
+        return jsonify(place_name=None)
     return jsonify(vault.reverse_geocode(lat, lon))
 
 
@@ -938,6 +946,11 @@ def api_poll():
     scheduled = body.get("scheduled", False)
     if scheduled and force:
         return jsonify({"error": "Scheduled polls must use cached status."}), 400
+    if scheduled:
+        try:
+            prune_tracks(db_mgr)
+        except Exception:
+            logger.warning("Phone history cleanup deferred")
     result = poller.poll_once(force=force, refresh_maintenance=refresh_maint, scheduled=scheduled)
     if scheduled:
         # Never send personal dashboard fields to a scheduled job.
@@ -1053,7 +1066,7 @@ def api_journey_road_route(journey_id: int):
     if not detail:
         return jsonify({"error": "Journey not found."}), 404
     pts = [(p["lat"], p["lon"]) for p in (detail.get("points") or []) if p.get("lat") is not None and p.get("lon") is not None]
-    if len(pts) < 2:
+    if len(pts) < 2 or not get_feature_flags(store.get_runtime_meta)["external_location"]:
         return jsonify({"points": [[p[0], p[1]] for p in pts], "estimated": False})
     try:
         return jsonify(fetch_osrm_road_route(pts))
@@ -1078,6 +1091,16 @@ def tracking_permit():
     return jsonify(permit=_phone_signer().dumps({"exp": expires, "jti": jti}), expires=expires)
 
 
+@app.delete("/api/phone-history")
+def delete_phone_history():
+    if _json_dict().get("confirm") != "delete-phone-history":
+        return jsonify(error="Confirm deletion of shared phone history."), 400
+    with db_mgr._lock, db_mgr.connect() as conn:
+        conn.execute("DELETE FROM phone_fixes")
+        conn.execute("DELETE FROM legacy_phone_points")
+    return jsonify(ok=True)
+
+
 @app.route("/api/tracking", methods=["GET", "POST"])
 def hybrid_tracking():
     try:
@@ -1085,13 +1108,16 @@ def hybrid_tracking():
             if (request.content_length or 0) > 32768:
                 return jsonify(error="Phone batch too large."), 413
             return jsonify(save_points(db_mgr, _json_dict().get("points")))
-        return jsonify(read_track(db_mgr, request.args.get("trip")))
+        return jsonify(**read_track(db_mgr, request.args.get("trip"), _int_arg("offset", 0, 0, 100000)),
+                       external_location=get_feature_flags(store.get_runtime_meta)["external_location"])
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
 
 
 @app.post("/api/location/push")
 def api_location_push():
+    if os.environ.get("VENUE_LEGACY_PHONE_UPLOAD") != "1":
+        return jsonify(error="Legacy location uploads disabled"), 403
     body = _json_dict()
     if body.get("lat") is None or body.get("lon") is None:
         return jsonify({"error": "lat and lon are required."}), 400
@@ -1528,6 +1554,10 @@ def api_stations_on_route():
 @app.post("/api/geofences")
 def api_geofence_create():
     body = _json_dict()
+    if str(body.get("name", "")).strip().casefold() == "home":
+        latest = store.get_dashboard_payload(limit_snapshots=1, light=True)["latest"]
+        if not can_anchor(latest) or (body.get("lat"), body.get("lon")) != (latest["lat"], latest["lon"]):
+            return jsonify(error="Confirm a fresh, parked vehicle position before saving Home."), 409
     try:
         return jsonify({"geofence": fuelio.save_geofence(body, operation=g.operation), "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
@@ -1914,16 +1944,18 @@ def api_valet_toggle():
             rad_m = max(100, min(10000, int(body.get("radius_m") if body.get("radius_m") not in (None, "") else 500)))
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
-        if latest.get("lat") is None or latest.get("lon") is None:
-            warning = "No GPS fix available yet — geofence breach checks will stay inactive until car GPS updates."
+        anchored = can_anchor(latest)
+        if not anchored:
+            warning = "Waiting for fresh parked GPS. The first confirmed parked fix will set the boundary."
         cfg = {
             "enabled": True,
             "max_speed_kmh": max_spd,
             "radius_m": rad_m,
-            "anchor_lat": latest.get("lat"),
-            "anchor_lon": latest.get("lon"),
+            "gps_state": "Waiting for fresh GPS" if anchored else "Awaiting parked GPS",
+            "anchor_lat": latest.get("lat") if anchored else None,
+            "anchor_lon": latest.get("lon") if anchored else None,
             "anchor_odo_km": latest.get("odometer_km"),
-            "started_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
+            "started_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
             "max_seen_speed": 0.0,
             "distance_driven_km": 0.0,
             "last_distance_m": 0,

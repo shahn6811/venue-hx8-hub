@@ -1,5 +1,14 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const scheme = matchMedia("(prefers-color-scheme: light)");
+  function theme() {
+    const mode = localStorage.getItem("venue_theme") || "dark";
+    const light = mode === "light" || (mode === "system" && scheme.matches);
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+    document.querySelector('meta[name="theme-color"]').content = light ? "#f6f7f9" : "#0c1018";
+  }
+  theme();
+  scheme.addEventListener("change", theme);
   const detector = window.TripDetector;
   const state = detector.reset();
   const key = "phone-trip-outbox-v1";
@@ -12,7 +21,11 @@
     blocked = false,
     generation = 0;
   const signout = localStorage.getItem("hub-signout") || "";
-  let masked = localStorage.getItem("venue_privacy") === "1";
+  let offset = 0;
+  let masked = localStorage.getItem("venue_privacy") === "1" || sessionStorage.getItem("gps-hidden") === "1";
+  let uploadController;
+  let activeBatch = [];
+  let single = false;
   const stamp = (t) =>
     new Date(t).toLocaleString("en-IN", {
       day: "numeric",
@@ -33,13 +46,15 @@
     } catch {
       $("error").textContent = "Storage unavailable. Keep this tab open to retry.";
     }
-    $("queue").textContent = queue.length ? queue.length + " unsent · retrying in this tab" : "";
+    $("queue").textContent = queue.length ? queue.length + (masked ? " unsent · paused until shown" : " unsent · retrying in this tab") : "";
     $("discard").hidden = !queue.length || !!mode;
   }
   function append(events) {
     queue.push(...events);
-    if (queue.length > 720) {
-      queue = queue.slice(-720);
+    // In-flight samples have their own allowance until the server replies.
+    const excess = queue.length - activeBatch.length - 720;
+    if (excess > 0) {
+      queue.splice(activeBatch.length, excess);
       $("error").textContent = "Offline buffer full. Only the latest 720 fixes are retained.";
     }
     save();
@@ -84,6 +99,8 @@
     mode = "";
     const last = detector.finish(state);
     if (discard) {
+      uploadController?.abort();
+      activeBatch = [];
       generation++;
       queue = [];
     } else append(last);
@@ -95,7 +112,7 @@
     stop(true);
     clearViewer();
     $("network").textContent = "Signed out";
-    $("error").textContent = "Sign in and reopen Hybrid GPS.";
+    $("error").textContent = "Check sign-in and the phone trips switch in Features.";
   }
   async function flush() {
     if ((localStorage.getItem("hub-signout") || "") !== signout) return signOut();
@@ -104,27 +121,36 @@
     const token = generation;
     try {
       while (queue.length && token === generation && !masked) {
-        const batch = queue.slice(0, 60);
+        const batch = activeBatch = queue.slice(0, single ? 1 : 60);
+        uploadController = new AbortController();
         const r = await fetch("/api/tracking", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ points: batch }),
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.any([uploadController.signal, AbortSignal.timeout(15000)]),
         });
         if (token !== generation) return;
         if ([401, 403].includes(r.status)) return signOut();
-        if (!r.ok || (await r.json()).accepted !== batch.length) {
-          if (r.status === 400)
-            $("error").textContent = "Invalid batch. Check your clock or discard unsent fixes.";
-          break;
+        if (r.status === 400 && batch.length > 1) {
+          single = true;
+          continue;
         }
-        queue.splice(0, batch.length);
+        if (r.status === 400) {
+          $("error").textContent = "Skipped an invalid or expired fix. Check your phone clock.";
+        } else if (!r.ok || (await r.json()).accepted !== batch.length) break;
+        if (token !== generation) return;
+        const sent = new Set(batch);
+        queue = queue.filter(point => !sent.has(point));
+        single = false;
+        activeBatch = [];
         save();
       }
       if (!queue.length) void refresh();
     } catch {
-      $("network").textContent = "Offline";
+      if (!masked && !blocked) $("network").textContent = "Offline";
     } finally {
+      activeBatch = [];
+      if (queue.length > 720) append([]);
       sending = false;
     }
   }
@@ -139,6 +165,7 @@
   }
   function enable(auto) {
     if (mode || masked || blocked) return;
+    offset = 0;
     $("trips").value = "";
     void refresh();
     if (!navigator.geolocation || !window.isSecureContext) {
@@ -188,17 +215,22 @@
   async function refresh() {
     if (masked || blocked || document.hidden || reading) return;
     reading = true;
+    const page = offset;
     const selected = $("trips").value;
     const token = generation;
     try {
-      const r = await fetch("/api/tracking" + (selected ? "?trip=" + encodeURIComponent(selected) : ""), {
+      const r = await fetch("/api/tracking?offset=" + page + (selected ? "&trip=" + encodeURIComponent(selected) : ""), {
         cache: "no-store",
         signal: AbortSignal.timeout(12000),
       });
       if ([401, 403].includes(r.status)) return signOut();
       if (!r.ok) throw Error();
       const data = await r.json();
-      if (masked || blocked || token !== generation || selected !== $("trips").value) return;
+      if (masked || blocked || token !== generation || page !== offset || selected !== $("trips").value) return;
+      $("older").disabled = !data.more;
+      $("newer").disabled = !offset;
+      $("fit").disabled = !data.vehicle && !data.route.length;
+      $("fit").textContent = selected || offset ? "Fit route" : "Fit both pins";
       const trip = data.current;
       const pin = data.route.at(-1);
       $("network").textContent = "Synced · " + new Date().toLocaleTimeString();
@@ -212,11 +244,11 @@
             " m"
           : "No phone trip";
       $("vehicle").textContent = data.vehicle
-        ? "Last fix · " + data.vehicle.location_time + " IST"
-        : "No vehicle fix";
+        ? (data.now - Date.parse(data.vehicle.location_time.replace(" ", "T") + "+05:30") > 1800000 ? "Stale · " : "Vehicle GPS · ") + data.vehicle.location_time + " IST"
+        : selected || offset ? "Hidden in history" : "No vehicle fix";
       $("trips").disabled = false;
       $("trips").replaceChildren(
-        new Option("Follow latest", ""),
+        new Option(offset ? "First on this page" : "Follow latest", ""),
         ...data.trips.map(
           (t) => new Option(stamp(t.start) + " · " + t.state + " · " + t.fixes + " fixes", t.trip),
         ),
@@ -231,19 +263,44 @@
       }
     } finally {
       reading = false;
-      if (!masked && !blocked && selected !== $("trips").value) void refresh();
+      if (!masked && !blocked && (page !== offset || selected !== $("trips").value)) void refresh();
     }
   }
   function mask(on) {
     masked = on;
+    sessionStorage.setItem("gps-hidden", on ? "1" : "0");
+    $("older").hidden = $("newer").hidden = $("erase").hidden = on;
+    $("fit").disabled = on;
     if (masked) {
+      uploadController?.abort();
+      generation++;
       stop();
       clearViewer();
       $("network").textContent = "Private";
-    } else void refresh();
+    } else { void refresh(); void flush(); }
     ui();
   }
-  $("enable").onclick = () => enable(true);
+  $("older").onclick = () => { offset += 20; $("trips").value = ""; $("trips").onchange(); };
+  $("newer").onclick = () => { offset = Math.max(0, offset - 20); $("trips").value = ""; $("trips").onchange(); };
+  $("erase").onclick = async () => {
+    if (mode || queue.length) {
+      $("error").textContent = "Stop recording and sync or discard pending fixes first.";
+      return;
+    }
+    if (!confirm("Delete all shared phone history for everyone? Other devices may still upload queued trips. Backups are unchanged.")) return;
+    try {
+      const response = await fetch("/api/phone-history", {method:"DELETE", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({confirm:"delete-phone-history"})});
+      if (!response.ok) throw Error();
+      generation++;
+      clearViewer();
+      offset = 0;
+      void refresh();
+    } catch { $("error").textContent = "Could not delete phone history."; }
+  };
+  $("enable").onclick = () => {
+    if (confirm("Are you in the Venue? Detection follows this phone even on other journeys. Stop tracking before switching vehicles.")) enable(true);
+  };
   $("manual").onclick = () => enable(false);
   $("stop").onclick = () => stop();
   $("finish").onclick = () => {
@@ -269,8 +326,9 @@
     mask(!masked);
   };
   window.addEventListener("storage", (e) => {
+    if (e.key === "venue_theme") theme();
     if (e.key === "hub-signout") signOut();
-    if (e.key === "venue_privacy") mask(e.newValue === "1");
+    if (e.key === "venue_privacy" && e.newValue === "1") mask(true);
   });
   window.addEventListener("online", () => {
     void flush();
@@ -302,6 +360,10 @@
       void keepScreenOn();
     }
   });
+  const badge = $("network");
+  new MutationObserver(() => {
+    badge.dataset.state = badge.textContent.startsWith("Synced") ? "ok" : badge.textContent === "Offline" ? "error" : "paused";
+  }).observe(badge, {childList:true});
   mask(masked);
   setInterval(tick, 8000);
 })();

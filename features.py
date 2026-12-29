@@ -8,6 +8,12 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List
 
 FEATURE_REGISTRY: List[Dict[str, Any]] = [
+    {"key": "hybrid_gps", "label": "Optional phone trips", "group": "System",
+     "description": "Allow separate phone routes. Recording requires consent. Turning off stops uploads and preserves saved history.",
+     "default": False, "applies_to": "Both"},
+    {"key": "external_location", "label": "Online maps and place names", "group": "System",
+     "description": "Send map areas, parking coordinates and sparse routes to OpenStreetMap, Nominatim and OSRM. Leave off for local viewing.",
+     "default": False, "applies_to": "Both"},
     {
         "key": "smart_insights",
         "label": "Smart Insights",

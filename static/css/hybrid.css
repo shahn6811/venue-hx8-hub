@@ -118,7 +118,7 @@ select {
   border-radius: 10px;
   background: #1b2230;
   cursor: pointer;
-  min-height: 42px;
+  min-height: 44px;
 }
 button:disabled {
   opacity: 0.45;
@@ -238,3 +238,17 @@ select {
     display: none;
   }
 }
+
+#network[data-state="error"] { color:#ffb3b9; background:#441f2c }
+#network[data-state="paused"], #network:not([data-state]) { color:#ffd597; background:#412e16 }
+:root[data-theme="light"] { color-scheme:light; color:#172031; background:#f6f7f9 }
+[data-theme="light"] .panel { background:white; border-color:#d9deea }
+[data-theme="light"] :is(.legend span,label,p,header span,.eyebrow) { color:#47536a }
+[data-theme="light"] a { color:#373bb3 }
+[data-theme="light"] button:not(.primary,.stop), [data-theme="light"] select { background:#eef1fc; border-color:#c3cde1 }
+[data-theme="light"] :is(#queue,#error) { color:#952f23 }
+[data-theme="light"] #trackMap { background:#eef1fc; color:#414d66 }
+header a { display:flex; align-items:center; min-height:44px }
+.row,header,.title { flex-wrap:wrap }
+.legend div,.layout>* { min-width:0 }
+[hidden] {display:none !important}

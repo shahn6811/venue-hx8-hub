@@ -3,7 +3,7 @@ import { cycleTheme, initTheme, onThemeChange } from "./theme.js";
 import { initPWA } from "./pwa.js";
 import { smartWrite, confirmQueueRemoval } from "./offline-queue.js";
 import { destroyChart, renderBarChart, renderDonutChart, renderLineChart } from "./charts.js";
-import { invalidateMap, renderFuelMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
+import { onlineMaps, clearLocationMaps, invalidateMap, renderFuelMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
 import { loadAndRenderTimeline } from "./timeline.js";
 import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
@@ -144,7 +144,6 @@ function enterDemoMode() {
 
 function exitDemoMode() {
   changeMode(false);
-  document.querySelectorAll('a[href="/phone-gps"]').forEach(link => link.hidden = false);
   $("demoRibbon")?.classList.add("hidden");
   hideBanner();
   fetchDashboard();
@@ -370,10 +369,15 @@ function renderTankSegments(pct) {
 const _parkGeoCache = {};
 const _parkGeoPending = new Set();
 
+function stalePin(pin) {
+  const age = Date.now() - parseIstMs(pin?.location_time);
+  return !Number.isFinite(age) || age < -300000 || age > 1800000;
+}
+
 function resolveParkPlaceLabel(lat, lon) {
   const key = `${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
   if (_parkGeoCache[key]) return _parkGeoCache[key];
-  if (!demoMode && navigator.onLine && !_parkGeoPending.has(key)) {
+  if (onlineMaps() && !demoMode && navigator.onLine && !_parkGeoPending.has(key)) {
     _parkGeoPending.add(key);
     fetch("/api/geocode", {
       method: "POST",
@@ -384,7 +388,9 @@ function resolveParkPlaceLabel(lat, lon) {
       .then((j) => {
         if (j?.place_name) {
           _parkGeoCache[key] = j.place_name;
-          if ($("kpiDust") && $("kpiCtx2Label")?.textContent === "Location" && !isPrivacyMode()) {
+          const pin = state.data?.smart?.parking;
+          if (onlineMaps() && !demoMode && pin?.is_parked && !pin.geofence &&
+              pin.lat === lat && pin.lon === lon && $("kpiDust")) {
             $("kpiDust").textContent = j.place_name;
           }
         }
@@ -414,7 +420,7 @@ function renderOverview() {
     parkBtn.classList.toggle("hidden", !showPark);
     if (showPark) {
       parkBtn.href = sm.parking.google_maps_url;
-      parkBtn.textContent = "Last vehicle pin →";
+      parkBtn.textContent = `Vehicle location · ${relativeAge(sm.parking.location_time)}${stalePin(sm.parking) ? " · stale" : ""} →`;
       parkBtn.title = sm.parking.location_time ? "Vehicle GPS · " + sm.parking.location_time + " IST" : "Time unknown";
     }
     else { parkBtn.removeAttribute("href"); parkBtn.removeAttribute("title"); }
@@ -484,7 +490,7 @@ function renderOverview() {
       const lagMin = (locTs && latest.vehicle_time)
         ? Math.round((parseIstMs(latest.vehicle_time) - parseIstMs(locTs)) / 60000)
         : 0;
-      const isGpsStale = Boolean(locTs) && (lagMin > 30 || Date.now() - parseIstMs(locTs) > 1800000);
+      const isGpsStale = Boolean(locTs) && (lagMin > 30 || stalePin(sm.parking));
       if (isGpsStale && $("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Last known";
       $("kpiDustSub").textContent = locTs
         ? `${relativeAge(locTs)}${isGpsStale ? " · stale" : ""}`
@@ -495,7 +501,7 @@ function renderOverview() {
         : (locTs ? `GPS updated ${locTs}` : "");
     } else {
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Speed";
-      $("kpiSpeed").textContent = fmtSpeed(latest.wheel_speed_kmh ?? latest.gps_speed_kmh ?? 0);
+      $("kpiSpeed").textContent = fmtSpeed(latest.wheel_speed_kmh ?? (stalePin(latest) ? null : latest.gps_speed_kmh));
       $("kpiSpeed").className = "text-sm font-semibold text-primary tabular-nums mt-0.5";
       $("kpiSpeedSub").textContent = `Mode: ${latest.driving_mode || "—"}`;
       if ($("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Cabin";
@@ -714,11 +720,12 @@ function renderSmart() {
   const pk = sm.parking;
   $("smParkState").textContent = pk ? (pk.geofence && !isPrivacyMode() ? `At ${pk.geofence}` : pk.is_parked ? "Parked" : "Moving") : "No GPS";
   const lockTxt = pk ? (pk.locked === false ? "Unlocked" : (pk.locked === true ? "Locked" : "Lock unknown")) : "—";
-  $("smParkSub").textContent = pk ? `Last vehicle fix · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}` : "—";
+  $("smParkSub").textContent = pk && !isPrivacyMode() ? `${stalePin(pk) ? "Stale" : "Vehicle GPS"} · ${relativeAge(pk.location_time)} · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}` : "—";
+  $("smParkMapLink").textContent = stalePin(pk) ? "Review last vehicle location" : "Vehicle location →";
   $("smParkMapLink").classList.toggle("hidden", !pk || isPrivacyMode());
   if (pk && !isPrivacyMode()) $("smParkMapLink").href = pk.google_maps_url;
   else $("smParkMapLink").removeAttribute("href");
-  $("saveParkHomeBtn")?.classList.toggle("hidden", !(pk && pk.lat != null && pk.lon != null && !(state.data.geofences || []).length && !isPrivacyMode()));
+  $("saveParkHomeBtn")?.classList.toggle("hidden", !(pk?.is_parked && !stalePin(pk) && !stalePin({location_time: state.data.latest?.vehicle_time}) && pk.lat != null && pk.lon != null && !(state.data.geofences || []).length && !isPrivacyMode()));
 
   const fa = sm.fetch_audit || {};
   const w24 = Number(fa.modem_wake_calls_24h ?? 0);
@@ -819,7 +826,7 @@ function renderSmart() {
       <div class="text-right tabular-nums"><div class="text-primary font-semibold">${esc(m.est_due_date || "—")}</div><div class="text-[11px] text-muted">${m.est_days_left != null ? "~" + m.est_days_left + "d" : ""}</div></div>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No active service schedules yet.</div>';
 
-  const gfs = state.data.geofences || [];
+  const gfs = isPrivacyMode() ? [] : state.data.geofences || [];
   $("smGeofenceList").innerHTML = gfs.length
     ? gfs.map((g) => `<div class="card-subtle px-3 py-2 flex justify-between items-center"><span class="text-primary font-medium">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button></div>`).join("")
     : '<div class="text-muted py-2">No saved places yet.</div>';
@@ -1155,7 +1162,12 @@ function renderMonthlyTripsChart() {
 }
 
 async function loadTripDetail(id, source = "bluelink") {
-  state.selectedTrip = { id, source };
+  const selection = state.selectedTrip = { id, source };
+  stopPlayback();
+  currentRoutePoints = [];
+  $("journeyDetailPanel").classList.add("hidden");
+  $("playbackBar").classList.add("hidden");
+  $("journeyExportLinks").classList.add("hidden");
   renderTrips();
   let j;
   try {
@@ -1167,9 +1179,10 @@ async function loadTripDetail(id, source = "bluelink") {
     showToast("Network error while loading trip details.", "danger");
     return;
   }
+  if (selection !== state.selectedTrip) return;
   $("journeyDetailEmpty").classList.add("hidden");
   $("journeyDetailPanel").classList.remove("hidden");
-  $("journeyExportLinks").classList.remove("hidden");
+  $("journeyExportLinks").classList.toggle("hidden", isPrivacyMode());
   $("journeyExportGpx").classList.toggle("hidden", source !== "bluelink");
   $("journeyExportGpx").href = `/api/journeys/${id}/export.gpx`;
   $("journeyExportJson").href = `/api/journeys/${id}/export.json?source=${encodeURIComponent(source)}`;
@@ -1190,13 +1203,15 @@ async function loadTripDetail(id, source = "bluelink") {
   currentTripSnaps = j.snapshots || [];
   $("journeySnapshotsWrap").classList.toggle("hidden", !currentTripSnaps.length);
   $("journeySnapshotsMini").innerHTML = currentTripSnaps.map((s) => `<div class="card-subtle px-2.5 py-1.5 flex justify-between"><span>${esc(String(s.vehicle_time || "").slice(11))}</span><span>${fmtDist(s.odometer_km, 1)}</span><span>${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}%</span><span>${fmtSpeed(s.wheel_speed_kmh ?? 0)}</span></div>`).join("");
-  currentRoutePoints = await renderJourneyPlaybackMap(id, source, j.points || [], (pts, est) => {
+  const renderedPoints = await renderJourneyPlaybackMap(id, source, j.points || [], (pts, est) => {
+    if (selection !== state.selectedTrip || isPrivacyMode()) return;
     const pb = $("playbackBar");
     pb.classList.toggle("hidden", pts.length < 2);
     $("playSlider").max = Math.max(0, pts.length - 1);
     $("playSlider").value = 0;
     $("playStatusLabel").textContent = est ? "Estimated road route" : `${pts.length} GPS pts`;
   });
+  if (selection === state.selectedTrip && !isPrivacyMode()) currentRoutePoints = renderedPoints;
 }
 
 function renderVault() {
@@ -1622,7 +1637,12 @@ function applyDashboard(payload, fromRead = false, sample = false) {
     dashboardSeq += 1;
   }
   if (!demoMode && payload.active_vehicle_id != null) state.vehicleId = String(payload.active_vehicle_id);
+  if (state.data?.feature_flags?.external_location !== payload.feature_flags?.external_location) clearLocationMaps();
+  document.documentElement.classList.toggle("location-private", isPrivacyMode());
   state.data = payload;
+  document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
+    link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
+  });
   if (!state.calcSeeded && payload.fuelio?.stats?.weighted_avg_kml) {
     $("calcEff").value = payload.fuelio.stats.weighted_avg_kml;
     if (payload.fuelio.stats.last_fuel_price) $("calcPrice").value = payload.fuelio.stats.last_fuel_price;
@@ -1885,10 +1905,34 @@ function wireEvents() {
   const togglePrivacy = () => {
     const next = !isPrivacyMode();
     setPrivacyMode(next);
+    $("homePreview").close();
+    clearLocationMaps();
+    currentRoutePoints = [];
+    $("playbackBar").classList.add("hidden");
+    $("journeyExportLinks").classList.add("hidden");
+    $("osmResultsBox").classList.add("hidden");
     syncPrivacyUI();
     if (state.data) applyDashboard(state.data, false, demoMode);
     showToast(next ? "Privacy Mode ON — plates, GPS & stations masked." : "Privacy Mode OFF.", next ? "info" : "success");
   };
+  window.addEventListener("storage", event => {
+    if (event.key === "venue_privacy") {
+      $("homePreview").close();
+      clearLocationMaps();
+      currentRoutePoints = [];
+      for (const id of ["playbackBar", "journeyExportLinks", "osmResultsBox"]) $(id).classList.add("hidden");
+      syncPrivacyUI();
+      if (state.data) applyDashboard(state.data, false, demoMode);
+    }
+  });
+  for (const id of ["quickParkMapsBtn", "smParkMapLink"]) {
+    $(id).onclick = event => {
+      const pin = state.data?.smart?.parking;
+      if (isPrivacyMode() || !pin || demoMode || (stalePin(pin) &&
+          !confirm(`Vehicle location is unconfirmed. Last observed ${pin.location_time || "at an unknown time"} IST. Open this saved pin in Maps?`)))
+        event.preventDefault();
+    };
+  }
   $("privacyToggleBtn").onclick = togglePrivacy;
   $("disablePrivacyQuickBtn")?.addEventListener("click", togglePrivacy);
 
@@ -1983,6 +2027,8 @@ function wireEvents() {
   $("geofenceForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real places.", "info");
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
+    if ($("gfName").value.trim().toLowerCase() === "home") return $("saveParkHomeBtn").click();
     const lat = $("gfLat").value !== "" ? $("gfLat").value : state.data?.latest?.lat;
     const lon = $("gfLon").value !== "" ? $("gfLon").value : state.data?.latest?.lon;
     if (lat == null || lon == null || lat === "" || lon === "") return showToast("Enter lat/lon manually.", "warning");
@@ -2001,7 +2047,20 @@ function wireEvents() {
   $("saveParkHomeBtn")?.addEventListener("click", async () => {
     if (demoMode) return showToast("Exit Demo Mode to save your real Home location.", "info");
     const pk = state.data?.smart?.parking;
-    if (!pk || pk.lat == null || pk.lon == null) return;
+    if (!pk || pk.lat == null || pk.lon == null) return showToast("No vehicle fix available.", "warning");
+    if (!pk.is_parked || stalePin(pk) || stalePin({location_time: state.data.latest?.vehicle_time}) || isPrivacyMode())
+      return showToast("A fresh parked position is required.", "warning");
+    const preview = $("homePreview");
+    preview.returnValue = "";
+    preview.showModal();
+    $("homePin").textContent = `${pk.lat.toFixed(5)}, ${pk.lon.toFixed(5)} · ${pk.location_time} IST`;
+    const map = L.map("homeMap").setView([pk.lat, pk.lon], 16);
+    if (onlineMaps()) L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {attribution:"© OpenStreetMap contributors"}).addTo(map);
+    L.circle([pk.lat, pk.lon], {radius:250}).addTo(map);
+    L.marker([pk.lat, pk.lon]).addTo(map);
+    await new Promise(resolve => preview.addEventListener("close", resolve, {once:true}));
+    map.remove();
+    if (preview.returnValue !== "save" || isPrivacyMode()) return;
     const btn = $("saveParkHomeBtn");
     if (btn.disabled) return;
     btn.disabled = true;
@@ -2048,6 +2107,7 @@ function wireEvents() {
   };
   $("refuelOdo").oninput = $("refuelFull").onchange = $("refuelMissed").onchange = updateRefuelLiveEff;
   $("fetchWeatherBtn").onclick = async () => {
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     const lat = $("refuelLat").value !== "" ? $("refuelLat").value : state.data?.latest?.lat;
     const lon = $("refuelLon").value !== "" ? $("refuelLon").value : state.data?.latest?.lon;
     if (lat == null || lon == null || lat === "" || lon === "") return showToast("Need lat/lon for weather lookup.", "warning");
@@ -2255,6 +2315,7 @@ function wireEvents() {
   };
   $("clearOsmResultsBtn").onclick = () => { $("osmResultsBox").classList.add("hidden"); renderStations(); };
   $("findNearbyStationsBtn").onclick = async () => {
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     const lat = state.data?.latest?.lat ?? state.data?.fuelio?.visited_stations?.[0]?.lat;
     const lon = state.data?.latest?.lon ?? state.data?.fuelio?.visited_stations?.[0]?.lon;
     if (lat == null || lon == null) return showToast("No car GPS available yet — sync car or add a station with coords.", "warning");
@@ -2280,6 +2341,7 @@ function wireEvents() {
     finally { btn.disabled = false; }
   };
   $("findOnRouteBtn").onclick = async () => {
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     const uid = $("onRouteTripSelect").value;
     if (!uid) return showToast("Select a trip with GPS coordinates first.", "warning");
     const btn = $("findOnRouteBtn");
@@ -2290,6 +2352,7 @@ function wireEvents() {
       if (dr.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       if (!dr.ok) return showToast("Could not load selected trip.", "danger");
       const d = await dr.json();
+      if (isPrivacyMode()) return;
       const coords = (d.points || []).map((p) => [p.lat, p.lon]);
       if (!coords.length) return showToast("Selected trip has no GPS points recorded.", "warning");
       const r = await fetch("/api/stations/on-route", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coords, buffer_km: 2.5 }) });

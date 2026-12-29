@@ -1068,3 +1068,8 @@ input[type="file"]::file-selector-button:hover {
   .refresh-group {height:46px}
   .refresh-group .refresh-main {min-width:44px;min-height:44px;justify-content:center}
 }
+
+a[href="/phone-gps"][hidden] {display:none !important}
+.location-private :is(#refuelLat, #refuelLon, #gfLat, #gfLon, #osmResultsBox, #routePlanResult,
+  #findOnRouteBtn, #findNearbyStationsBtn, #fetchWeatherBtn, #geofenceForm, #smGeofenceList,
+  #journeyExportLinks, #playbackBar) { display:none !important }

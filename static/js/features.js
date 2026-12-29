@@ -1,3 +1,4 @@
+import { isPrivacyMode } from "./demo-mode.js";
 import { $, esc, fmtDist, fmtEcon, fmtINR, fmtSpeed, state } from "./core.js";
 
 const PARK_KEY = "venue_parking_note_offline";
@@ -132,7 +133,7 @@ export function renderHomeSmartStrip(data) {
     parts.push(`
       <div class="card px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2" style="border-color:var(--warn-border);background:var(--warn-bg)">
         <div>
-          <strong class="text-warn">Valet / Service Guard ACTIVE</strong>
+          <strong class="text-warn">Valet · ${esc(vm.gps_state || "Checking GPS")}</strong>
           <span class="text-secondary ml-2 tabular-nums">Cap ${esc(fmtSpeed(vm.max_speed_kmh))} · Radius ${vm.radius_m}m · Driven ${esc(fmtDist(vm.distance_driven_km ?? 0, 1))}${vAlerts ? ` · <strong>${vAlerts} alert(s)</strong>` : ""}</span>
         </div>
         <button type="button" class="btn btn-sm" data-open-features="valet">Manage</button>
@@ -291,7 +292,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   // Valet state
   const vm = data.valet_mode || {};
   if ($("valetStatusBadge")) {
-    $("valetStatusBadge").textContent = vm.enabled ? "ACTIVE" : "OFF";
+    $("valetStatusBadge").textContent = vm.enabled ? vm.gps_state || "Checking GPS" : "OFF";
     $("valetStatusBadge").className = `badge ${vm.enabled ? "badge-warn" : ""}`;
   }
   if ($("valetToggleBtn")) $("valetToggleBtn").textContent = vm.enabled ? "Turn Valet Guard OFF" : "Enable Valet Guard";
@@ -726,6 +727,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
 
   // A → B Route Planner & Stations on Route
   $("runRoutePlanBtn")?.addEventListener("click", async () => {
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     const dest = ($("rpDest")?.value || "").trim();
     if (!dest) return showToast("Enter a destination city or address.", "warning");
     const btn = $("runRoutePlanBtn");

@@ -51,7 +51,7 @@ def test_find_car_ignores_newer_external_phone_gps(tmp_path):
     assert latest["lat"] == 19.076 and latest["lon"] == 72.8777
     assert latest["location_source"] == "vehicle"
     assert latest["location_time"] == "2026-12-26 19:00:00"
-    assert store.get_dashboard_payload()["recent_points"][-1]["point_source"] == "phone"
+    assert store.get_dashboard_payload()["recent_points"][-1]["point_source"] == "vehicle"
 
 
 def test_external_offsets_cross_midnight(tmp_path):

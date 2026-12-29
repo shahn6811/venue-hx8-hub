@@ -42,7 +42,12 @@ def save_points(db, points):
     return {"accepted": len(points)}
 
 
-def read_track(db, selected=None):
+def prune_tracks(db):
+    with db._lock, db.connect() as conn:
+        conn.execute("DELETE FROM phone_fixes WHERE t < ?", (int(time.time()*1000) - 30*DAY,))
+
+
+def read_track(db, selected=None, offset=0):
     if selected and not TRIP.fullmatch(selected):
         raise ValueError("Invalid trip id.")
     now = int(time.time()*1000)
@@ -50,12 +55,20 @@ def read_track(db, selected=None):
     with db._lock, db.connect() as conn:
         vehicle = conn.execute("""
             SELECT lat, lon, location_time FROM telemetry_snapshots
-            WHERE location_time IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL
+            WHERE datetime(location_time) <= datetime('now','+335 minutes') AND lat IS NOT NULL AND lon IS NOT NULL
             ORDER BY location_time DESC LIMIT 1""").fetchone()
-        trips = [dict(row) for row in conn.execute("""
-            SELECT trip, min(t) AS start, max(t) AS last, max(ended) AS ended, count(*) AS fixes
-            FROM phone_fixes WHERE t>=? GROUP BY trip ORDER BY last DESC LIMIT 20""", (since,)).fetchall()]
+        summary = """SELECT trip, min(t) AS start, max(t) AS last, max(ended) AS ended, count(*) AS fixes
+                     FROM phone_fixes WHERE t>=? """
+        trips = [dict(row) for row in conn.execute(
+            summary + "GROUP BY trip ORDER BY last DESC, trip LIMIT 21 OFFSET ?", (since, offset)).fetchall()]
+        more = len(trips) > 20
+        trips = trips[:20]
         current = next((r for r in trips if r["trip"] == selected), None) if selected else (trips[0] if trips else None)
+        if selected and not current:
+            row = conn.execute(summary + "AND trip=? GROUP BY trip", (since, selected)).fetchone()
+            if row:
+                current = dict(row)
+                trips.append(current)
         route = []
         if current:
             # Downsample long routes for the viewer. Always include the final pin.
@@ -68,7 +81,7 @@ def read_track(db, selected=None):
                 (current["trip"], since, current["last"], step, current["last"])).fetchall()]
     for r in trips:
         age = now - r["last"]
-        r["state"] = ("ended" if r.pop("ended") or age >= 180000 else
+        r["state"] = ("ended" if r.pop("ended") else
                       "stale" if age > 45000 else "live")
-    return {"now": now, "vehicle": dict(vehicle) if vehicle else None, "trips": trips,
+    return {"now": now, "more": more, "vehicle": dict(vehicle) if vehicle and not (selected or offset) else None, "trips": trips,
             "current": current, "route": route}

@@ -23,9 +23,9 @@ def test_f15_feature_flags_strict_bool_unknown_key_and_sync(tmp_path, monkeypatc
     monkeypatch.setattr(hub_app, "vault", vs)
     client = hub_app.app.test_client()
 
-    # Registry has 18 unique keys
-    assert len(FEATURE_REGISTRY) == 18
-    assert len({x["key"] for x in FEATURE_REGISTRY}) == 18
+    # Registry has 20 unique keys
+    assert len(FEATURE_REGISTRY) == 20
+    assert len({x["key"] for x in FEATURE_REGISTRY}) == 20
 
     # String "false" must NOT be coerced to True via bool("false")
     assert normalize_flags({"smart_insights": "false"})["smart_insights"] is True

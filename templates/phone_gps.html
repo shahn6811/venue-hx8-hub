@@ -38,6 +38,8 @@
             ><select id="trips">
               <option value="">Follow latest</option>
             </select>
+            <div class="row"><button id="newer" disabled>Newer</button><button id="older" disabled>Older</button></div>
+            <button id="erase" class="stop">Delete shared phone history</button>
           </div>
         </section>
         <aside>
@@ -47,7 +49,7 @@
             <p id="hint">Detect drives automatically or start recording now.</p>
             <p class="disclosure">
               While enabled, this page uses your location. Phone trips are shared with users of this hub for
-              30 days. Your car’s saved pin stays separate.
+              30 days. Only follow mode shows the separate vehicle pin. Online maps share the viewed area with OpenStreetMap.
             </p>
             <button class="primary" id="enable">Enable auto detection</button>
             <button class="wide" id="manual">Start a trip now</button>

@@ -45,6 +45,7 @@ def test_f03_fetch_location_safe_sets_timeout_and_preserves_alt_head_speed():
 
 def test_f03_location_push_validates_timestamp_bounds_and_dedupes(tmp_path, monkeypatch):
     from telemetry_store import TelemetryStore
+    monkeypatch.setenv("VENUE_LEGACY_PHONE_UPLOAD", "1")
     temp_store = TelemetryStore(tmp_path / "test_gps.db")
     monkeypatch.setattr(hub_app, "store", temp_store)
     client = hub_app.app.test_client()
