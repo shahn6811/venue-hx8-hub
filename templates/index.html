@@ -657,6 +657,27 @@
             </div>
           </div>
 
+          <div class="card overflow-hidden">
+            <div class="smart-head-row flex-wrap gap-2">
+              <div>
+                <h3 class="text-sm font-semibold text-primary">Pump &amp; Brand Mileage</h3>
+                <p class="text-[11px] text-muted">Matched to the tank you actually burned (prev. full fill) · pure cycles · ≥2 cycles for winner</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button id="smPumpModeBrand" type="button" class="btn btn-sm btn-primary">By Brand</button>
+                <button id="smPumpModePump" type="button" class="btn btn-sm">By Pump</button>
+                <button id="smPumpSortKml" type="button" class="btn btn-sm btn-primary">Best Mileage</button>
+                <button id="smPumpSortCost" type="button" class="btn btn-sm">Lowest Cost</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="data-table data-table-compact">
+                <thead><tr><th id="smPumpNameCol">Brand</th><th class="num">Cycles</th><th id="smPumpPriceCol" class="num">Avg ₹/L</th><th id="smPumpEconCol" class="num">Mileage</th><th id="smPumpCostCol" class="num">Cost / km</th></tr></thead>
+                <tbody id="smPumpBrandBody"></tbody>
+              </table>
+            </div>
+          </div>
+
           <details id="smHeatmapDetails" class="card smart-accordion overflow-hidden">
             <summary class="p-4 text-sm font-semibold text-primary cursor-pointer select-none">Driving Patterns (Hour &amp; Weekday Heatmaps)</summary>
             <div class="p-4 pt-0 grid grid-cols-1 lg:grid-cols-2 gap-4 border-t" style="border-color:var(--border)">

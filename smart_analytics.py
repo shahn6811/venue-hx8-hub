@@ -9,6 +9,7 @@ import calendar
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import math
+import re
 from typing import Any, Dict, List, Optional
 
 from telemetry_store import same_parking_session
@@ -80,6 +81,201 @@ def compute_driving_score(trip: Dict[str, Any], baseline_kml: Optional[float]) -
     if not has_signal:
         return None
     return max(0, min(100, int(round(score))))
+
+
+def detect_fuel_brand(station: str = "", fuel_type: str = "", explicit_brand: str = "") -> str:
+    """Normalize Indian fuel retail brand from favorite brand, station name, or grade hint."""
+    text = f"{explicit_brand or ''} {station or ''} {fuel_type or ''}".lower()
+    if any(k in text for k in ("jio-bp", "jiobp", "jio", "reliance")):
+        return "Jio-bp"
+    if any(k in text for k in ("shell", "v-power", "vpower")):
+        return "Shell"
+    if any(k in text for k in ("nayara", "essar")):
+        return "Nayara"
+    if any(k in text for k in ("indianoil", "indian oil", "iocl", "xp95", "xp100", "xtragreen", "xtrapremium")):
+        return "IndianOil"
+    if any(k in text for k in ("bpcl", "bharat petroleum", "speed97", "speed 97")) or re.search(r"\b(?:bp|speed)\b", text):
+        return "BPCL"
+    if any(k in text for k in ("hpcl", "hindustan petroleum", "power95", "power 95", "power99")) or re.search(r"\b(?:hp|power)\b", text):
+        return "HP"
+    clean = (explicit_brand or "").strip()
+    return clean if clean else "Other"
+
+
+def _apply_mileage_noise_guard(rows: List[Dict[str, Any]]) -> None:
+    measured_kml = [r["avg_kml"] for r in rows if r["avg_kml"] is not None and r["cycles_measured"] >= 2]
+    max_kml = max(measured_kml) if measured_kml else None
+    measured_cpk = [r["cost_per_km"] for r in rows if r["cost_per_km"] is not None and r["cycles_measured"] >= 2]
+    min_cpk = min(measured_cpk) if measured_cpk else None
+    for r in rows:
+        if r["avg_kml"] is None or r["cycles_measured"] < 2:
+            r["sample_status"] = "insufficient"
+        elif max_kml is not None and abs(max_kml - r["avg_kml"]) <= max(0.35, max_kml * 0.03):
+            tied = sum(1 for k in measured_kml if abs(max_kml - k) <= max(0.35, max_kml * 0.03))
+            r["sample_status"] = "tie" if tied > 1 else "winner"
+        else:
+            r["sample_status"] = "lower"
+        if r["cost_per_km"] is None or r["cycles_measured"] < 2:
+            r["cost_status"] = "insufficient"
+        elif min_cpk is not None and abs(r["cost_per_km"] - min_cpk) <= max(0.35, min_cpk * 0.03):
+            tied_c = sum(1 for c in measured_cpk if abs(c - min_cpk) <= max(0.35, min_cpk * 0.03))
+            r["cost_status"] = "tie" if tied_c > 1 else "winner"
+        else:
+            r["cost_status"] = "higher"
+
+
+def compute_pump_brand_mileage(
+    refuels: List[Dict[str, Any]],
+    fav_stations: List[Dict[str, Any]],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    Attribute every completed full-to-full tank cycle to the station/brand whose fuel
+    was ACTUALLY BURNED (the previous full fill), excluding mixed-brand partial cycles
+    from pure averages.
+    """
+    fav_brand_map: Dict[str, str] = {}
+    fav_names = set()
+    for fs in fav_stations or []:
+        nm = str(fs.get("name") or "").strip().lower()
+        if not nm:
+            continue
+        fav_names.add(nm)
+        if fs.get("brand"):
+            fav_brand_map[nm] = str(fs["brand"]).strip()
+
+    chron = sorted(
+        [r for r in refuels if r.get("event_time")],
+        key=lambda r: (str(r.get("event_time") or ""), float(r.get("odometer_km") or 0), int(r.get("id") or 0)),
+    )
+
+    brand_buckets: Dict[str, Dict[str, Any]] = {}
+    pump_buckets: Dict[tuple, Dict[str, Any]] = {}
+
+    def _brand_b(brand: str) -> Dict[str, Any]:
+        return brand_buckets.setdefault(brand, {
+            "brand": brand, "fills": 0, "total_liters": 0.0, "total_spend": 0.0,
+            "prices": [], "last_price_l": None, "cycle_km": 0.0, "cycle_l": 0.0,
+            "cycle_spend": 0.0, "cycles_measured": 0, "mixed_cycles": 0,
+        })
+
+    def _pump_b(station: str, brand: str, fuel_type: str) -> Dict[str, Any]:
+        return pump_buckets.setdefault((station.lower(), brand, fuel_type), {
+            "name": station, "brand": brand, "fuel_type": fuel_type, "fills": 0,
+            "total_liters": 0.0, "total_spend": 0.0, "prices": [], "last_price_l": None,
+            "cycle_km": 0.0, "cycle_l": 0.0, "cycle_spend": 0.0, "cycles_measured": 0,
+            "mixed_cycles": 0, "is_favorite": station.lower() in fav_names,
+        })
+
+    last_full: Optional[Dict[str, Any]] = None
+    partials: List[Dict[str, Any]] = []
+
+    for r in chron:
+        st_name = (r.get("station") or "").strip()
+        ft = (r.get("fuel_type") or "Petrol").strip()
+        brand = detect_fuel_brand(st_name, ft, fav_brand_map.get(st_name.lower(), ""))
+        liters = float(r.get("liters_actual") or 0.0)
+        eff_cost = float(r.get("effective_cost_inr") if r.get("effective_cost_inr") is not None else (r.get("cost_inr") or 0.0))
+        price_l = r.get("price_per_l")
+
+        bb = _brand_b(brand)
+        bb["fills"] += 1
+        bb["total_liters"] += liters
+        bb["total_spend"] += eff_cost
+        if price_l is not None and float(price_l) > 0:
+            bb["prices"].append(float(price_l))
+            bb["last_price_l"] = round(float(price_l), 2)
+
+        if st_name:
+            pb = _pump_b(st_name, brand, ft)
+            pb["fills"] += 1
+            pb["total_liters"] += liters
+            pb["total_spend"] += eff_cost
+            if price_l is not None and float(price_l) > 0:
+                pb["prices"].append(float(price_l))
+                pb["last_price_l"] = round(float(price_l), 2)
+
+        meta_r = {"station": st_name, "brand": brand, "fuel_type": ft}
+        if r.get("missed_prev"):
+            last_full = None
+            partials = []
+            continue
+
+        full_flag = 1 if r.get("full_tank") is None else int(r.get("full_tank"))
+        if full_flag == 0:
+            if liters > 0:
+                partials.append(meta_r)
+            continue
+
+        if last_full is not None and r.get("computed_kml") and r.get("cycle_distance_km") and r.get("cycle_liters"):
+            ckm = float(r["cycle_distance_km"])
+            cl = float(r["cycle_liters"])
+            ccost = float(r.get("cycle_cost_inr") if r.get("cycle_cost_inr") is not None else eff_cost)
+
+            involved_brands = {last_full["brand"]} | {p["brand"] for p in partials}
+            if len(involved_brands) == 1:
+                tb = _brand_b(last_full["brand"])
+                tb["cycle_km"] += ckm
+                tb["cycle_l"] += cl
+                tb["cycle_spend"] += ccost
+                tb["cycles_measured"] += 1
+            else:
+                for b_name in involved_brands:
+                    _brand_b(b_name)["mixed_cycles"] += 1
+
+            if last_full["station"]:
+                involved_pumps = {(last_full["station"].lower(), last_full["brand"], last_full["fuel_type"])}
+                for p in partials:
+                    involved_pumps.add((p["station"].lower(), p["brand"], p["fuel_type"]))
+                if len(involved_pumps) == 1:
+                    tp = _pump_b(last_full["station"], last_full["brand"], last_full["fuel_type"])
+                    tp["cycle_km"] += ckm
+                    tp["cycle_l"] += cl
+                    tp["cycle_spend"] += ccost
+                    tp["cycles_measured"] += 1
+                else:
+                    for pk_st, pk_br, pk_ft in involved_pumps:
+                        if pk_st:
+                            for key, bucket in pump_buckets.items():
+                                if key == (pk_st, pk_br, pk_ft):
+                                    bucket["mixed_cycles"] += 1
+
+        last_full = meta_r
+        partials = []
+
+    def _finalize(buckets: Dict[Any, Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for b in buckets.values():
+            avg_price = round(sum(b["prices"]) / len(b["prices"]), 2) if b["prices"] else None
+            avg_kml = round(b["cycle_km"] / b["cycle_l"], 2) if b["cycle_l"] > 0 else None
+            cpk = (
+                round(b["cycle_spend"] / b["cycle_km"], 2)
+                if (b["cycle_km"] > 0 and b["cycle_spend"] > 0)
+                else (round(avg_price / avg_kml, 2) if (avg_price is not None and avg_kml and avg_kml > 0) else None)
+            )
+            item = {
+                k: v for k, v in b.items()
+                if k not in ("prices", "cycle_km", "cycle_l", "cycle_spend")
+            }
+            item["total_liters"] = round(b["total_liters"], 2)
+            item["total_spend"] = round(b["total_spend"], 2)
+            item["avg_price_l"] = avg_price
+            item["avg_kml"] = avg_kml
+            item["cost_per_km"] = cpk
+            item["measured_km"] = round(b["cycle_km"], 1)
+            out.append(item)
+        _apply_mileage_noise_guard(out)
+        out.sort(key=lambda x: (
+            x["avg_kml"] is None,
+            -(x["avg_kml"] or 0.0),
+            x["cost_per_km"] if x["cost_per_km"] is not None else 9999.0,
+            -x["fills"],
+        ))
+        return out
+
+    return {
+        "brand_comparison": _finalize(brand_buckets),
+        "pump_mileage_ranking": _finalize(pump_buckets),
+    }
 
 
 def compute_smart_insights(
@@ -240,11 +436,29 @@ def compute_smart_insights(
         else:
             g["sample_status"] = "higher"
 
-    # 5. Station Ranking (lowest ₹/L + best mileage)
-    station_ranking = sorted(
+    # 5. Station Ranking (lowest ₹/L) + Physics-correct Pump & Brand Mileage Ranking
+    pump_brand = compute_pump_brand_mileage(refuels, fuelio.get("fav_stations") or [])
+    brand_comparison = pump_brand["brand_comparison"]
+    pump_mileage_ranking = pump_brand["pump_mileage_ranking"]
+    burned_by_name: Dict[str, Dict[str, Any]] = {}
+    for pm in pump_mileage_ranking:
+        nm_k = pm["name"].strip().lower()
+        cur = burned_by_name.get(nm_k)
+        if cur is None or pm["cycles_measured"] > cur["cycles_measured"]:
+            burned_by_name[nm_k] = pm
+    station_ranking = []
+    for s in sorted(
         [s for s in (fuelio.get("visited_stations") or []) if s.get("last_price_l")],
         key=lambda s: (s["last_price_l"], -(s.get("avg_kml") or 0)),
-    )[:10]
+    )[:10]:
+        pm_match = burned_by_name.get(str(s.get("name") or "").strip().lower())
+        station_ranking.append({
+            **s,
+            "brand": pm_match["brand"] if pm_match else detect_fuel_brand(s.get("name") or "", (s.get("fuel_types") or [""])[0]),
+            "burned_avg_kml": pm_match["avg_kml"] if pm_match else None,
+            "burned_cost_per_km": pm_match["cost_per_km"] if pm_match else None,
+            "cycles_measured": pm_match["cycles_measured"] if pm_match else 0,
+        })
 
     # 6. Efficiency Drift (context-aware: tag city vs mixed vs highway speed!)
     eff_refuels = sorted(
@@ -555,6 +769,8 @@ def compute_smart_insights(
         },
         "service_forecasts": service_forecasts,
         "grade_comparison": grade_comparison,
+        "brand_comparison": brand_comparison,
+        "pump_mileage_ranking": pump_mileage_ranking,
         "station_ranking": station_ranking,
         "efficiency_drift": eff_drift,
         "driving_score_avg": avg_drive_score,
