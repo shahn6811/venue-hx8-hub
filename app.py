@@ -501,6 +501,8 @@ def _optimize_response(resp: Response) -> Response:
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()")
+    if os.environ.get("VERCEL") or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if resp.mimetype == "text/html" and not resp.headers.get("Content-Security-Policy"):
         resp.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
@@ -1673,7 +1675,8 @@ def api_fuelio_import():
         counts = fuelio.import_fuelio_csv(text)
         return jsonify({"ok": True, "counts": counts, "dashboard": _build_dashboard()})
     except Exception as exc:
-        return jsonify({"error": f"Import failed: {exc}"}), 400
+        logger.warning("CSV import failed: %s", type(exc).__name__)
+        return jsonify({"error": "Import failed — check CSV format and try again."}), 400
 
 
 @app.patch("/api/maintenance")
@@ -2111,25 +2114,50 @@ def api_ownership_value_save():
 
 @app.get("/api/reports/generate/<kind>")
 def api_report_generate(kind: str):
+    start_q = str(request.args.get("start") or "").strip()[:10]
+    end_q = str(request.args.get("end") or "").strip()[:10]
+    if start_q and end_q and start_q > end_q:
+        return jsonify({"error": "Start date must be on or before end date."}), 400
+    vid_raw = request.args.get("vehicle_id") or ""
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
     if kind == "trips_csv":
+        import csv
+        import io
+        dash_csv = _build_dashboard(limit=1, vehicle_id=vid, light=True)
+        trips_all = (dash_csv.get("fuelio") or {}).get("trips") or []
+        def _safe_cell(v):
+            if isinstance(v, str) and v and v[0] in ("=", "+", "-", "@", "\t", "\r"):
+                return "'" + v
+            return v
+        buf = io.StringIO()
+        fields = ["source", "start_time", "end_time", "title", "start_name", "end_name", "category_name", "distance_km", "duration_min", "avg_speed_kmh", "max_speed_kmh", "cost_inr", "notes"]
+        w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        for t in trips_all:
+            day = str(t.get("start_time") or "")[:10]
+            if start_q and day and day < start_q:
+                continue
+            if end_q and day and day > end_q:
+                continue
+            row = {k: _safe_cell(t.get(k)) for k in fields}
+            row["cost_inr"] = _safe_cell(t.get("cost_inr") if t.get("cost_inr") is not None else t.get("trip_cost"))
+            w.writerow(row)
         return Response(
-            store.export_csv("journeys"),
+            buf.getvalue(),
             mimetype="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="venue_trips.csv"'},
         )
     valid = {"sellers", "custom", "tco", "trips", "annual", "efficiency", "maintenance"}
     if kind not in valid:
         return jsonify({"error": f"Unknown report kind: {kind}"}), 400
-    vid_raw = request.args.get("vehicle_id") or ""
-    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
     dash = _build_dashboard(limit=200, vehicle_id=vid)
     sections_raw = (request.args.get("sections") or "").strip()
     cols_raw = (request.args.get("columns") or "").strip()
     html_doc = render_report_html(
         kind,
         dash,
-        start=str(request.args.get("start") or "").strip(),
-        end=str(request.args.get("end") or "").strip(),
+        start=start_q,
+        end=end_q,
         sections=[s.strip() for s in sections_raw.split(",") if s.strip()] or None,
         columns=[c.strip() for c in cols_raw.split(",") if c.strip()] or None,
         ownership_val=dash.get("ownership_value") or {},

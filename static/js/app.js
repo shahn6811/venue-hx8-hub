@@ -46,8 +46,11 @@ async function savePollingSettings(changes, message) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(changes), signal: controller.signal
     });
-    if (!r.ok) throw new Error();
-    const data = await r.json();
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (generation === sessionGeneration) showToast(data.error || `Could not save settings (HTTP ${r.status}).`, "danger");
+      return false;
+    }
     if (generation !== sessionGeneration) return;
     applyDashboard(data.dashboard);
     showToast(message, "success");
@@ -699,6 +702,7 @@ function refreshTimeline() {
     q: $("tlSearchInput").value || "",
     offset: state.timelineOffset,
     limit: 50,
+    vehicleId: state.vehicleId,
     onOpenTrip: (id, src) => { switchTab("journeys"); loadTripDetail(id, src); },
   }).then(() => applyPrivacyMaskToDom());
 }
@@ -1710,12 +1714,21 @@ async function runCmdSearch(q) {
   ];
   let html = "";
   if (q.trim() && !demoMode) {
-    const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-    const j = await r.json();
-    html = (j.results || []).map((it) => `<div class="card-subtle px-3 py-2 cursor-pointer flex justify-between items-center hover:border-slate-500" data-cmd-tab="${esc(it.tab)}"><span><strong class="text-primary">${esc(it.title)}</strong> <span class="badge ml-1.5">${esc(it.type)}</span></span><span class="text-muted tabular-nums">${esc(it.meta)}</span></div>`).join("");
+    try {
+      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      if (r.ok) {
+        const j = await r.json();
+        html = (j.results || []).map((it) => `<button type="button" class="card-subtle w-full text-left px-3 py-2 cursor-pointer flex justify-between items-center hover:border-slate-500" data-cmd-tab="${esc(it.tab)}"><span><strong class="text-primary">${esc(it.title)}</strong> <span class="badge ml-1.5">${esc(it.type)}</span></span><span class="text-muted tabular-nums">${esc(it.meta)}</span></button>`).join("");
+      } else {
+        html = '<div class="text-muted px-3 py-2 text-xs">Search unavailable right now.</div>';
+      }
+    } catch {
+      html = '<div class="text-muted px-3 py-2 text-xs">Offline — showing quick actions only.</div>';
+    }
   }
   const filteredQuick = quick.filter((a) => !q || a.label.toLowerCase().includes(q.toLowerCase()));
-  html += filteredQuick.map((a, i) => `<div class="card-subtle px-3 py-2 cursor-pointer text-accent font-medium flex items-center gap-2" data-cmd-quick="${i}">${icon("zap", 13)} ${esc(a.label)}</div>`).join("");
+  html += filteredQuick.map((a, i) => `<button type="button" class="card-subtle w-full text-left px-3 py-2 cursor-pointer text-accent font-medium flex items-center gap-2" data-cmd-quick="${i}">${icon("zap", 13)} ${esc(a.label)}</button>`).join("");
   $("cmdResults").innerHTML = html || '<div class="text-muted p-4 text-center">No matches found.</div>';
   $("cmdResults").querySelectorAll("[data-cmd-tab]").forEach((el) => el.onclick = () => { $("cmdModal").classList.add("hidden"); switchTab(el.dataset.cmdTab); });
   $("cmdResults").querySelectorAll("[data-cmd-quick]").forEach((el) => el.onclick = () => { $("cmdModal").classList.add("hidden"); filteredQuick[Number(el.dataset.cmdQuick)].act(); });
@@ -2052,7 +2065,7 @@ function wireEvents() {
   $("onboardFuelioBtn").onclick = () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); switchTab("reports"); };
   $("onboardBluelinkBtn").onclick = () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); showToast("Set BLUELINK_USERNAME & BLUELINK_PASSWORD env vars on the host and restart.", "info"); };
   $("onboardPrivacyBtn").onclick = togglePrivacy;
-  $("onboardGuideBtn")?.addEventListener("click", () => { $("onboardingModal")?.classList.add("hidden"); switchTab("guide"); });
+  $("onboardGuideBtn")?.addEventListener("click", () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); switchTab("guide"); });
 
   $("refreshCachedBtn").onclick = () => { if (demoMode) return showToast("Exit Demo Mode to refresh live data.", "info"); triggerPoll(false, false); };
   $("forceWakeBtn").onclick = () => requestWakeConfirm(false);
@@ -2829,9 +2842,19 @@ function wireEvents() {
   $("closeSettingsBtn").onclick = () => $("settingsModal").classList.add("hidden");
   $("testNotifyBtn")?.addEventListener("click", async () => {
     if (demoMode) return showToast("Exit demo to send alerts.", "info");
-    const r = await fetch("/api/notifications/test", { method: "POST" });
-    const j = await r.json().catch(() => ({}));
-    showToast(r.ok ? "Test alert dispatched!" : (j.error || "Alert not configured."), r.ok ? "success" : "warning");
+    const btn = $("testNotifyBtn");
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/notifications/test", { method: "POST" });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      showToast(r.ok ? "Test alert dispatched!" : (j.error || "Alert not configured."), r.ok ? "success" : "warning");
+    } catch {
+      showToast("Network error while sending test alert.", "danger");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
   $("settingsForm").onsubmit = async (e) => {
     e.preventDefault();

@@ -262,12 +262,19 @@ class CarSuperAppStore:
         trips_asc = sorted([t for t in trips if t.get("start_time")], key=lambda t: str(t["start_time"]))
         for i, t in enumerate(trips_asc):
             if kind_filter in ("all", "trip"):
+                s_nm, e_nm = t.get("start_name"), t.get("end_name")
+                if s_nm and e_nm:
+                    subtitle = f"{s_nm} → {e_nm}"
+                elif s_nm or e_nm:
+                    subtitle = str(s_nm or e_nm)
+                else:
+                    subtitle = f"Source: {t.get('source')}"
                 items.append({
                     "kind": "trip",
                     "timestamp": t["start_time"],
                     "end_time": t.get("end_time"),
                     "title": t.get("title") or "Drive",
-                    "subtitle": f"{t.get('start_name') or 'Start'} → {t.get('end_name') or 'End'}" if (t.get("start_name") or t.get("end_name")) else f"Source: {t.get('source')}",
+                    "subtitle": subtitle,
                     "distance_km": t.get("distance_km"),
                     "duration_min": t.get("duration_min"),
                     "cost_inr": t.get("trip_cost"),
@@ -286,7 +293,7 @@ class CarSuperAppStore:
                     dwell_min = (t_nxt - t_end).total_seconds() / 60.0
                     if 10.0 <= dwell_min <= 14 * 1440:
                         b0, b1 = t.get("end_battery_pct"), nxt.get("start_battery_pct")
-                        drain = (b0 - b1) if (b0 is not None and b1 is not None and b0 >= b1) else None
+                        drain = (b0 - b1) if (b0 is not None and b1 is not None and 0 <= (b0 - b1) <= 35) else None
                         drain_day = round((drain / (dwell_min / 1440.0)), 1) if (drain is not None and dwell_min >= 60) else None
                         items.append({
                             "kind": "dwell",

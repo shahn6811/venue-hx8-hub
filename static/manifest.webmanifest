@@ -17,7 +17,7 @@
   "shortcuts": [
     { "name": "Car Life Timeline", "short_name": "Timeline", "url": "/?tab=timeline" },
     { "name": "Fuel Log", "short_name": "Fuel", "url": "/?tab=fuel" },
-    { "name": "Phone Live GPS", "short_name": "Live GPS", "url": "/phone-gps" },
+    { "name": "Phone Live GPS (Optional)", "short_name": "Live GPS", "url": "/phone-gps" },
     { "name": "Smart Insights", "short_name": "Smart", "url": "/?tab=smart" }
   ]
 }
