@@ -742,12 +742,122 @@ def compute_smart_insights(
             "avg_kml": round(b["eff_km"] / b["eff_l"], 2) if b["eff_l"] > 0 else None,
         })
 
+    # 12. Zero-API Smart Ownership Watch: Tyre PSI slow leaks, Pump mileage drops & MoM spend comparison
+    tyre_logs_raw = sorted(
+        [t for t in (dash.get("tyre_logs") or []) if isinstance(t, dict) and t.get("event_time")],
+        key=lambda t: str(t.get("event_time") or ""),
+        reverse=True,
+    )
+    tyre_alerts: List[Dict[str, Any]] = []
+    wheel_labels = (("fl_psi", "Front Left"), ("fr_psi", "Front Right"), ("rl_psi", "Rear Left"), ("rr_psi", "Rear Right"))
+    psi_checks = [
+        t for t in tyre_logs_raw
+        if any(t.get(wk) is not None for wk, _ in wheel_labels)
+    ]
+    if psi_checks:
+        latest_t = psi_checks[0]
+        prev_t = psi_checks[1] if len(psi_checks) >= 2 else None
+        for wk, wlabel in wheel_labels:
+            curr_p = latest_t.get(wk)
+            if curr_p is None:
+                continue
+            curr_val = float(curr_p)
+            if curr_val <= 26.0:
+                tyre_alerts.append({
+                    "wheel": wk,
+                    "label": wlabel,
+                    "severity": "critical",
+                    "current_psi": curr_val,
+                    "prev_psi": float(prev_t[wk]) if (prev_t and prev_t.get(wk) is not None) else None,
+                    "drop_psi": None,
+                    "message": f"{wlabel} critically low ({curr_val:g} PSI)",
+                })
+            elif curr_val <= 28.0:
+                tyre_alerts.append({
+                    "wheel": wk,
+                    "label": wlabel,
+                    "severity": "warning",
+                    "current_psi": curr_val,
+                    "prev_psi": float(prev_t[wk]) if (prev_t and prev_t.get(wk) is not None) else None,
+                    "drop_psi": None,
+                    "message": f"{wlabel} low ({curr_val:g} PSI)",
+                })
+            elif prev_t and prev_t.get(wk) is not None:
+                prev_val = float(prev_t[wk])
+                drop = round(prev_val - curr_val, 1)
+                if drop >= 3.0:
+                    tyre_alerts.append({
+                        "wheel": wk,
+                        "label": wlabel,
+                        "severity": "warning",
+                        "current_psi": curr_val,
+                        "prev_psi": prev_val,
+                        "drop_psi": drop,
+                        "message": f"{wlabel} dropped {drop:g} PSI ({prev_val:g} → {curr_val:g})",
+                    })
+
+    mileage_drop_alerts: List[Dict[str, Any]] = []
+    if real_avg_kml and real_avg_kml > 0:
+        for b in brand_comparison:
+            if (b.get("cycles_measured") or 0) >= 2 and b.get("avg_kml") is not None:
+                pct_vs = round(((float(b["avg_kml"]) - real_avg_kml) / real_avg_kml) * 100.0, 1)
+                if pct_vs <= -10.0:
+                    mileage_drop_alerts.append({
+                        "kind": "brand",
+                        "name": b["brand"],
+                        "avg_kml": b["avg_kml"],
+                        "baseline_kml": real_avg_kml,
+                        "delta_pct": pct_vs,
+                        "cycles_measured": b["cycles_measured"],
+                    })
+        for pm in pump_mileage_ranking:
+            if (pm.get("cycles_measured") or 0) >= 2 and pm.get("avg_kml") is not None:
+                pct_vs = round(((float(pm["avg_kml"]) - real_avg_kml) / real_avg_kml) * 100.0, 1)
+                if pct_vs <= -10.0:
+                    mileage_drop_alerts.append({
+                        "kind": "pump",
+                        "name": pm["name"],
+                        "brand": pm.get("brand"),
+                        "avg_kml": pm["avg_kml"],
+                        "baseline_kml": real_avg_kml,
+                        "delta_pct": pct_vs,
+                        "cycles_measured": pm["cycles_measured"],
+                    })
+    mileage_drop_alerts.sort(key=lambda x: x["delta_pct"])
+
+    prev_ym_dt = now.replace(day=1) - timedelta(days=1)
+    prev_ym = prev_ym_dt.strftime("%Y-%m")
+    mo_list = (fuelio.get("trends") or {}).get("monthly", [])
+    prev_mo_row = next((m for m in mo_list if m["month"] == prev_ym), None)
+    prev_fuel = float(prev_mo_row.get("fuel_spend") or 0.0) if prev_mo_row else 0.0
+    prev_other = float(prev_mo_row.get("other_cost") or 0.0) if prev_mo_row else 0.0
+    prev_spend = round(prev_fuel + prev_other, 2)
+    prev_dist = float(prev_mo_row.get("trip_dist_km") or 0.0) if prev_mo_row else 0.0
+    curr_dist = float(this_mo_row.get("trip_dist_km") or 0.0) if this_mo_row else 0.0
+    monthly_comparison = {
+        "current_month": this_ym,
+        "prev_month": prev_ym,
+        "current_spend_inr": spent_this_mo,
+        "prev_spend_inr": prev_spend,
+        "current_fuel_inr": round(fuel_this_mo, 2),
+        "prev_fuel_inr": round(prev_fuel, 2),
+        "current_other_inr": round(other_this_mo, 2),
+        "prev_other_inr": round(prev_other, 2),
+        "current_dist_km": round(curr_dist, 1),
+        "prev_dist_km": round(prev_dist, 1),
+        "delta_spend_pct": round(((spent_this_mo - prev_spend) / prev_spend) * 100.0, 1) if prev_spend > 0 else None,
+        "delta_dist_pct": round(((curr_dist - prev_dist) / prev_dist) * 100.0, 1) if prev_dist > 0 else None,
+    }
+
     return {
         "is_bluelink_vehicle": is_bluelink_vehicle,
         "avg_km_per_day": avg_km_per_day,
         "velocity_basis_days": velocity_basis_days,
         "velocity_confidence": velocity_confidence,
         "tracked_coverage_pct": tracked_coverage_pct,
+        "tyre_alerts": tyre_alerts,
+        "mileage_drop_alerts": mileage_drop_alerts,
+        "monthly_comparison": monthly_comparison,
         "battery_forecast": {
             "current_pct": curr_batt,
             "warning_threshold_pct": low_12v_thresh,

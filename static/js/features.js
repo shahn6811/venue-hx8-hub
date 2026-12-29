@@ -222,6 +222,36 @@ export function renderSmartExtras(data) {
         </div>`).join("");
     }
   }
+
+  const owBox = $("smOwnershipWatchBody");
+  if (owBox) {
+    const priv = isPrivacyMode();
+    const tyreAlerts = sm.tyre_alerts || [];
+    const dropAlerts = sm.mileage_drop_alerts || [];
+    const mc = sm.monthly_comparison;
+    const blocks = [];
+    if (mc) {
+      const spendDelta = mc.delta_spend_pct != null ? `${mc.delta_spend_pct >= 0 ? "+" : ""}${mc.delta_spend_pct}%` : "—";
+      const distDelta = mc.delta_dist_pct != null ? `${mc.delta_dist_pct >= 0 ? "+" : ""}${mc.delta_dist_pct}%` : "—";
+      blocks.push(`
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+          <div class="card-subtle p-2.5"><div class="micro-label">This Month</div><strong class="text-primary">${fmtINR(mc.current_spend_inr)}</strong></div>
+          <div class="card-subtle p-2.5"><div class="micro-label">Last Month</div><strong class="text-primary">${fmtINR(mc.prev_spend_inr)}</strong></div>
+          <div class="card-subtle p-2.5"><div class="micro-label">Spend Delta</div><strong class="${(mc.delta_spend_pct ?? 0) > 15 ? "text-warn" : "text-primary"}">${esc(spendDelta)}</strong></div>
+          <div class="card-subtle p-2.5"><div class="micro-label">Distance Delta</div><strong class="text-primary">${esc(distDelta)}</strong></div>
+        </div>`);
+    }
+    if (tyreAlerts.length) {
+      blocks.push(`<div class="space-y-1">${tyreAlerts.map((a) => `<div class="flex items-center gap-2"><span class="badge ${a.severity === "critical" ? "badge-danger" : "badge-warn"}">TYRE</span><span class="text-primary">${esc(a.message)}</span></div>`).join("")}</div>`);
+    }
+    if (dropAlerts.length) {
+      blocks.push(`<div class="space-y-1">${dropAlerts.map((d) => `<div class="flex items-center gap-2"><span class="badge badge-warn">MILEAGE</span><span class="text-primary">${esc(priv ? "Fuel station" : d.name)}: ${fmtEcon(d.avg_kml)} (${d.delta_pct}% vs avg, ${d.cycles_measured} cycles)</span></div>`).join("")}</div>`);
+    }
+    if (!tyreAlerts.length && !dropAlerts.length) {
+      blocks.push(`<div class="text-[11px] text-ok">All checked tyre pressures steady &amp; no pump/brand mileage drops detected.</div>`);
+    }
+    owBox.innerHTML = `<div class="space-y-2.5">${blocks.join("")}</div>`;
+  }
 }
 
 export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
