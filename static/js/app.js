@@ -1160,9 +1160,12 @@ function renderCosts() {
   $("cStatFuel").textContent = fmtINR(st.total_fuel_spend);
   $("cStatOther").textContent = fmtINR(st.total_other_expense);
   $("cStatIncome").textContent = fmtINR(st.total_income);
+  const netSpend = Number(st.total_fuel_spend || 0) + Number(st.total_other_expense || 0) - Number(st.total_income || 0);
+  if ($("cStatNetSub")) $("cStatNetSub").textContent = `Net ${fmtINR(netSpend)}`;
   $("cStatTco").textContent = st.tco_per_km != null ? fmtCostPerDist(st.tco_per_km) : "—";
   $("cStatTcoSub").textContent = `over ${fmtDist(st.odo_span_km, 0)}`;
   const cats = f.cost_categories || [];
+  const catColorMap = Object.fromEntries(cats.map((c) => [String(c.id), c.color || "var(--accent)"]));
   const catSig = cats.map((c) => `${c.id}:${c.name}`).join("|");
   const catSel = $("costCategory");
   if (catSel && catSel.dataset.optSig !== catSig) {
@@ -1173,24 +1176,27 @@ function renderCosts() {
   }
   $("costCatFilterChips").innerHTML = [`<button class="subtab-btn ${state.costCatFilter === "all" ? "active" : ""}" data-cf="all">All</button>`, ...cats.map((c) => `<button class="subtab-btn ${state.costCatFilter === String(c.id) ? "active" : ""}" data-cf="${c.id}">${esc(c.name)}</button>`)].join("");
   $("costCatFilterChips").querySelectorAll("[data-cf]").forEach((b) => b.onclick = () => { state.costCatFilter = b.dataset.cf; renderCosts(); });
-  const rows = (f.costs || []).filter((c) => state.costCatFilter === "all" || String(c.category_id) === state.costCatFilter);
+  const allCosts = f.costs || [];
+  const rows = allCosts.filter((c) => state.costCatFilter === "all" || String(c.category_id) === state.costCatFilter);
+  if ($("costMatchCount")) $("costMatchCount").textContent = state.costCatFilter === "all" ? (allCosts.length ? `${allCosts.length} total` : "") : `${rows.length} of ${allCosts.length}`;
   $("costsTableBody").innerHTML = rows.map((c) => {
     const remParts = [];
     if (c.remind_date) remParts.push(esc(c.remind_date));
     if (c.remind_odo != null) remParts.push(esc(fmtDist(c.remind_odo, 0)));
+    const dotCol = /^#[0-9a-fA-F]{3,8}$/.test(String(catColorMap[String(c.category_id)] || "")) ? catColorMap[String(c.category_id)] : "var(--accent)";
     return `
     <tr>
       <td><strong class="text-primary font-medium">${esc(c.title)}</strong><div class="text-[11px] text-muted tabular-nums">${esc(c.event_time)}</div></td>
-      <td><span class="badge">${esc(c.category_name)}</span></td>
+      <td><span class="badge"><span class="cost-cat-dot" style="background:${dotCol}"></span>${esc(c.category_name)}</span></td>
       <td class="num">${c.odometer_km != null ? fmtDist(c.odometer_km, 0) : "—"}</td>
-      <td class="num font-semibold ${c.is_income ? "text-ok" : "text-primary"}">${c.is_income ? "+" : ""}${fmtINR(c.amount)}</td>
-      <td class="text-[11px] text-muted tabular-nums">${remParts.length ? remParts.join(" · ") : "—"}</td>
+      <td class="num font-semibold ${c.is_income ? "text-ok" : "text-primary"}">${c.is_income ? `<span class="badge badge-ok tabular-nums">+${fmtINR(c.amount)}</span>` : fmtINR(c.amount)}</td>
+      <td class="text-[11px] text-muted tabular-nums">${remParts.length ? `<span class="badge tabular-nums">${remParts.join(" · ")}</span>` : "—"}</td>
       <td class="num whitespace-nowrap">
         <button data-edit-cost="${c.id}" class="btn btn-sm btn-ghost">Edit</button>
         <button data-del-cost="${c.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
       </td>
     </tr>`;
-  }).join("") || '<tr><td colspan="6" class="py-8 text-center text-muted">No cost entries yet.</td></tr>';
+  }).join("") || `<tr><td colspan="6" class="py-8 text-center text-muted">${state.costCatFilter === "all" ? "No cost entries yet." : "No cost entries in this category."}</td></tr>`;
   $("costsTableBody").querySelectorAll("[data-edit-cost]").forEach((b) => b.onclick = () => {
     const c = f.costs.find((x) => x.id === Number(b.dataset.editCost));
     if (!c) return;
@@ -1239,11 +1245,12 @@ function renderCosts() {
   }
   const mo = f.trends.monthly || [];
   if (mo.length) {
+    const pal = getChartPalette();
     $("costStackedEmpty")?.classList.add("hidden");
     renderBarChart("costStacked", "costStackedChart", mo.map((m) => monthLabel(m.month)), [
-      { label: "Fuel", data: mo.map((m) => m.fuel_spend), backgroundColor: "#6366f1", borderRadius: 3 },
-      { label: "Costs", data: mo.map((m) => m.other_cost), backgroundColor: "#f59e0b", borderRadius: 3 },
-    ], true);
+      { label: "Fuel", data: mo.map((m) => m.fuel_spend), backgroundColor: pal.accent, borderRadius: 4 },
+      { label: "Costs", data: mo.map((m) => m.other_cost), backgroundColor: pal.warn, borderRadius: 4 },
+    ], true, false, { y: "₹" });
   } else {
     $("costStackedEmpty")?.classList.remove("hidden");
     destroyChart("costStacked");

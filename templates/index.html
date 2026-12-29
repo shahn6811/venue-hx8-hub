@@ -724,42 +724,102 @@
 
         <!-- ==================== TAB: COSTS (PRO) ==================== -->
         <section id="tab-costs" class="hidden space-y-4">
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div class="card p-4"><div class="micro-label">Fuel Spend</div><div id="cStatFuel" class="kpi-num text-2xl text-accent mt-1.5">₹0</div></div>
-            <div class="card p-4"><div class="micro-label">Other Costs</div><div id="cStatOther" class="kpi-num text-2xl text-primary mt-1.5">₹0</div></div>
-            <div class="card p-4"><div class="micro-label">Income</div><div id="cStatIncome" class="kpi-num text-2xl text-ok mt-1.5">₹0</div></div>
-            <div class="card p-4"><div class="micro-label">Total Cost / km</div><div id="cStatTco" class="kpi-num text-2xl text-warn mt-1.5">—</div><div id="cStatTcoSub" class="text-[11px] text-muted mt-0.5 tabular-nums"></div></div>
+          <div class="cost-hero-strip" aria-label="Ownership cost summary">
+            <div class="cost-hero-cell">
+              <div class="micro-label">Fuel Spend</div>
+              <div id="cStatFuel" class="cost-hero-val is-indigo">₹0</div>
+              <div class="text-[11px] text-muted mt-0.5 tabular-nums">Recorded fill-ups</div>
+            </div>
+            <div class="cost-hero-cell">
+              <div class="micro-label">Other Costs</div>
+              <div id="cStatOther" class="cost-hero-val">₹0</div>
+              <div id="cStatNetSub" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div>
+            </div>
+            <div class="cost-hero-cell">
+              <div class="micro-label">Income</div>
+              <div id="cStatIncome" class="cost-hero-val is-ok">₹0</div>
+              <div class="text-[11px] text-muted mt-0.5 tabular-nums">Reimbursements &amp; credits</div>
+            </div>
+            <div class="cost-hero-cell">
+              <div class="micro-label">Total Cost / km</div>
+              <div id="cStatTco" class="cost-hero-val is-warn">—</div>
+              <div id="cStatTcoSub" class="text-[11px] text-muted mt-0.5 tabular-nums"></div>
+            </div>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Category Breakdown</h3><div class="h-[220px] relative"><canvas id="costDonutChart"></canvas><div id="costDonutEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No expense breakdown yet.</div></div></div>
-            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Monthly Fuel vs Costs</h3><div class="h-[220px] relative"><canvas id="costStackedChart"></canvas><div id="costStackedEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No monthly cost history yet.</div></div></div>
+            <div class="card p-5 space-y-2">
+              <div class="fuel-chart-head">
+                <h3 class="text-sm font-semibold text-primary">Category Breakdown</h3>
+                <span class="text-[11px] text-muted">Non-fuel expenses</span>
+              </div>
+              <div class="h-[220px] relative"><canvas id="costDonutChart"></canvas><div id="costDonutEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No expense breakdown yet.</div></div>
+            </div>
+            <div class="card p-5 space-y-2">
+              <div class="fuel-chart-head">
+                <h3 class="text-sm font-semibold text-primary">Monthly Fuel vs Costs</h3>
+                <span class="text-[11px] text-muted">Stacked monthly spend</span>
+              </div>
+              <div class="h-[220px] relative"><canvas id="costStackedChart"></canvas><div id="costStackedEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No monthly cost history yet.</div></div>
+            </div>
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
-            <div class="card p-5 space-y-3">
-              <div class="flex justify-between items-center"><h3 id="costFormTitle" class="text-sm font-semibold text-primary">Add Cost / Income</h3><button id="addCostCatBtn" type="button" class="btn btn-sm">+ Category</button></div>
-              <div class="flex flex-wrap gap-1.5" id="costQuickChips">
-                <button type="button" class="btn btn-sm" data-qcost="FASTag Recharge|Tolls|500">FASTag ₹500</button>
-                <button type="button" class="btn btn-sm" data-qcost="Foam Wash|Wash|400">Wash ₹400</button>
-                <button type="button" class="btn btn-sm" data-qcost="Parking|Parking|50">Parking ₹50</button>
-                <button type="button" class="btn btn-sm" data-qcost="Highway Toll|Tolls|150">Toll ₹150</button>
+            <div class="card cost-composer-pane p-5 cost-form-card">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="cost-icon-badge" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+                  </span>
+                  <div class="min-w-0">
+                    <h3 id="costFormTitle" class="text-sm font-semibold text-primary">Add Cost / Income</h3>
+                    <p class="text-[11px] text-muted">Tolls, wash, service or credits</p>
+                  </div>
+                </div>
+                <button id="addCostCatBtn" type="button" class="btn btn-sm shrink-0">+ Category</button>
               </div>
-              <form id="costForm" class="space-y-2.5 text-xs">
+              <div class="flex flex-wrap gap-1.5" id="costQuickChips" role="group" aria-label="Quick expense presets">
+                <button type="button" class="qfill-pill" data-qcost="FASTag Recharge|Tolls|500">FASTag ₹500</button>
+                <button type="button" class="qfill-pill" data-qcost="Foam Wash|Wash|400">Wash ₹400</button>
+                <button type="button" class="qfill-pill" data-qcost="Parking|Parking|50">Parking ₹50</button>
+                <button type="button" class="qfill-pill" data-qcost="Highway Toll|Tolls|150">Toll ₹150</button>
+              </div>
+              <form id="costForm" class="trip-form text-xs">
                 <input type="hidden" id="costEditId" />
-                <input id="costTitle" required placeholder="FASTag, Service, Wash, Insurance…" class="app-input" />
-                <div class="grid grid-cols-2 gap-2"><input id="costAmount" type="number" step="0.01" required placeholder="Amount ₹" class="app-input" /><select id="costCategory" class="app-input"></select></div>
-                <details class="card-subtle p-2.5 space-y-2">
-                  <summary class="text-[11.5px] font-medium text-muted cursor-pointer">Recurring reminder, odo &amp; notes</summary>
-                  <div class="grid grid-cols-2 gap-2 pt-2"><select id="costIsIncome" class="app-input"><option value="0">Expense</option><option value="1">Income</option></select><input id="costOdo" type="number" step="0.1" placeholder="Odo km" class="app-input" /></div>
-                  <input id="costTime" placeholder="YYYY-MM-DD HH:MM:SS" class="app-input" />
-                  <div class="grid grid-cols-2 gap-2"><input id="costRepeatOdo" type="number" placeholder="Repeat km" class="app-input" /><input id="costRepeatMonths" type="number" placeholder="Repeat mo" class="app-input" /></div>
-                  <div class="grid grid-cols-2 gap-2"><input id="costRemindOdo" type="number" step="0.1" placeholder="Remind km" class="app-input" /><input id="costRemindDate" type="date" class="app-input" /></div>
+                <div>
+                  <label for="costTitle" class="micro-label pump-label">Item</label>
+                  <input id="costTitle" required placeholder="FASTag, Service, Wash, Insurance…" class="app-input" />
+                </div>
+                <div class="grid grid-cols-2 gap-2.5 items-end">
+                  <div>
+                    <label for="costAmount" class="micro-label pump-label">Amount</label>
+                    <div class="pump-field">
+                      <span class="pump-unit-prefix" aria-hidden="true">₹</span>
+                      <input id="costAmount" type="number" step="0.01" required placeholder="500" class="app-input cost-amount-input" />
+                    </div>
+                  </div>
+                  <div>
+                    <label for="costCategory" class="micro-label pump-label">Category</label>
+                    <select id="costCategory" class="app-input"></select>
+                  </div>
+                </div>
+                <details class="pump-accordion space-y-2">
+                  <summary class="text-muted">Recurring reminder, odo &amp; notes</summary>
+                  <div class="grid grid-cols-2 gap-2 pump-accordion-body"><select id="costIsIncome" aria-label="Entry type" class="app-input"><option value="0">Expense</option><option value="1">Income</option></select><input id="costOdo" type="number" step="0.1" placeholder="Odo km" class="app-input tabular-nums" /></div>
+                  <input id="costTime" placeholder="YYYY-MM-DD HH:MM:SS" aria-label="Date and time" class="app-input tabular-nums" />
+                  <div class="grid grid-cols-2 gap-2"><input id="costRepeatOdo" type="number" placeholder="Repeat km" class="app-input tabular-nums" /><input id="costRepeatMonths" type="number" placeholder="Repeat mo" class="app-input tabular-nums" /></div>
+                  <div class="grid grid-cols-2 gap-2"><input id="costRemindOdo" type="number" step="0.1" placeholder="Remind km" class="app-input tabular-nums" /><input id="costRemindDate" type="date" aria-label="Reminder date" class="app-input" /></div>
                   <textarea id="costNotes" rows="2" placeholder="Notes…" class="app-input"></textarea>
                 </details>
-                <div class="flex gap-2"><button type="submit" class="btn btn-primary">Save</button><button id="costCancelBtn" type="button" class="hidden btn">Cancel</button></div>
+                <div class="flex gap-2 pt-1"><button type="submit" class="btn btn-primary flex-1">Save Entry</button><button id="costCancelBtn" type="button" class="hidden btn">Cancel</button></div>
               </form>
             </div>
             <div class="card xl:col-span-2 overflow-hidden">
-              <div class="p-4 border-b flex flex-wrap justify-between items-center gap-2" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Cost &amp; Income Log</h3><div id="costCatFilterChips" class="seg-group flex-wrap"></div></div>
+              <div class="p-4 border-b flex flex-wrap justify-between items-center gap-2" style="border-color:var(--border)">
+                <div class="flex items-baseline gap-2">
+                  <h3 class="text-sm font-semibold text-primary">Cost &amp; Income Log</h3>
+                  <span id="costMatchCount" class="text-[11px] text-muted tabular-nums"></span>
+                </div>
+                <div id="costCatFilterChips" class="seg-group cost-filter-scroll" role="group" aria-label="Filter by category"></div>
+              </div>
               <div class="overflow-x-auto"><table class="data-table"><thead><tr><th>Item</th><th>Category</th><th class="num">Odo</th><th class="num">Amount</th><th>Reminder</th><th></th></tr></thead><tbody id="costsTableBody"></tbody></table></div>
             </div>
           </div>
