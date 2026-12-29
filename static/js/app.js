@@ -908,9 +908,9 @@ function renderSmart() {
         <span class="flex items-center gap-1.5 whitespace-nowrap">${esc(g.fuel_type)}${tag}</span>
       </td>
       <td class="num whitespace-nowrap">${g.fills} (${fmtVol(g.total_liters, 1)})</td>
-      <td class="num">${fmtPricePerVol(g.avg_price_l)}</td>
-      <td class="num text-ok font-medium">${fmtEcon(g.avg_kml)}</td>
-      <td class="num font-semibold text-primary">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
+      <td class="num whitespace-nowrap">${fmtPricePerVol(g.avg_price_l)}</td>
+      <td class="num text-ok font-medium whitespace-nowrap">${fmtEcon(g.avg_kml)}</td>
+      <td class="num font-semibold text-primary whitespace-nowrap">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
     </tr>`;
   }).join("") : `<tr><td colspan="5" class="text-center text-muted py-5">Log fill-ups with fuel grade to compare real ₹/km.</td></tr>`;
 
