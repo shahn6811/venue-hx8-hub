@@ -955,7 +955,13 @@ def test_report_center_depreciation_and_route_planner():
         assert client.get("/api/reports/generate/tco").get_data(as_text=True).find("200,000.00") != -1
         csv_r = client.get("/api/reports/generate/trips_csv")
         assert csv_r.status_code == 200 and "text/csv" in csv_r.headers.get("Content-Type", "")
+        csv_txt = csv_r.get_data(as_text=True)
+        assert "source,start_time,end_time,title" in csv_txt
+        assert client.get("/api/reports/generate/tco?start=2026-12-31&end=2026-01-01").status_code == 400
+        assert client.get("/api/reports/generate/trips_csv?start=2026-12-31&end=2026-01-01").status_code == 400
         assert client.get("/api/reports/generate/bogus").status_code == 400
+        hsts_r = client.get("/api/health", headers={"X-Forwarded-Proto": "https"})
+        assert "max-age=31536000" in (hsts_r.headers.get("Strict-Transport-Security") or "")
 
         # external_location defaults to False, blocking outbound route lookups
         rp_blocked = client.post("/api/route-planner", json={"origin": "Mumbai", "destination": "Lonavala"})

@@ -247,7 +247,7 @@ function buildTopics(data) {
       badgeCls: "badge-accent",
       live: "100% pure React Native (zero WebView) · Syncs the same Feature Flags & Passcode auth.",
       how: [
-        "Android APK (GitHub Actions build_apk.yml): builds venue-hx8-hub-v3.3.0-release.apk with native Kotlin Android Auto screens (6 templates) and an Android launcher widget reading the synced cache.",
+        "Android APK (GitHub Actions build_apk.yml): builds the latest release APK with native Kotlin Android Auto screens (6 templates) and an Android launcher widget reading the synced cache.",
         "To enable sideloaded Android Auto: Settings → Connected devices → Android Auto → tap Version 10× → Developer settings → check Unknown sources.",
         "iOS IPA (manual build_ios_ipa.yml): builds an unsigned .ipa for Sideloadly. Free Apple IDs expire every 7 days and cannot carry Apple's CarPlay entitlement (paid $99/yr Apple Developer Program required for hardware CarPlay). Safari PWA stays free with zero expiry.",
         "Multi-owner / selling the app: expand 'Change server URL' on the Passcode screen—the exact same APK works for any car owner pointing at their own Vercel + Turso hub.",

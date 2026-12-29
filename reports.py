@@ -111,10 +111,14 @@ def _svg_eff_chart(refuels: List[Dict[str, Any]]) -> str:
         y = pad + (1 - (v - min_v) / span) * (h - pad * 2)
         coords.append((x, y, v, str(pts[i].get("event_time", ""))[:10]))
     poly = " ".join(f"{x:.1f},{y:.1f}" for x, y, _, _ in coords)
+    label_step = max(1, (len(coords) + 15) // 16)
     dots = "".join(
         f"<circle cx='{x:.1f}' cy='{y:.1f}' r='3.5' fill='#4f46e5' />"
-        f"<text x='{x:.1f}' y='{y - 8:.1f}' text-anchor='middle' font-size='9' fill='#334155'>{v:.1f}</text>"
-        for x, y, v, _ in coords
+        + (
+            f"<text x='{x:.1f}' y='{y - 8:.1f}' text-anchor='middle' font-size='9' fill='#334155'>{v:.1f}</text>"
+            if (i % label_step == 0 or i == len(coords) - 1) else ""
+        )
+        for i, (x, y, v, _) in enumerate(coords)
     )
     return (
         f"<svg viewBox='0 0 {w} {h}' style='width:100%;max-height:190px;border:1px solid #e2e8f0;border-radius:8px;background:#fafbff'>"
@@ -212,7 +216,7 @@ def render_report_html(
         <table><thead><tr><th>Type</th><th>Document</th><th>Expiry</th><th>Status</th></tr></thead><tbody>{doc_rows}</tbody></table>
         <h2>Service &amp; Maintenance Records</h2>{_cost_table([c for c in costs if not c.get('is_income')])}
         <h2>Tyre Checks &amp; Rotations</h2>{_tyre_table(tyres)}
-        <h2>Verified Fill-Up History</h2>{_refuel_table(refuels[:40])}"""
+        <h2>Verified Fill-Up History{f" (Latest 40 of {len(refuels)})" if len(refuels) > 40 else ""}</h2>{_refuel_table(refuels[:40])}"""
         return _page_shell("Seller's Vehicle History Report", range_sub, body, veh_label)
 
     if kind == "tco":
