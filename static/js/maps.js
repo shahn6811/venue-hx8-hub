@@ -1,4 +1,4 @@
-import { state, esc, fmtSpeed, relativeAge } from "./core.js";
+import { state, esc, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, relativeAge } from "./core.js";
 import { isPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 
@@ -9,6 +9,7 @@ const lastViews = {};
 let playbackTimer = null;
 let playbackMarker = null;
 let lastOverviewSig = "";
+let lastFuelSig = "";
 
 let routeVersion = 0;
 export const onlineMaps = () => !isPrivacyMode() && state.data?.feature_flags?.external_location === true;
@@ -30,6 +31,7 @@ export function clearLocationMaps() {
   stopPlayback();
   playbackMarker = null;
   lastOverviewSig = "";
+  lastFuelSig = "";
   for (const key of Object.keys(observers)) {
     observers[key].disconnect();
     delete observers[key];
@@ -106,6 +108,7 @@ export function renderOverviewMap(points) {
   const ovBtn = document.getElementById("overviewEnableMapsBtn");
   if (isPrivacyMode()) {
     lastOverviewSig = "";
+  lastFuelSig = "";
     layers.overview?.clearLayers();
     if (metaEl) metaEl.textContent = "GPS masked";
     if (overlay) {
@@ -118,6 +121,7 @@ export function renderOverviewMap(points) {
   }
   if (!onlineMaps()) {
     lastOverviewSig = "";
+  lastFuelSig = "";
     layers.overview?.clearLayers();
     if (metaEl) metaEl.textContent = points?.length ? "Maps off" : "Awaiting GPS";
     if (overlay) {
@@ -130,6 +134,7 @@ export function renderOverviewMap(points) {
   }
   if (!points || !points.length) {
     lastOverviewSig = "";
+  lastFuelSig = "";
     layers.overview?.clearLayers();
     if (metaEl) metaEl.textContent = "Awaiting GPS";
     if (overlay) {
@@ -171,8 +176,13 @@ export function renderFuelMap(refuels) {
   const ovTitle = document.getElementById("fuelMapOverlayTitle");
   const ovSub = document.getElementById("fuelMapOverlaySub");
   const ovBtn = document.getElementById("fuelEnableMapsBtn");
-  const gpsFills = (refuels || []).filter((r) => r.lat != null && r.lon != null);
+  const metaEl = document.getElementById("fuelMapMeta");
+  const allFills = refuels || [];
+  const gpsFills = allFills.filter((r) => r.lat != null && r.lon != null);
   if (isPrivacyMode()) {
+    lastFuelSig = "";
+    layers.fuel?.clearLayers();
+    if (metaEl) metaEl.textContent = "Hidden in privacy mode";
     if (overlay) {
       overlay.classList.remove("hidden");
       if (ovTitle) ovTitle.textContent = "Locations hidden";
@@ -182,6 +192,9 @@ export function renderFuelMap(refuels) {
     return;
   }
   if (!onlineMaps()) {
+    lastFuelSig = "";
+    layers.fuel?.clearLayers();
+    if (metaEl) metaEl.textContent = `${gpsFills.length} of ${allFills.length} fills geotagged`;
     if (overlay) {
       overlay.classList.remove("hidden");
       if (ovTitle) ovTitle.textContent = "Online maps are off";
@@ -191,6 +204,9 @@ export function renderFuelMap(refuels) {
     return;
   }
   if (!gpsFills.length) {
+    lastFuelSig = "";
+    layers.fuel?.clearLayers();
+    if (metaEl) metaEl.textContent = `0 of ${allFills.length} fills geotagged`;
     if (overlay) {
       overlay.classList.remove("hidden");
       if (ovTitle) ovTitle.textContent = "No geotagged fill-ups yet";
@@ -199,16 +215,23 @@ export function renderFuelMap(refuels) {
     }
     return;
   }
+  if (metaEl) metaEl.textContent = `${gpsFills.length} of ${allFills.length} fills geotagged`;
   overlay?.classList.add("hidden");
   const map = ensureMap("fuel", "fuelLogMap");
   if (!map) return;
+  const sig = `${state.unit}|${gpsFills.map((r) => `${r.id}:${r.lat}:${r.lon}:${r.effective_cost_inr ?? r.cost_inr}:${r.liters_actual}:${r.price_per_l}`).join("|")}`;
+  if (sig === lastFuelSig) return;
+  lastFuelSig = sig;
   const layer = layers.fuel;
   layer.clearLayers();
   const lls = [];
   gpsFills.forEach((r) => {
     lls.push([r.lat, r.lon]);
+    const costTxt = (r.effective_cost_inr ?? r.cost_inr) != null ? fmtINR(r.effective_cost_inr ?? r.cost_inr) : "—";
+    const volTxt = r.liters_actual != null ? fmtVol(r.liters_actual, 2) : "—";
+    const priceTxt = r.price_per_l != null ? fmtPricePerVol(r.price_per_l) : "—";
     L.circleMarker([r.lat, r.lon], { radius: 7.5, color: "#fff", weight: 2, fillColor: "#4f46e5", fillOpacity: 0.95 })
-      .bindPopup(isPrivacyMode() ? "<strong>Fuel Station (masked)</strong>" : `<strong>${esc(r.station || r.event_time)}</strong><br/>₹${r.effective_cost_inr ?? r.cost_inr} · ${r.liters_actual} L · ₹${r.price_per_l}/L`)
+      .bindPopup(`<strong>${esc(r.station || r.event_time)}</strong><br/>${esc(costTxt)} · ${esc(volTxt)} · ${esc(priceTxt)}`)
       .addTo(layer);
   });
   lastViews.fuel = { bounds: lls, options: { padding: [30, 30], maxZoom: 14, animate: false } };

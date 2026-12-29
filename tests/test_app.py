@@ -256,7 +256,9 @@ def test_soft_deleted_refuel_excluded_and_csv_sanitized(temp_env):
     assert tstore.delete_refuel(r["id"]) is True
     dash = tstore.get_dashboard_payload()
     assert all(x["id"] != r["id"] for x in dash["refuels"])
-    assert "9999" not in tstore.export_csv("refuels")
+    import csv, io
+    csv_rows = list(csv.DictReader(io.StringIO(tstore.export_csv("refuels"))))
+    assert all(row["id"] != str(r["id"]) and row["odometer_km"] != "9999.0" for row in csv_rows)
     assert dbm.restore_item("refuel_events", r["id"]) is True
     assert any(x["id"] == r["id"] for x in tstore.get_dashboard_payload()["refuels"])
 

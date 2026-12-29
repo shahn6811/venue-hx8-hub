@@ -2342,7 +2342,12 @@ def api_export_csv(kind: str):
         return Response(fuelio.export_costs_csv(), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="venue_costs.csv"'})
     if kind not in ("snapshots", "journeys", "refuels"):
         return jsonify({"error": "Invalid export kind."}), 400
-    return Response(store.export_csv(kind), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="venue_{kind}.csv"'})
+    vid = None
+    if kind == "refuels":
+        raw_vid = (request.args.get("vehicle_id") or "").strip()
+        if raw_vid.isascii() and raw_vid.isdigit():
+            vid = int(raw_vid)
+    return Response(store.export_csv(kind, vehicle_id=vid), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="venue_{kind}.csv"'})
 
 
 @app.get("/api/export/json")

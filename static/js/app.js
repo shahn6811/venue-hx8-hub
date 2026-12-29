@@ -190,6 +190,7 @@ function switchFuelSub(sub) {
   state.activeFuelSub = sub;
   document.querySelectorAll("[data-fuel-sub]").forEach((b) => b.classList.toggle("active", b.dataset.fuelSub === sub));
   ["list", "stats", "charts", "map"].forEach((s) => $(`fuelSub-${s}`)?.classList.toggle("hidden", s !== sub));
+  $("fuelFilterRow")?.classList.toggle("hidden", sub !== "list");
   if (sub === "charts") renderFuelCharts();
   if (sub === "map") { renderFuelMap(state.data?.fuelio?.refuels); invalidateMap("fuel"); }
 }
@@ -1089,9 +1090,24 @@ function renderSmart() {
 
 function renderFuel() {
   const f = state.data.fuelio;
+  const priv = isPrivacyMode();
+  const activeFilter = state.fuelFilter || "all";
+  document.querySelectorAll("[data-fuel-filter]").forEach((b) => b.classList.toggle("is-active", b.dataset.fuelFilter === activeFilter));
+  if ($("fuelCsvExportLink")) {
+    $("fuelCsvExportLink").href = `/api/export/csv/refuels?vehicle_id=${encodeURIComponent(state.vehicleId || 1)}`;
+  }
   const allRefuels = f.refuels || [];
   const q = ($("fuelSearchInput").value || "").trim().toLowerCase();
-  const refuels = allRefuels.filter((r) => !q || `${r.event_time} ${r.station || ""} ${r.notes || ""} ${r.fuel_type}`.toLowerCase().includes(q));
+  const refuels = allRefuels.filter((r) => {
+    if (activeFilter === "full" && (r.status_badge !== "full" && r.status_badge !== "baseline" && r.status_badge !== "first_full_after_missed")) return false;
+    if (activeFilter === "partial" && r.status_badge !== "partial" && r.status_badge !== "incomplete") return false;
+    if (activeFilter === "missed" && !r.missed_prev && r.status_badge !== "missed_prev") return false;
+    if (activeFilter === "receipt" && !(r.attachments && r.attachments.length)) return false;
+    if (activeFilter === "gps" && (r.lat == null || r.lon == null)) return false;
+    if (!q) return true;
+    const hay = `${r.event_time} ${priv ? "" : `${r.station || ""} ${r.notes || ""}`} ${r.fuel_type}`.toLowerCase();
+    return hay.includes(q);
+  });
   const groups = {};
   refuels.forEach((r) => { const m = String(r.event_time || "").slice(0, 7); (groups[m] = groups[m] || []).push(r); });
   const badges = {
@@ -1105,14 +1121,16 @@ function renderFuel() {
   };
 
   const st = f.stats || {};
+  const econFactor = state.unit === "imperial" ? 2.35215 : 1;
+  const econUnit = state.unit === "imperial" ? " mpg" : " km/L";
   const avgPriceL = st.total_fuel_liters > 0 ? st.total_fuel_spend / st.total_fuel_liters : null;
   if ($("fuelHeroAvg")) $("fuelHeroAvg").textContent = fmtEcon(st.weighted_avg_kml);
   if ($("fuelHeroLast")) $("fuelHeroLast").textContent = fmtEcon(st.last_kml);
   if ($("fuelHeroLastSub")) {
     if (st.weighted_avg_kml != null && st.last_kml != null) {
-      const diff = st.last_kml - st.weighted_avg_kml;
-      const cls = diff >= 0 ? "badge-ok" : diff < -1 ? "badge-warn" : "";
-      $("fuelHeroLastSub").innerHTML = `<span class="badge ${cls} fuel-disc-pill tabular-nums">${diff >= 0 ? "+" : ""}${diff.toFixed(2)} vs avg</span>`;
+      const diff = (st.last_kml - st.weighted_avg_kml) * econFactor;
+      const cls = diff >= 0 ? "badge-ok" : (st.last_kml - st.weighted_avg_kml) < -1 ? "badge-warn" : "";
+      $("fuelHeroLastSub").innerHTML = `<span class="badge ${cls} fuel-disc-pill tabular-nums">${diff >= 0 ? "+" : ""}${diff.toFixed(state.unit === "imperial" ? 1 : 2)}${econUnit} vs avg</span>`;
     } else {
       $("fuelHeroLastSub").textContent = "Awaiting 2 full fills";
     }
@@ -1122,7 +1140,7 @@ function renderFuel() {
   if ($("fuelHeroCpk")) $("fuelHeroCpk").textContent = st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—";
   if ($("fuelHeroCountSub")) $("fuelHeroCountSub").textContent = `${st.fill_count ?? 0} fills · ${fmtVol(st.total_fuel_liters, 1)}`;
 
-  const matchBar = q
+  const matchBar = (q || activeFilter !== "all")
     ? `<div class="text-xs text-muted px-1 tabular-nums">Showing <strong class="text-primary">${refuels.length}</strong> of ${allRefuels.length} fill-ups</div>`
     : "";
 
@@ -1137,7 +1155,7 @@ function renderFuel() {
         <div class="micro-label">${esc(monthLabel(m))}</div>
         <div class="fuel-month-pill">${mRows.length} fill${mRows.length === 1 ? "" : "s"} · ${fmtVol(mLit, 1)} · ${fmtINR(mSpend)}</div>
       </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">${mRows.map((r) => {
+      <div class="grid grid-cols-1 md:grid-cols-2 fuel-card-grid">${mRows.map((r) => {
         const [bc, bt, bTitle, tone] = badges[r.status_badge] || badges.full;
         const cleanNotes = maskText(dedupeStationNotes(r.notes, r.station));
         const stDisplay = r.station ? maskStation(r.station) : "";
@@ -1170,11 +1188,11 @@ function renderFuel() {
           </div>
 
           <!-- Zone 3: Structured Metadata Left | Quiet Ghost Actions Right -->
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t" style="border-color:var(--border)">
+          <div class="flex flex-wrap items-center justify-between gap-2 fuel-card-foot border-t" style="border-color:var(--border)">
             <div class="fuel-card-notes">${cleanNotes ? esc(cleanNotes) : "—"}</div>
             <div class="flex items-center gap-1 shrink-0">
-              <button class="btn btn-sm btn-ghost" data-edit-refuel="${r.id}">Edit / Receipt</button>
-              <button class="btn btn-sm btn-ghost btn-ghost-danger" data-del-refuel="${r.id}">Delete</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-edit-refuel="${r.id}">Edit / Receipt</button>
+              <button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-del-refuel="${r.id}">Delete</button>
             </div>
           </div>
         </article>`;
@@ -1185,14 +1203,17 @@ function renderFuel() {
   $("fuelSub-list").innerHTML = monthsHtml
     ? matchBar + monthsHtml
     : `${matchBar}<div class="card p-8 text-center space-y-3 text-xs text-muted">
-        <div>${q ? "No fill-ups match your search." : "No fill-ups logged yet."}</div>
+        <div>${(q || activeFilter !== "all") ? "No fill-ups match your filter." : "No fill-ups logged yet."}</div>
         <div class="flex flex-wrap justify-center gap-2">
           <button type="button" class="btn btn-primary btn-sm" id="emptyAddFuelBtn">+ Add Fill-Up</button>
-          ${!q ? '<button type="button" class="btn btn-sm" id="emptyImportFuelBtn">Import CSV Backup</button>' : ""}
+          ${(!q && activeFilter === "all") ? '<button type="button" class="btn btn-sm" id="emptyImportFuelBtn">Import CSV Backup</button>' : ""}
         </div>
       </div>`;
   $("emptyAddFuelBtn")?.addEventListener("click", () => openRefuelModal(null, false));
-  $("emptyImportFuelBtn")?.addEventListener("click", () => switchTab("reports"));
+  $("emptyImportFuelBtn")?.addEventListener("click", () => {
+    switchTab("reports");
+    setTimeout(() => $("fuelioCsvFile")?.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+  });
 
   $("fuelSub-list").querySelectorAll("[data-edit-refuel]").forEach((b) => b.onclick = () => openRefuelModal(f.refuels.find((x) => x.id === Number(b.dataset.editRefuel))));
   $("fuelSub-list").querySelectorAll("[data-del-refuel]").forEach((b) => b.onclick = async () => {
@@ -1219,17 +1240,24 @@ function renderFuel() {
       <div class="fuel-stat-val">${esc(value)}</div>
       ${sub ? `<div class="text-[11px] text-muted mt-1 tabular-nums">${esc(sub)}</div>` : ""}
     </div>`;
+  const lastDiffTxt = st.weighted_avg_kml != null && st.last_kml != null
+    ? `${(st.last_kml - st.weighted_avg_kml) >= 0 ? "+" : ""}${((st.last_kml - st.weighted_avg_kml) * econFactor).toFixed(state.unit === "imperial" ? 1 : 2)}${econUnit} vs avg`
+    : "—";
   $("fuelSub-stats").innerHTML = [
     fuelStatCard("Weighted Avg", fmtEcon(st.weighted_avg_kml), "Exact full-to-full"),
-    fuelStatCard("Last Cycle", fmtEcon(st.last_kml), st.weighted_avg_kml && st.last_kml ? `${st.last_kml >= st.weighted_avg_kml ? "+" : ""}${(st.last_kml - st.weighted_avg_kml).toFixed(2)} vs avg` : "—"),
+    fuelStatCard("Last Cycle", fmtEcon(st.last_kml), lastDiffTxt),
     fuelStatCard("Best / Worst", fmtEcon(st.best_kml), `Worst ${fmtEcon(st.worst_kml)}`),
     fuelStatCard("Fill-Ups", `${st.fill_count ?? 0}`, `${fmtVol(st.total_fuel_liters, 1)} total`),
     fuelStatCard("Total Spend", fmtINR(st.total_fuel_spend), avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : "—"),
-    fuelStatCard("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", "Actual spend per km"),
+    fuelStatCard("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", state.unit === "imperial" ? "Actual spend per mi" : "Actual spend per km"),
     `<button type="button" id="fuelCompareGradesBtn" class="fuel-compare-cta"><div><div class="micro-label">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-1">Compare 91 vs 95 vs E20</div><div class="text-[11px] text-muted mt-0.5">Real-world economy &amp; ₹/km in Smart Insights</div></div><span class="text-accent font-semibold text-base shrink-0" aria-hidden="true">→</span></button>`,
   ].join("");
-  $("fuelCompareGradesBtn")?.addEventListener("click", () => switchTab("smart"));
+  $("fuelCompareGradesBtn")?.addEventListener("click", () => {
+    switchTab("smart");
+    setTimeout(() => $("smGradeBody")?.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  });
   if (state.activeFuelSub === "charts") renderFuelCharts();
+  if (state.activeFuelSub === "map") renderFuelMap(allRefuels);
 }
 
 function renderFuelCharts() {
@@ -1237,7 +1265,7 @@ function renderFuelCharts() {
   const pts = state.data?.fuelio?.trends?.consumption_points || [];
   if (pts.length) {
     $("fuelEffFullEmpty")?.classList.add("hidden");
-    renderBarChart("fuelEffFull", "fuelEffFullChart", pts.map((p) => String(p.date || "")), [{
+    renderBarChart("fuelEffFull", "fuelEffFullChart", pts.map((p) => String(p.date || "").slice(5)), [{
       label: state.unit === "imperial" ? "mpg" : "km/L",
       data: pts.map((p) => state.unit === "imperial" ? Number((p.kml * 2.35215).toFixed(1)) : p.kml),
       backgroundColor: pal.accent,
@@ -1981,47 +2009,7 @@ async function loadSnapshotsPage() {
   applyPrivacyMaskToDom();
 }
 
-function openRefuelModal(row = null, isDraft = false) {
-  $("refuelForm").reset();
-  $("refuelEditId").value = row ? row.id : "";
-  $("refuelIsDraft").value = isDraft ? "1" : "0";
-  $("refuelFormTitle").textContent = isDraft ? "Confirm Detected Fill-Up" : (row ? `Edit Fill-Up #${row.id}` : "Quick Fill-Up");
-  const hint = $("refuelPrefillHint");
-  if (hint) {
-    if (isDraft && row) {
-      const est = row.est_liters_from_pct != null ? `~${fmtVol(row.est_liters_from_pct, 1)} estimated · ` : "";
-      const st = row.station ? `${maskStation(row.station)} · ` : "";
-      const dte = (row.range_before_km != null && row.range_after_km != null) ? `DTE ${fmtDist(row.range_before_km, 0)}→${fmtDist(row.range_after_km, 0)}` : "";
-      hint.textContent = `Auto-prefilled: +${row.added_pct ?? "?"}% jump (${est}${fmtDist(row.odometer_km, 0)}) · ${st}${dte}`;
-      hint.classList.remove("hidden");
-    } else {
-      hint.classList.add("hidden");
-      hint.textContent = "";
-    }
-  }
-  const savedType = localStorage.getItem("venue_last_fuel_type") || "95 E20";
-  const savedStation = localStorage.getItem("venue_last_station") || "";
-  $("refuelOdo").value = row ? (row.odometer_km ?? "") : (state.data.latest?.odometer_km ?? "");
-  $("refuelTime").value = row ? row.event_time : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
-  $("refuelLiters").value = isDraft ? "" : (row?.liters_actual ?? "");
-  $("refuelLiters").placeholder = isDraft && row?.est_liters_from_pct != null ? `~${row.est_liters_from_pct}` : "24.5";
-  $("refuelType").value = row?.fuel_type || savedType;
-  $("refuelPrice").value = isDraft ? "" : (row?.price_per_l ?? "");
-  $("refuelCost").value = isDraft ? "" : (row?.cost_inr ?? "");
-  $("refuelDiscount").value = row?.discount ?? 0;
-  $("refuelFull").checked = row ? (row.full_tank !== 0) : true;
-  $("refuelMissed").checked = row ? Boolean(row.missed_prev) : false;
-  $("refuelStation").value = row?.station || (row ? "" : savedStation);
-  $("refuelCity").value = row?.city || "";
-  $("refuelLat").value = row?.lat ?? (state.data.latest?.lat ?? "");
-  $("refuelLon").value = row?.lon ?? (state.data.latest?.lon ?? "");
-  $("refuelWeatherTemp").value = row?.weather_temp_c ?? "";
-  $("refuelWeatherDesc").value = row?.weather_desc || "";
-  $("refuelNotes").value = row?.notes || "";
-  // Camera receipt upload stays visible on create, confirm, and edit
-  $("refuelUploadWrap").classList.remove("hidden");
-  const liveEff = $("refuelLiveEff");
-  if (liveEff) { liveEff.classList.add("hidden"); liveEff.textContent = ""; }
+function renderRefuelAttachments(row, isDraft) {
   $("refuelAttachmentsList").innerHTML = (row && !isDraft) ? (row.attachments || []).map((a) => {
     const isPdf = String(a.filename || "").toLowerCase().endsWith(".pdf") || String(a.mime_type || "").includes("pdf");
     return `
@@ -2044,7 +2032,7 @@ function openRefuelModal(row = null, isDraft = false) {
         const j = await r.json().catch(() => ({}));
         if (r.ok && j.dashboard) {
           applyDashboard(j.dashboard);
-          openRefuelModal(j.dashboard.fuelio.refuels.find((x) => x.id === row.id), false);
+          renderRefuelAttachments(j.dashboard.fuelio.refuels.find((x) => x.id === row.id), false);
           showToast("Receipt removed.", "info");
         } else {
           showToast(j.error || `Failed to remove receipt (HTTP ${r.status}).`, "warning");
@@ -2056,6 +2044,71 @@ function openRefuelModal(row = null, isDraft = false) {
       }
     });
   }
+}
+
+function openRefuelModal(row = null, isDraft = false) {
+  $("refuelForm").reset();
+  $("refuelEditId").value = row ? row.id : "";
+  $("refuelIsDraft").value = isDraft ? "1" : "0";
+  $("refuelFormTitle").textContent = isDraft ? "Confirm Detected Fill-Up" : (row ? `Edit Fill-Up #${row.id}` : "Quick Fill-Up");
+  const vehicles = state.data?.fuelio?.vehicles || [];
+  const vehBadge = $("refuelVehicleBadge");
+  if (vehBadge) {
+    const targetVid = row?.vehicle_id || state.vehicleId || vehicles[0]?.id;
+    const vObj = vehicles.find((v) => String(v.id) === String(targetVid));
+    const showV = vehicles.length > 1 && vObj;
+    vehBadge.classList.toggle("hidden", !showV);
+    if (showV) vehBadge.textContent = vObj.name || vObj.model || `Vehicle #${vObj.id}`;
+  }
+  const hint = $("refuelPrefillHint");
+  if (hint) {
+    if (isDraft && row) {
+      const est = row.est_liters_from_pct != null ? `~${fmtVol(row.est_liters_from_pct, 1)} estimated · ` : "";
+      const st = row.station ? `${maskStation(row.station)} · ` : "";
+      const dte = (row.range_before_km != null && row.range_after_km != null) ? `DTE ${fmtDist(row.range_before_km, 0)}→${fmtDist(row.range_after_km, 0)}` : "";
+      hint.textContent = `Auto-prefilled: +${row.added_pct ?? "?"}% jump (${est}${fmtDist(row.odometer_km, 0)}) · ${st}${dte}`;
+      hint.classList.remove("hidden");
+    } else {
+      hint.classList.add("hidden");
+      hint.textContent = "";
+    }
+  }
+  const isBluelinkVeh = state.data?.smart?.is_bluelink_vehicle !== false;
+  const priv = isPrivacyMode();
+  const savedType = localStorage.getItem("venue_last_fuel_type") || "95 E20";
+  const savedStation = localStorage.getItem("venue_last_station") || "";
+  $("refuelOdo").value = row ? (row.odometer_km ?? "") : (isBluelinkVeh ? (state.data.latest?.odometer_km ?? "") : "");
+  $("refuelTime").value = row ? row.event_time : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
+  $("refuelLiters").value = isDraft ? "" : (row?.liters_actual ?? "");
+  $("refuelLiters").placeholder = isDraft && row?.est_liters_from_pct != null ? `~${row.est_liters_from_pct}` : "24.5";
+  const typeSel = $("refuelType");
+  typeSel.querySelectorAll("[data-custom-grade]").forEach((opt) => opt.remove());
+  const desiredType = row?.fuel_type || savedType;
+  if (desiredType && !Array.from(typeSel.options).some((o) => o.value === desiredType)) {
+    const customOpt = document.createElement("option");
+    customOpt.value = desiredType;
+    customOpt.textContent = desiredType;
+    customOpt.dataset.customGrade = "1";
+    typeSel.appendChild(customOpt);
+  }
+  typeSel.value = desiredType;
+  $("refuelPrice").value = isDraft ? "" : (row?.price_per_l ?? "");
+  $("refuelCost").value = isDraft ? "" : (row?.cost_inr ?? "");
+  $("refuelDiscount").value = row?.discount ?? 0;
+  $("refuelFull").checked = row ? (row.full_tank !== 0) : true;
+  $("refuelMissed").checked = row ? Boolean(row.missed_prev) : false;
+  $("refuelStation").value = row?.station || (row ? "" : savedStation);
+  $("refuelCity").value = row?.city || "";
+  $("refuelLat").value = row ? (row.lat ?? "") : (isBluelinkVeh && !priv ? (state.data.latest?.lat ?? "") : "");
+  $("refuelLon").value = row ? (row.lon ?? "") : (isBluelinkVeh && !priv ? (state.data.latest?.lon ?? "") : "");
+  $("refuelWeatherTemp").value = row?.weather_temp_c ?? "";
+  $("refuelWeatherDesc").value = row?.weather_desc || "";
+  $("refuelNotes").value = row?.notes || "";
+  // Camera receipt upload stays visible on create, confirm, and edit
+  $("refuelUploadWrap").classList.remove("hidden");
+  const liveEff = $("refuelLiveEff");
+  if (liveEff) { liveEff.classList.add("hidden"); liveEff.textContent = ""; }
+  renderRefuelAttachments(row, isDraft);
   $("refuelModal").classList.remove("hidden");
   setTimeout(() => $("refuelCost")?.focus(), 40);
 }
@@ -2619,6 +2672,10 @@ function wireEvents() {
   $("chartMetricSelect").onchange = renderMainChart;
   $("chartRangeSelect").onchange = renderMainChart;
   $("fuelSearchInput").oninput = debounce(renderFuel, 180);
+  document.querySelectorAll("[data-fuel-filter]").forEach((b) => b.onclick = () => {
+    state.fuelFilter = b.dataset.fuelFilter;
+    renderFuel();
+  });
   $("tripSearchInput").oninput = debounce(renderTrips, 180);
   document.querySelectorAll("[data-trip-filter]").forEach((b) => b.onclick = () => {
     state.tripFilter = b.dataset.tripFilter;
@@ -2831,8 +2888,8 @@ function wireEvents() {
   }));
   $("refuelPrice").oninput = () => {
     const p = Number($("refuelPrice").value), l = Number($("refuelLiters").value), c = Number($("refuelCost").value);
-    if (p > 0 && l > 0) $("refuelCost").value = (p * l).toFixed(2);
-    else if (p > 0 && c > 0) $("refuelLiters").value = (c / p).toFixed(2);
+    if (p > 0 && c > 0) $("refuelLiters").value = (c / p).toFixed(2);
+    else if (p > 0 && l > 0) $("refuelCost").value = (p * l).toFixed(2);
     updateRefuelLiveEff();
   };
   $("refuelCost").oninput = $("refuelLiters").oninput = () => {
@@ -2869,7 +2926,7 @@ function wireEvents() {
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
         applyDashboard(j.dashboard);
-        openRefuelModal(j.dashboard.fuelio.refuels.find((x) => x.id === Number(rid)), false);
+        renderRefuelAttachments(j.dashboard.fuelio.refuels.find((x) => x.id === Number(rid)), false);
         showToast("Receipt attached.", "success");
       } else {
         showToast(j.error || `Upload failed (HTTP ${r.status}).`, "danger");

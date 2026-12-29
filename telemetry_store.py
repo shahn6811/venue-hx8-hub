@@ -1743,7 +1743,7 @@ class TelemetryStore:
             r = conn.execute("SELECT * FROM telemetry_snapshots WHERE id = ?", (snapshot_id,)).fetchone()
             return self._row_to_snapshot_dict(r, include_raw=True) if r else None
 
-    def export_csv(self, kind: str = "snapshots") -> str:
+    def export_csv(self, kind: str = "snapshots", vehicle_id: Optional[int] = None) -> str:
         buf = io.StringIO()
         with self._lock, self._connect() as conn:
             if kind == "journeys":
@@ -1755,14 +1755,18 @@ class TelemetryStore:
                     "end_battery_pct", "max_fine_dust", "notes",
                 ]
             elif kind == "refuels":
-                rows = [
-                    dict(r) for r in conn.execute(
-                        "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed' ORDER BY event_time DESC"
-                    ).fetchall()
-                ]
+                sql = "SELECT * FROM refuel_events WHERE deleted_at IS NULL AND COALESCE(status, 'confirmed') = 'confirmed'"
+                params: tuple = ()
+                if vehicle_id is not None:
+                    sql += " AND COALESCE(vehicle_id, 1) = ?"
+                    params = (int(vehicle_id),)
+                sql += " ORDER BY event_time DESC"
+                rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
                 fields = [
-                    "id", "event_time", "source", "odometer_km", "fuel_before_pct", "fuel_after_pct",
-                    "added_pct", "liters_actual", "cost_inr", "price_per_l", "station", "notes",
+                    "id", "vehicle_id", "event_time", "source", "odometer_km", "fuel_before_pct",
+                    "fuel_after_pct", "added_pct", "liters_actual", "cost_inr", "discount",
+                    "price_per_l", "full_tank", "missed_prev", "fuel_type", "station", "city",
+                    "lat", "lon", "weather_temp_c", "notes",
                 ]
             else:
                 rows = [

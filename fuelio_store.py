@@ -579,11 +579,13 @@ class FuelioStore:
                     else:
                         r["status_badge"] = "incomplete"
             else:
-                if liters is not None:
+                if liters is not None and liters > 0:
                     partial_liters += liters
                     excluded_km += r.get("exclude_distance") or 0.0
                     partial_cost += (r.get("effective_cost_inr") or 0.0)
-                r["status_badge"] = "partial"
+                    r["status_badge"] = "partial"
+                else:
+                    r["status_badge"] = "incomplete"
 
         rows.sort(key=lambda r: (r["event_time"], r.get("odometer_km") or 0, r["id"]), reverse=True)
         return rows
@@ -1200,61 +1202,103 @@ class FuelioStore:
             return conn.execute(sql, (target_id,)).fetchone() is not None
 
     def save_refuel_full(self, payload: Dict[str, Any], refuel_id: Optional[int] = None, *, operation=None, attachment=None) -> Dict[str, Any]:
-        liters = _opt_nonneg(payload, "liters_actual")
-        cost = _opt_nonneg(payload, "cost_inr")
-        price = _opt_nonneg(payload, "price_per_l")
-        discount = _opt_nonneg(payload, "discount") or 0.0
-        if liters is not None and liters == 0:
-            raise ValueError("liters_actual must be greater than 0.")
-        if price is not None and price == 0:
-            raise ValueError("price_per_l must be greater than 0.")
-        if cost is None and liters is not None and price is not None:
-            cost = round(liters * price, 2)
-        if price is None and cost is not None and cost > 0 and liters is not None and liters > 0:
-            price = round(cost / liters, 2)
-        if liters is None and cost is not None and cost > 0 and price is not None and price > 0:
-            liters = round(cost / price, 2)
-        if liters is None and cost is None and price is None:
-            raise ValueError("Provide at least liters_actual, cost_inr, or price_per_l.")
-        if cost is not None and discount > cost:
-            raise ValueError("discount cannot exceed cost_inr.")
-
-        event_time = str(payload.get("event_time") or _now_str()).strip()
-        if len(event_time) == 16:
-            event_time += ":00"
-        if _parse_dt(event_time) is None:
-            raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS date/time.")
-        odo = _opt_nonneg(payload, "odometer_km")
-        has_fb = "fuel_before_pct" in payload and payload.get("fuel_before_pct") not in (None, "")
-        has_fa = "fuel_after_pct" in payload and payload.get("fuel_after_pct") not in (None, "")
-        fb = int(payload["fuel_before_pct"]) if has_fb else None
-        fa = int(payload["fuel_after_pct"]) if has_fa else None
-        if fb is not None and not (0 <= fb <= 100):
-            raise ValueError("fuel_before_pct must be between 0 and 100.")
-        if fa is not None and not (0 <= fa <= 100):
-            raise ValueError("fuel_after_pct must be between 0 and 100.")
-        full_tank = 1 if payload.get("full_tank") in (None, "", True, 1, "1", "true") else (0 if payload.get("full_tank") in (False, 0, "0", "false") else -1)
-        if full_tank not in (0, 1):
-            raise ValueError("full_tank must be 0 or 1.")
-        missed_prev = 1 if payload.get("missed_prev") in (True, 1, "1", "true") else 0
-        f_type = str(payload.get("fuel_type") or "Petrol").strip()
-        w_temp = float(payload["weather_temp_c"]) if payload.get("weather_temp_c") not in (None, "") else None
-        if w_temp is not None and not math.isfinite(w_temp):
-            raise ValueError("weather_temp_c must be a finite number.")
-        w_desc = (payload.get("weather_desc") or "").strip() or None
-        lat = _opt_coord(payload, "lat", -90.0, 90.0)
-        lon = _opt_coord(payload, "lon", -180.0, 180.0)
-        station = (payload.get("station") or "").strip() or None
-        city = (payload.get("city") or "").strip() or None
-        notes = (payload.get("notes") or "").strip() or None
-        vid_raw = payload.get("vehicle_id")
-        vid = int(vid_raw) if vid_raw not in (None, "") else None
-
         with self._lock, self._connect() as conn:
+            existing = None
             if refuel_id is not None:
                 existing = conn.execute("SELECT * FROM refuel_events WHERE id = ? AND deleted_at IS NULL", (refuel_id,)).fetchone()
                 if not existing:
                     raise LookupError("Refuel record not found.")
+
+            def _has(k: str) -> bool:
+                return k in payload
+
+            if existing is not None and not _has("liters_actual"):
+                liters = existing["liters_actual"]
+            else:
+                liters = _opt_nonneg(payload, "liters_actual")
+            if existing is not None and not _has("cost_inr"):
+                cost = existing["cost_inr"]
+            else:
+                cost = _opt_nonneg(payload, "cost_inr")
+            if existing is not None and not _has("price_per_l"):
+                price = existing["price_per_l"]
+            else:
+                price = _opt_nonneg(payload, "price_per_l")
+            if existing is not None and not _has("discount"):
+                discount = float(existing["discount"] or 0.0)
+            else:
+                discount = _opt_nonneg(payload, "discount") or 0.0
+
+            if liters is not None and liters == 0:
+                raise ValueError("liters_actual must be greater than 0.")
+            if price is not None and price == 0:
+                raise ValueError("price_per_l must be greater than 0.")
+            if cost is None and liters is not None and price is not None:
+                cost = round(liters * price, 2)
+            if price is None and cost is not None and cost > 0 and liters is not None and liters > 0:
+                price = round(cost / liters, 2)
+            if liters is None and cost is not None and cost > 0 and price is not None and price > 0:
+                liters = round(cost / price, 2)
+            if liters is None and cost is None and price is None:
+                raise ValueError("Provide at least liters_actual, cost_inr, or price_per_l.")
+            if discount > 0 and cost is None:
+                raise ValueError("discount requires cost_inr.")
+            if cost is not None and discount > cost:
+                raise ValueError("discount cannot exceed cost_inr.")
+
+            if existing is not None and (not _has("event_time") or payload.get("event_time") in (None, "")):
+                event_time = str(existing["event_time"]).strip()
+            else:
+                event_time = str(payload.get("event_time") or _now_str()).strip()
+            if len(event_time) == 16:
+                event_time += ":00"
+            if _parse_dt(event_time) is None:
+                raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS date/time.")
+
+            odo = existing["odometer_km"] if (existing is not None and not _has("odometer_km")) else _opt_nonneg(payload, "odometer_km")
+            has_fb = _has("fuel_before_pct") and payload.get("fuel_before_pct") not in (None, "")
+            has_fa = _has("fuel_after_pct") and payload.get("fuel_after_pct") not in (None, "")
+            fb = int(payload["fuel_before_pct"]) if has_fb else None
+            fa = int(payload["fuel_after_pct"]) if has_fa else None
+            if fb is not None and not (0 <= fb <= 100):
+                raise ValueError("fuel_before_pct must be between 0 and 100.")
+            if fa is not None and not (0 <= fa <= 100):
+                raise ValueError("fuel_after_pct must be between 0 and 100.")
+
+            if existing is not None and not _has("full_tank"):
+                full_tank = int(existing["full_tank"] if existing["full_tank"] is not None else 1)
+            else:
+                full_tank = 1 if payload.get("full_tank") in (None, "", True, 1, "1", "true") else (0 if payload.get("full_tank") in (False, 0, "0", "false") else -1)
+            if full_tank not in (0, 1):
+                raise ValueError("full_tank must be 0 or 1.")
+
+            if existing is not None and not _has("missed_prev"):
+                missed_prev = int(bool(existing["missed_prev"]))
+            else:
+                missed_prev = 1 if payload.get("missed_prev") in (True, 1, "1", "true") else 0
+
+            if existing is not None and (not _has("fuel_type") or payload.get("fuel_type") in (None, "")):
+                f_type = str(existing["fuel_type"] or "Petrol").strip()
+            else:
+                f_type = str(payload.get("fuel_type") or "Petrol").strip()
+
+            if existing is not None and not _has("weather_temp_c"):
+                w_temp = existing["weather_temp_c"]
+            else:
+                w_temp = float(payload["weather_temp_c"]) if payload.get("weather_temp_c") not in (None, "") else None
+            if w_temp is not None and not math.isfinite(w_temp):
+                raise ValueError("weather_temp_c must be a finite number.")
+
+            w_desc = existing["weather_desc"] if (existing is not None and not _has("weather_desc")) else ((payload.get("weather_desc") or "").strip() or None)
+            lat = existing["lat"] if (existing is not None and not _has("lat")) else _opt_coord(payload, "lat", -90.0, 90.0)
+            lon = existing["lon"] if (existing is not None and not _has("lon")) else _opt_coord(payload, "lon", -180.0, 180.0)
+            station = existing["station"] if (existing is not None and not _has("station")) else ((payload.get("station") or "").strip() or None)
+            city = existing["city"] if (existing is not None and not _has("city")) else ((payload.get("city") or "").strip() or None)
+            notes = existing["notes"] if (existing is not None and not _has("notes")) else ((payload.get("notes") or "").strip() or None)
+            vid_raw = payload.get("vehicle_id")
+            vid = int(vid_raw) if vid_raw not in (None, "") else None
+
+            if refuel_id is not None:
                 eff_vid = vid if vid is not None else (existing["vehicle_id"] or 1)
                 eff_fb = fb if has_fb else existing["fuel_before_pct"]
                 eff_fa = fa if has_fa else existing["fuel_after_pct"]
