@@ -1194,9 +1194,9 @@ class FuelioStore:
             raise ValueError("price_per_l must be greater than 0.")
         if cost is None and liters is not None and price is not None:
             cost = round(liters * price, 2)
-        if price is None and cost is not None and liters is not None and liters > 0:
+        if price is None and cost is not None and cost > 0 and liters is not None and liters > 0:
             price = round(cost / liters, 2)
-        if liters is None and cost is not None and price is not None and price > 0:
+        if liters is None and cost is not None and cost > 0 and price is not None and price > 0:
             liters = round(cost / price, 2)
         if liters is None and cost is None and price is None:
             raise ValueError("Provide at least liters_actual, cost_inr, or price_per_l.")
@@ -1213,6 +1213,10 @@ class FuelioStore:
         has_fa = "fuel_after_pct" in payload and payload.get("fuel_after_pct") not in (None, "")
         fb = int(payload["fuel_before_pct"]) if has_fb else None
         fa = int(payload["fuel_after_pct"]) if has_fa else None
+        if fb is not None and not (0 <= fb <= 100):
+            raise ValueError("fuel_before_pct must be between 0 and 100.")
+        if fa is not None and not (0 <= fa <= 100):
+            raise ValueError("fuel_after_pct must be between 0 and 100.")
         full_tank = 1 if payload.get("full_tank") in (None, "", True, 1, "1", "true") else (0 if payload.get("full_tank") in (False, 0, "0", "false") else -1)
         if full_tank not in (0, 1):
             raise ValueError("full_tank must be 0 or 1.")
