@@ -52,11 +52,60 @@ def test_f13_obd_bounds_secret_strip_and_reminder_maintenance_validation(tmp_pat
     assert r_rem.status_code == 201
     rid = r_rem.get_json()["reminder"]["id"]
     assert client.patch("/api/reminders/999999", json={"title": "Missing"}).status_code == 404
-    assert client.patch(f"/api/reminders/{rid}", json={"title": "Oil Change"}).status_code == 400
+    # Explicitly clearing the sole due trigger fails 400
+    assert client.patch(f"/api/reminders/{rid}", json={"title": "Oil Change", "due_date": None}).status_code == 400
+    # Partial PATCH preserves omitted fields (completion toggle & note edit)
+    r_done = client.patch(f"/api/reminders/{rid}", json={"completed": True})
+    assert r_done.status_code == 200
+    rem_done = r_done.get_json()["reminder"]
+    assert rem_done["completed"] == 1
+    assert rem_done["title"] == "Oil Change"
+    assert rem_done["due_date"] == "2027-05-01"
     assert client.delete(f"/api/reminders/{rid}").status_code == 200
     assert client.delete(f"/api/reminders/{rid}").status_code == 404
 
     # Vehicle rejects explicit tank_capacity_l <= 0 and absurd year
     assert client.post("/api/vehicles", json={"name": "BadTank", "tank_capacity_l": 0}).status_code == 400
     assert client.post("/api/vehicles", json={"name": "BadYear", "year": 1200}).status_code == 400
-    assert client.post("/api/vehicles", json={"name": "SecondCar", "year": 2025, "tank_capacity_l": 50}).status_code == 201
+    r_veh = client.post("/api/vehicles", json={
+        "name": "SecondCar", "make": "Honda", "model": "City",
+        "year": 2025, "plate": "MH02AB1234", "tank_capacity_l": 50,
+    })
+    assert r_veh.status_code == 201
+    vid2 = r_veh.get_json()["vehicle"]["id"]
+
+    # Partial PATCH on vehicle preserves omitted name, make, model, year, plate, tank_capacity_l
+    r_vpatch = client.patch(f"/api/vehicles/{vid2}", json={"plate": "MH02XY9999"})
+    assert r_vpatch.status_code == 200
+    v2 = r_vpatch.get_json()["vehicle"]
+    assert v2["plate"] == "MH02XY9999"
+    assert v2["name"] == "SecondCar"
+    assert v2["make"] == "Honda"
+    assert v2["model"] == "City"
+    assert v2["year"] == 2025
+    assert v2["tank_capacity_l"] == 50.0
+
+    # seed-defaults for secondary vehicle must NOT inherit primary Bluelink odometer
+    ts.record_snapshot({
+        "vehicle_time": "2026-12-26 12:00:00",
+        "fetched_at": "2026-12-26 12:00:05",
+        "odometer_km": 42000.0,
+        "fuel_pct": 60,
+        "range_km": 350,
+        "source": "cached",
+    })
+    r_seed = client.post("/api/reminders/seed-defaults", json={"vehicle_id": vid2})
+    assert r_seed.status_code == 200
+    v2_rems = fs.get_fuelio_payload(vehicle_id=vid2)["reminders"]
+    odo_rems = [r for r in v2_rems if r.get("due_odo_km") is not None]
+    assert all(r["due_odo_km"] < 40000.0 for r in odo_rems)
+
+    # Date-only reminders sort by remaining_days
+    client.post("/api/reminders", json={"vehicle_id": vid2, "title": "Later Date", "due_date": "2028-06-01"})
+    client.post("/api/reminders", json={"vehicle_id": vid2, "title": "Earlier Date", "due_date": "2027-06-01"})
+    date_titles = [
+        r["title"]
+        for r in fs.get_fuelio_payload(vehicle_id=vid2)["reminders"]
+        if r["title"] in ("Earlier Date", "Later Date")
+    ]
+    assert date_titles == ["Earlier Date", "Later Date"]

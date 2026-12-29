@@ -2011,8 +2011,19 @@ function renderVault() {
   });
 }
 
+function resetReminderForm() {
+  if (!$("reminderForm")) return;
+  if ($("remEditId")) $("remEditId").value = "";
+  if ($("remFormTitle")) $("remFormTitle").textContent = "Add Reminder";
+  if ($("remSubmitBtn")) $("remSubmitBtn").textContent = "+ Create Reminder";
+  $("remCancelBtn")?.classList.add("hidden");
+  $("reminderForm").reset();
+}
+
 function renderHealth() {
-  const latest = state.data.latest;
+  const priv = isPrivacyMode();
+  const isBluelink = state.data?.smart?.is_bluelink_vehicle !== false;
+  const latest = isBluelink ? state.data.latest : null;
   const healthTile = (label, value, st = "ok", sub = "") => `
     <div class="health-tile" data-state="${st}">
       <div class="micro-label">${esc(label)}</div>
@@ -2049,23 +2060,80 @@ function renderHealth() {
     if (obd?.count) sysTiles.push(healthTile("OBD-II", `${obd.count} pts`, "ok", obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
     $("systemsHealthGrid").innerHTML = sysTiles.join("");
   } else {
-    $("doorsWindowsGrid").innerHTML = '<div class="text-muted col-span-2 py-4 text-center">Waiting for vehicle telemetry…</div>';
-    $("systemsHealthGrid").innerHTML = '<div class="text-muted col-span-2 sm:col-span-3 py-4 text-center">Waiting for vehicle telemetry…</div>';
+    const emptyMsg = isBluelink ? "Waiting for vehicle telemetry…" : "Primary Bluelink vehicle only.";
+    $("doorsWindowsGrid").innerHTML = `<div class="text-muted col-span-2 py-4 text-center">${emptyMsg}</div>`;
+    $("systemsHealthGrid").innerHTML = `<div class="text-muted col-span-2 sm:col-span-3 py-4 text-center">${emptyMsg}</div>`;
   }
-  const rems = state.data.fuelio.reminders || [];
+  const allRems = state.data.fuelio.reminders || [];
+  const remFilter = state.remFilter || "all";
+  document.querySelectorAll("[data-rem-filter]").forEach((b) => b.classList.toggle("is-active", b.dataset.remFilter === remFilter));
+  const rems = remFilter === "all" ? allRems : allRems.filter((r) => (r.status || "ok") === remFilter);
+  if ($("remMatchCount")) {
+    $("remMatchCount").textContent = remFilter === "all" ? (allRems.length ? `${allRems.length} total` : "") : `${rems.length} of ${allRems.length}`;
+  }
   $("unifiedRemindersGrid").innerHTML = rems.length ? rems.map((r) => {
     const dueParts = [];
     if (r.remaining_km != null) dueParts.push(r.remaining_km <= 0 ? `Overdue ${fmtDist(Math.abs(r.remaining_km), 0)}` : `Due in ${fmtDist(r.remaining_km, 0)}`);
+    else if (r.due_odo_km != null) dueParts.push(`At ${fmtDist(r.due_odo_km, 0)}`);
     if (r.remaining_days != null) dueParts.push(r.remaining_days < 0 ? `Overdue ${Math.abs(r.remaining_days)}d` : (r.remaining_days === 0 ? "Due today" : `in ${r.remaining_days}d`));
+    else if (r.due_date) dueParts.push(`Due ${esc(r.due_date)}`);
+    const noteTxt = !priv && r.notes ? String(r.notes).trim() : "";
+    const actions = r.source === "custom"
+      ? `<div class="flex items-center gap-1 shrink-0">
+          <button type="button" data-toggle-rem="${r.id}" data-done="${r.completed ? "1" : "0"}" class="btn btn-sm btn-ghost">${r.completed ? "Reopen" : "Done"}</button>
+          <button type="button" data-edit-rem="${r.id}" class="btn btn-sm btn-ghost">Edit</button>
+          <button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+        </div>`
+      : r.source === "bluelink"
+        ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm shrink-0">Set Serviced</button>`
+        : "";
     return `
     <div class="rem-card" data-status="${esc(r.status || "ok")}">
       <div class="flex justify-between items-start gap-2">
         <div class="min-w-0"><div class="font-semibold text-primary truncate">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide mt-0.5">${esc(r.category)} · ${esc(r.source)}</div></div>
-        ${r.source === "custom" ? `<button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>` : r.source === "bluelink" ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm shrink-0">Set Serviced</button>` : ""}
+        ${actions}
       </div>
       <div class="text-[11px] tabular-nums text-secondary">${dueParts.length ? dueParts.join(" · ") : "—"}</div>
+      ${noteTxt ? `<div class="text-[10.5px] text-muted leading-snug">${esc(noteTxt)}</div>` : ""}
     </div>`;
-  }).join("") : '<div class="text-muted col-span-2 py-4 text-center">No reminders yet — add one or load India defaults.</div>';
+  }).join("") : `<div class="text-muted col-span-2 py-4 text-center">${remFilter === "all" ? "No reminders yet — add one or load India defaults." : "No reminders match this filter."}</div>`;
+  $("unifiedRemindersGrid").querySelectorAll("[data-toggle-rem]").forEach((b) => b.onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to update reminders.", "info");
+    if (b.disabled) return;
+    b.disabled = true;
+    const nextDone = b.dataset.done !== "1";
+    try {
+      const r = await fetch(`/api/reminders/${b.dataset.toggleRem}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ completed: nextDone }),
+      });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast(nextDone ? "Reminder marked done." : "Reminder reopened.", "success"); }
+      else showToast(j.error || `Update failed (HTTP ${r.status}).`, "warning");
+    } catch {
+      showToast("Network error while updating reminder.", "danger");
+    } finally {
+      b.disabled = false;
+    }
+  });
+  $("unifiedRemindersGrid").querySelectorAll("[data-edit-rem]").forEach((b) => b.onclick = () => {
+    const r = allRems.find((x) => x.source === "custom" && String(x.id) === String(b.dataset.editRem));
+    if (!r) return;
+    if ($("remEditId")) $("remEditId").value = r.id;
+    if ($("remFormTitle")) $("remFormTitle").textContent = `Edit Reminder #${r.id}`;
+    if ($("remSubmitBtn")) $("remSubmitBtn").textContent = "Update Reminder";
+    $("remTitle").value = r.title || "";
+    $("remCategory").value = r.category || "Service";
+    $("remDueOdo").value = r.due_odo_km ?? "";
+    $("remDueDate").value = r.due_date || "";
+    $("remRepKm").value = r.repeat_km || 0;
+    $("remRepMo").value = r.repeat_months || 0;
+    $("remNotes").value = r.notes || "";
+    $("remCancelBtn")?.classList.remove("hidden");
+    $("remTitle").focus();
+  });
   $("unifiedRemindersGrid").querySelectorAll("[data-del-rem]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete reminders.", "info");
     if (!confirm("Move this reminder to Trash? (Recoverable from Trash)")) return;
@@ -2075,7 +2143,11 @@ function renderHealth() {
       const r = await fetch(`/api/reminders/${b.dataset.delRem}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Reminder moved to Trash.", "info"); }
+      if (r.ok && j.dashboard) {
+        if ($("remEditId")?.value === String(b.dataset.delRem)) resetReminderForm();
+        applyDashboard(j.dashboard);
+        showToast("Reminder moved to Trash.", "info");
+      }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while deleting reminder.", "danger");
@@ -2109,11 +2181,11 @@ function renderHealth() {
     <div class="veh-card" data-active="${isActive}">
       <div class="min-w-0">
         <div class="font-semibold text-primary text-[15px] flex flex-wrap items-center gap-1.5">
-          <span>${esc(v.name)} ${esc(v.model)}</span>
+          <span>${esc(priv ? maskText(v.name || "") : (v.name || ""))} ${esc(priv ? maskText(v.model || "") : (v.model || ""))}</span>
           ${idx === 0 ? '<span class="badge badge-ok">Bluelink</span>' : ""}
           ${isActive ? '<span class="badge badge-accent">Active</span>' : ""}
         </div>
-        <div class="text-secondary text-xs mt-1 tabular-nums">${isPrivacyMode() ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
+        <div class="text-secondary text-xs mt-1 tabular-nums">${priv ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
         <div class="mt-2"><span class="badge tabular-nums">Tank ${fmtVol(v.tank_capacity_l, 1)}</span></div>
       </div>
       <button type="button" class="btn btn-sm btn-ghost shrink-0" data-edit-veh="${v.id}">Edit</button>
@@ -2547,6 +2619,7 @@ async function fetchDashboard(userInitiated = false, periodic = false, selection
         clearSelectedTrip();
         resetCostForm();
         resetDocForm();
+        resetReminderForm();
       }
       state.period = target.period;
       localStorage.setItem("venue_period", state.period);
@@ -2893,14 +2966,14 @@ function wireEvents() {
     $("homePeriodSelect").value = state.period;
     if (!state.data || !navigator.onLine || document.hidden || demoMode)
       return showToast("Reconnect to change the dashboard selection.", "info");
-    const dirty = ["costForm","docForm"].some(id => Array.from($(id).elements).some(input => {
+    const dirty = ["costForm","docForm","reminderForm"].some(id => Array.from($(id).elements).some(input => {
       if (input.type === "file") return input.files.length > 0;
       if (input.type === "checkbox") return input.checked !== input.defaultChecked;
       if (input.tagName === "SELECT") return input.selectedIndex > 0;
       return input.defaultValue != null && input.value !== input.defaultValue;
     }));
     if (vehicle !== state.vehicleId && dirty &&
-        !confirm("Switch vehicles and discard unfinished cost and document entries?")) return;
+        !confirm("Switch vehicles and discard unfinished cost, document, and reminder entries?")) return;
     if (!$("wakeConfirmModal").classList.contains("hidden")) closeWake();
     pendingSelection = {vehicle,period};
     $("tab-overview").setAttribute("aria-busy","true");
@@ -3703,17 +3776,33 @@ function wireEvents() {
       btn.disabled = false;
     }
   });
+  document.querySelectorAll("[data-rem-filter]").forEach((b) => b.onclick = () => {
+    state.remFilter = b.dataset.remFilter;
+    renderHealth();
+  });
+  $("remCancelBtn")?.addEventListener("click", resetReminderForm);
   $("reminderForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real reminders.", "info");
     const submitBtn = e.submitter || $("reminderForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
+    const editId = $("remEditId")?.value;
     try {
-      const res = await smartWrite("/api/reminders", "POST", { vehicle_id: state.vehicleId, title: $("remTitle").value.trim(), category: $("remCategory").value, due_odo_km: $("remDueOdo").value !== "" ? $("remDueOdo").value : null, due_date: $("remDueDate").value || null, repeat_km: $("remRepKm").value || 0, repeat_months: $("remRepMo").value || 0, notes: $("remNotes").value }, showToast);
-      if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not create reminder.", "danger"); return; }
-      $("reminderForm").reset();
-      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Reminder created.", "success"); }
+      const payload = {
+        vehicle_id: state.vehicleId,
+        title: $("remTitle").value.trim(),
+        category: $("remCategory").value,
+        due_odo_km: $("remDueOdo").value !== "" ? $("remDueOdo").value : null,
+        due_date: $("remDueDate").value || null,
+        repeat_km: $("remRepKm").value || 0,
+        repeat_months: $("remRepMo").value || 0,
+        notes: $("remNotes").value,
+      };
+      const res = await smartWrite(editId ? `/api/reminders/${editId}` : "/api/reminders", editId ? "PATCH" : "POST", payload, showToast);
+      if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save reminder.", "danger"); return; }
+      resetReminderForm();
+      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast(editId ? "Reminder updated." : "Reminder created.", "success"); }
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }

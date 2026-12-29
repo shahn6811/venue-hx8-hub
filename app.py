@@ -1626,8 +1626,17 @@ def api_reminders_seed_defaults():
         vid = int(body.get("vehicle_id") if body.get("vehicle_id") not in (None, "") else 1)
     except (ValueError, TypeError):
         return jsonify({"error": "Invalid vehicle_id."}), 400
-    base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True)
-    odo = float(base["latest"]["odometer_km"]) if (base.get("latest") and base["latest"].get("odometer_km")) else 0.0
+    with store._lock, store._connect() as _vc:
+        primary = _vc.execute("SELECT id FROM vehicles ORDER BY id ASC LIMIT 1").fetchone()
+    if primary and vid == int(primary["id"]):
+        base = store.get_dashboard_payload(limit_snapshots=1, include_raw=False, light=True)
+        odo = float(base["latest"]["odometer_km"]) if (base.get("latest") and base["latest"].get("odometer_km")) else 0.0
+    else:
+        with fuelio._lock, fuelio._connect() as _fc:
+            r_max = _fc.execute("SELECT MAX(odometer_km) FROM refuel_events WHERE COALESCE(vehicle_id, 1) = ? AND deleted_at IS NULL", (vid,)).fetchone()[0]
+            c_max = _fc.execute("SELECT MAX(odometer_km) FROM costs WHERE COALESCE(vehicle_id, 1) = ? AND deleted_at IS NULL", (vid,)).fetchone()[0]
+            t_max = _fc.execute("SELECT MAX(odometer_km) FROM tyre_logs WHERE COALESCE(vehicle_id, 1) = ? AND deleted_at IS NULL", (vid,)).fetchone()[0]
+        odo = max([float(x) for x in (r_max, c_max, t_max) if x is not None], default=0.0)
     added = fuelio.seed_default_reminders(vehicle_id=vid, current_odo_km=odo)
     return jsonify({"ok": True, "added": added, "dashboard": _build_dashboard()})
 
