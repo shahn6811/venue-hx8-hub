@@ -972,9 +972,22 @@ def api_poll():
 
 
 # -------------------- Trips, Route Playback & Comparison --------------------
+_TRIP_SOURCES = {"bluelink", "manual", "fuelio", "external"}
+
+
+def _validate_trip_source(raw: Any) -> str:
+    src = str(raw or "bluelink").strip().lower()
+    if src not in _TRIP_SOURCES:
+        raise ValueError("Invalid trip source.")
+    return src
+
+
 @app.get("/api/journeys/<int:journey_id>")
 def api_journey_detail(journey_id: int):
-    source = request.args.get("source", "bluelink")
+    try:
+        source = _validate_trip_source(request.args.get("source", "bluelink"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
     if not detail:
         return jsonify({"error": "Journey not found."}), 404
@@ -989,8 +1002,11 @@ def api_trips_compare():
     def load_one(spec: str):
         if ":" not in spec:
             return None
-        src, rid = spec.split(":", 1)
+        src_raw, rid = spec.split(":", 1)
         if not (rid.isascii() and rid.isdigit()):
+            return None
+        src = src_raw.strip().lower()
+        if src not in _TRIP_SOURCES:
             return None
         d = fuelio.get_external_trip(int(rid)) if src != "bluelink" else store.get_journey_detail(int(rid))
         if d:
@@ -1005,7 +1021,10 @@ def api_trips_compare():
 @app.patch("/api/journeys/<int:journey_id>")
 def api_journey_update(journey_id: int):
     body = _json_dict()
-    source = body.get("source", "bluelink")
+    try:
+        source = _validate_trip_source(body.get("source", "bluelink"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     if source != "bluelink":
         try:
             updated = fuelio.save_external_trip(body, trip_id=journey_id)
@@ -1045,6 +1064,9 @@ def api_journeys_rebuild():
 
 @app.get("/api/journeys/<int:journey_id>/export.gpx")
 def api_journey_gpx(journey_id: int):
+    src = str(request.args.get("source", "bluelink") or "bluelink").strip().lower()
+    if src != "bluelink":
+        return jsonify({"error": "GPX export is only available for Bluelink journeys with GPS tracks."}), 400
     gpx = store.export_journey_gpx(journey_id)
     if not gpx:
         return jsonify({"error": "Journey not found."}), 404
@@ -1053,7 +1075,10 @@ def api_journey_gpx(journey_id: int):
 
 @app.get("/api/journeys/<int:journey_id>/export.json")
 def api_journey_json(journey_id: int):
-    source = request.args.get("source", "bluelink")
+    try:
+        source = _validate_trip_source(request.args.get("source", "bluelink"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
     if not detail:
         return jsonify({"error": "Journey not found."}), 404
@@ -1062,7 +1087,10 @@ def api_journey_json(journey_id: int):
 
 @app.get("/api/journeys/<int:journey_id>/route")
 def api_journey_road_route(journey_id: int):
-    source = request.args.get("source", "bluelink")
+    try:
+        source = _validate_trip_source(request.args.get("source", "bluelink"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
     if not detail:
         return jsonify({"error": "Journey not found."}), 404
