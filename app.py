@@ -40,7 +40,6 @@ from external_apis import (
     fetch_nominatim_search,
     fetch_osrm_road_route,
     fetch_stations_on_route,
-    fetch_toll_estimate,
     fetch_weather,
     set_external_cache_backend,
 )
@@ -180,9 +179,7 @@ def _get_integration_status() -> dict[str, bool]:
         "carto_tiles": True,
         "geoapify": bool(os.environ.get("GEOAPIFY_API_KEY", "").strip()),
         "locationiq": bool(os.environ.get("LOCATIONIQ_API_KEY", "").strip()),
-        "mappls": bool(os.environ.get("MAPPLS_API_KEY", "").strip()),
         "ors": bool(os.environ.get("ORS_API_KEY", "").strip()),
-        "tollguru": bool(os.environ.get("TOLLGURU_API_KEY", "").strip()),
         "gemini_ocr": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
         "ocr_space": bool(os.environ.get("OCR_SPACE_API_KEY", "").strip()),
         "expo_push": True,
@@ -2644,12 +2641,6 @@ def api_route_planner():
         buffer_pct=buf_pct,
     )
 
-    toll_estimate = (
-        fetch_toll_estimate(route_coords[0], route_coords[1], timeout=min(8.0, max(3.0, deadline - time.monotonic())))
-        if enhanced and (deadline - time.monotonic()) >= 4.0
-        else None
-    )
-
     # Sample up to 12 points along the road polyline for Overpass station lookup
     pts = route.get("points") or []
     stations = []
@@ -2673,7 +2664,6 @@ def api_route_planner():
         "eta_min": round(eta_min),
         "round_trip": round_trip,
         "route_source": route.get("source") or "osrm",
-        "toll_estimate": toll_estimate,
         "plan": plan,
         "stations": stations,
         "points_count": len(pts),
