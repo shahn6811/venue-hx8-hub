@@ -461,10 +461,16 @@ class TelemetryStore:
                     val = raw
                 elif k in ("tank_capacity_l", "monthly_budget_inr", "reimburse_rate_per_km"):
                     lo, hi = bounds[k]
-                    val = round(max(lo, min(hi, float(raw))), 1)
+                    fval = float(raw)
+                    if not math.isfinite(fval):
+                        raise ValueError(f"{k} must be a finite number.")
+                    val = round(max(lo, min(hi, fval)), 1)
                 else:
                     lo, hi = bounds[k]
-                    val = int(max(lo, min(hi, int(round(float(raw))))))
+                    fval = float(raw)
+                    if not math.isfinite(fval):
+                        raise ValueError(f"{k} must be a finite number.")
+                    val = int(max(lo, min(hi, int(round(fval)))))
                 self._set_meta(conn, f"setting:{k}", val)
             self._rebuild_journeys_locked(conn)
             self._detect_refuels_locked(conn)

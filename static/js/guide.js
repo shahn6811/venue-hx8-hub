@@ -1,4 +1,4 @@
-import { $, esc, fmtCostPerDist, fmtDist, fmtEcon, fmtINR, fmtVol } from "./core.js";
+import { $, esc, fmtCostPerDist, fmtDist, fmtEcon, fmtINR, fmtVol, state } from "./core.js";
 
 const CATEGORIES = [
   "All",
@@ -12,7 +12,8 @@ const CATEGORIES = [
 ];
 
 function buildTopics(data) {
-  const latest = data?.latest || null;
+  const isBluelink = data?.smart?.is_bluelink_vehicle !== false;
+  const latest = isBluelink ? (data?.latest || null) : null;
   const st = data?.fuelio?.stats || {};
   const sm = data?.smart || {};
   const rc = sm.range_comparison || {};
@@ -102,10 +103,11 @@ function buildTopics(data) {
       badge: "TCO",
       badgeCls: "badge-accent",
       live: bg.budget_inr
-        ? `Current month: ${fmtINR(bg.spent_inr)} / ${fmtINR(bg.budget_inr)} (${bg.used_pct ?? 0}%) · Projected ${fmtINR(bg.projected_inr)} · TCO ${st.tco_per_km ? fmtCostPerDist(st.tco_per_km) : "—"}`
+        ? `Current month: ${fmtINR(bg.spent_inr)} / ${fmtINR(bg.budget_inr)} (${bg.used_pct ?? 0}%) · Projected ${bg.projected_inr != null ? fmtINR(bg.projected_inr) : "pending day 5"} · TCO ${st.tco_per_km ? fmtCostPerDist(st.tco_per_km) : "—"}`
         : `Fuel cost/km: ${st.fuel_cost_per_km ? fmtCostPerDist(st.fuel_cost_per_km) : "—"}`,
       how: [
         "Recurring fuel spend is projected linearly based on the current day of the month (using the exact calendar month length—including leap-year Februaries!).",
+        "During days 1–4, if average km/day velocity and estimated cost/km aren't available yet, projection stays blank until day 5 to avoid multiplying a single fill by 31.",
         "One-time/other costs (Insurance, Service, FASTag bulk recharge) are added ONCE instead of being falsely multiplied by 30.",
         "When you have ₹0 in other expenses, All-In TCO equals Fuel ₹/km honestly so numbers never contradict each other.",
       ],
@@ -119,8 +121,8 @@ function buildTopics(data) {
       badge: "EST",
       badgeCls: "badge-accent",
       live: rc.real_world_dte_km != null
-        ? `Right now: Real ${fmtDist(rc.real_world_dte_km, 0)} vs MID ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : ""}${rc.delta_km ?? 0} km) · Refuel in ~${rc.days_to_refuel ?? "—"}d`
-        : "Needs weighted tank average to compare against Hyundai MID.",
+        ? `Right now: Real ${fmtDist(rc.real_world_dte_km, 0)} vs MID ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km != null ? `${rc.delta_km > 0 ? "+" : rc.delta_km < 0 ? "-" : ""}${fmtDist(Math.abs(rc.delta_km), 0)}` : "—"}) · Refuel in ~${rc.days_to_refuel ?? "—"}d`
+        : (isBluelink ? "Needs weighted tank average to compare against Hyundai MID." : "Primary Bluelink vehicle only."),
       how: [
         "Hyundai's MID Distance-to-Empty (DTE) uses rolling internal estimates that often overshoot real city traffic mileage.",
         "Real-World Range multiplies your smoothed estimated remaining liters by your actual weighted average economy.",
@@ -139,12 +141,12 @@ function buildTopics(data) {
         ? `Recent 3 cycles: ${fmtEcon(sm.efficiency_drift.recent_3_avg_kml)} (${sm.efficiency_drift.delta_pct > 0 ? "+" : ""}${sm.efficiency_drift.delta_pct}%) · Status: ${sm.efficiency_drift.status} · Score ${sm.driving_score_avg ?? "—"}/100`
         : "Needs ≥ 3 completed full-tank cycles for drift detection.",
       how: [
-        "Compares the average of your last 3 valid full-tank cycles against your lifetime weighted average.",
+        "Compares the last 3 valid full-tank cycles against prior cycles when ≥4 measured cycles exist (or against overall weighted average with exactly 3 cycles, tagged accordingly).",
         "A drop ≥ 3% with recent trip average speed < 25 km/h is labeled 'city_traffic_drag' instead of a scary mechanical warning.",
         "Trips are auto-tagged City (<25 km/h), Mixed (25–48 km/h), or Highway (≥48 km/h) to reveal why mileage shifts week to week.",
         "Driving Score (0–100) starts at 80 and adjusts using real trip signals: top speed, average speed band, economy vs. baseline, and cabin fine dust PM.",
       ],
-      formula: "delta_pct = ((avg_last_3_cycles - weighted_avg_kml) / weighted_avg_kml) × 100\nCity: < 25 km/h · Mixed: 25–48 km/h · Highway: ≥ 48 km/h",
+      formula: "baseline = prior cycles (if ≥4) else weighted_avg_kml\ndelta_pct = ((avg_last_3_cycles - baseline) / baseline) × 100\nCity: < 25 km/h · Mixed: 25–48 km/h · Highway: ≥ 48 km/h",
       note: "Disable City vs Highway Context anytime from Feature Flags if you prefer a simpler view.",
     },
     {
@@ -159,7 +161,7 @@ function buildTopics(data) {
         "Requires at least 2 measured cycles per grade before declaring a grade competitive ('Need ≥2' otherwise).",
         "If two measured grades sit within ±3% (or ≤ ₹0.35/km) of each other, both are marked 'Tie (±3%)' because normal traffic variance is larger than that gap.",
       ],
-      formula: "grade_cost_per_km = avg_price_per_l / (sum(cycle_km) / sum(cycle_l))\nTie band = max(₹0.35/km, min_cost_per_km × 3%)",
+      formula: "grade_cost_per_km = sum(cycle_spend) / sum(cycle_km)  (fallback: avg_price / avg_kml)\nTie band = max(₹0.35/km, min_cost_per_km × 3%)",
       note: "Sticker price alone misleads—a pricier fuel only costs more per km if mileage stays flat.",
     },
     {
@@ -204,7 +206,7 @@ function buildTopics(data) {
         "FASTag Webhook (POST /api/webhooks/fastag): authenticated via your rotatable webhook key (X-Fastag-Key header) or Bearer token. Ignores recharges/refunds, deduplicates identical SMS by SHA-256 hash (time + txn ref), and auto-logs toll debits under Costs.",
         "Use Glovebox to save a temporary protected copy of your parking note before losing signal.",
       ],
-      formula: "FASTag dedup key = sha256(date + ':' + amount + ':' + lowercase(plaza))[:16]",
+      formula: "FASTag dedup hash = sha256(date + ':' + hhmm + ':' + amount + ':' + lowercase(plaza) + ':' + txn_ref)[:16]\nFASTag event_id = sha256('txn:' + txn_ref  OR  normalized SMS text)",
       note: "Set up iOS Shortcuts or Android MacroDroid to POST toll SMS JSON {\"text\": \"...\"} to your generated webhook URL.",
     },
     {
@@ -432,7 +434,42 @@ function buildTopics(data) {
 let activeCat = "All";
 let searchQ = "";
 
+function runSim() {
+  const out = $("simOutput");
+  const badge = $("simBadge");
+  if (!out || !badge) return;
+  const isImp = state.unit === "imperial";
+  const dUnit = isImp ? "mi" : "km";
+  const vUnit = isImp ? "gal" : "L";
+  const eUnit = isImp ? "mpg" : "km/L";
+  if ($("simDistLbl")) $("simDistLbl").textContent = `Distance Driven (${dUnit})`;
+  if ($("simLitersLbl")) $("simLitersLbl").textContent = `Fuel Filled (${vUnit})`;
+  const dist = Math.max(0, Number($("simDist")?.value || 0));
+  const lit = Math.max(0, Number($("simLiters")?.value || 0));
+  const full = Boolean($("simFull")?.checked);
+  const missed = Boolean($("simMissed")?.checked);
+  if (missed) {
+    badge.textContent = "Chain Reset";
+    badge.className = "badge badge-warn";
+    out.textContent = `Missed previous fill-up ticked → cycle resets cleanly so missing fuel never creates a fake ${eUnit} spike. Next full fill starts a fresh baseline.`;
+  } else if (!full) {
+    badge.textContent = "Pending Cycle";
+    badge.className = "badge badge-accent";
+    out.textContent = `Partial fill-up: ${lit.toFixed(1)} ${vUnit} is banked into the pending cycle without dividing yet. Exact ${eUnit} calculates when you next fill to Full.`;
+  } else if (dist <= 0 || lit <= 0) {
+    badge.textContent = "Invalid";
+    badge.className = "badge badge-danger";
+    out.textContent = `Enter distance > 0 ${dUnit} and fuel > 0 ${vUnit}.`;
+  } else {
+    const eco = dist / lit;
+    badge.textContent = "Exact Tank-to-Tank";
+    badge.className = "badge badge-ok tabular-nums";
+    out.textContent = `${dist.toFixed(1)} ${dUnit} ÷ ${lit.toFixed(2)} ${vUnit} = ${eco.toFixed(isImp ? 1 : 2)} ${eUnit} (exact full-to-full cycle, weighted into your lifetime average).`;
+  }
+}
+
 export function renderGuidePage(data) {
+  runSim();
   const host = $("guideContent");
   if (!host) return;
   const topics = buildTopics(data);
@@ -511,33 +548,6 @@ export function wireGuideEvents(getData) {
     document.querySelectorAll("#guideContent details").forEach((d) => { d.open = false; });
   });
 
-  const runSim = () => {
-    const out = $("simOutput");
-    const badge = $("simBadge");
-    if (!out || !badge) return;
-    const dist = Math.max(0, Number($("simDist")?.value || 0));
-    const lit = Math.max(0, Number($("simLiters")?.value || 0));
-    const full = Boolean($("simFull")?.checked);
-    const missed = Boolean($("simMissed")?.checked);
-    if (missed) {
-      badge.textContent = "Chain Reset";
-      badge.className = "badge badge-warn";
-      out.textContent = "Missed previous fill-up ticked → cycle resets cleanly so missing fuel never creates a fake km/L spike. Next full fill starts a fresh baseline.";
-    } else if (!full) {
-      badge.textContent = "Pending Cycle";
-      badge.className = "badge badge-accent";
-      out.textContent = `Partial fill-up: ${lit.toFixed(1)} L is banked into the pending cycle without dividing yet. Exact km/L calculates when you next fill to Full.`;
-    } else if (dist <= 0 || lit <= 0) {
-      badge.textContent = "Invalid";
-      badge.className = "badge badge-danger";
-      out.textContent = "Enter distance > 0 km and liters > 0 L.";
-    } else {
-      const kml = dist / lit;
-      badge.textContent = "Exact Tank-to-Tank";
-      badge.className = "badge badge-ok tabular-nums";
-      out.textContent = `${dist.toFixed(1)} km ÷ ${lit.toFixed(2)} L = ${kml.toFixed(2)} km/L (exact full-to-full cycle, weighted into your lifetime average).`;
-    }
-  };
   ["simDist", "simLiters", "simFull", "simMissed"].forEach((id) => {
     const el = $(id);
     if (el) { el.addEventListener("input", runSim); el.addEventListener("change", runSim); }
