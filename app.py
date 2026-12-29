@@ -148,6 +148,7 @@ _ADMIN_API_PATHS = {
     "/api/backup/restore",
     "/api/trash/purge",
     "/api/export/db",
+    "/api/export/backup",
     "/api/backup/zip",
     "/api/webhooks/fastag/rotate-key",
     "/api/auth/revoke-all",
@@ -1594,7 +1595,7 @@ def api_vehicle_update(vehicle_id: int):
 # -------------------- Soft-Delete Trash & Restore --------------------
 @app.get("/api/trash")
 def api_trash_list():
-    return jsonify({"items": db_mgr.list_trash()})
+    return jsonify(db_mgr.list_trash_summary())
 
 
 @app.post("/api/trash/restore")
@@ -2205,7 +2206,23 @@ def api_export_csv(kind: str):
 
 @app.get("/api/export/json")
 def api_export_json():
+    if request.args.get("full") == "1":
+        return Response(
+            json.dumps(db_mgr.export_full_backup_json(), ensure_ascii=False),
+            mimetype="application/json",
+            headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'},
+        )
     return Response(json.dumps(_build_dashboard(limit=0), indent=2), mimetype="application/json", headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'})
+
+
+@app.get("/api/export/backup")
+def api_export_backup():
+    """Lossless full-table backup JSON (all rows across all tables except file_blobs)."""
+    return Response(
+        json.dumps(db_mgr.export_full_backup_json(), ensure_ascii=False),
+        mimetype="application/json",
+        headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'},
+    )
 
 
 @app.get("/api/export/blobs")
@@ -2282,6 +2299,7 @@ def api_backup_restore():
         with poller._poll_lock:
             res = db_mgr.verify_and_restore_zip(tmp_path)
             store._init_db()  # Upgrade backups made before the wake ledger.
+            fuelio._init_schema()  # Upgrade Fuelio tables/columns on older backups.
             store.rebuild_journeys()
             poller.reset_runtime_state()
         logger.warning("AUDIT | backup_restored | safety=%s", res.get("safety_backup"))

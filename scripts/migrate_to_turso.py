@@ -50,7 +50,7 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
         if ddl_stmts:
             dst.executescript(";\n".join(ddl_stmts) + ";")
 
-        # 2. Copy rows table-by-table
+        # 2. Copy rows table-by-table in transactional batches & verify row counts
         tables = [o["name"] for o in objs if o["type"] == "table"]
         total_rows = 0
         for tbl in tables:
@@ -62,14 +62,30 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
             placeholders = ", ".join(["?"] * len(cols))
             sql = f'INSERT OR REPLACE INTO "{tbl}" ({col_list}) VALUES ({placeholders})'
             for i in range(0, len(rows), 50):
-                batch = [tuple(r[c] for c in cols) for r in rows[i:i + 50]]
-                dst.executemany(sql, batch)
+                batch = [(sql, tuple(r[c] for c in cols)) for r in rows[i:i + 50]]
+                if hasattr(dst, "execute_batch"):
+                    dst.execute_batch(batch)
+                else:
+                    dst.executemany(sql, [params for _, params in batch])
+            dst_count = int(dst.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0])
+            if dst_count < len(rows):
+                raise RuntimeError(
+                    f"Migration verification failed on {tbl}: destination has {dst_count} rows, source had {len(rows)}."
+                )
             total_rows += len(rows)
-            print(f"  Migrated {tbl}: {len(rows)} rows")
+            print(f"  Migrated & verified {tbl}: {len(rows)} rows (dst={dst_count})")
 
         uv = int(src.execute("PRAGMA user_version").fetchone()[0])
-        dst.execute(f"PRAGMA user_version = {uv}")
-        print(f"Done! Migrated {total_rows} total rows across {len(tables)} tables (schema v{uv}).")
+        rev_row = None
+        if "app_meta" in tables:
+            rev_row = src.execute("SELECT value FROM app_meta WHERE key = 'db_schema_rev'").fetchone()
+        if rev_row and rev_row["value"] is not None:
+            dst.execute(
+                "INSERT INTO app_meta (key, value) VALUES ('db_schema_rev', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(rev_row["value"]),),
+            )
+        print(f"Done! Migrated & verified {total_rows} total rows across {len(tables)} tables (source user_version v{uv}).")
     finally:
         src.close()
         dst.close()
