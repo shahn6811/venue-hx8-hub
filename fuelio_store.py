@@ -898,8 +898,9 @@ class FuelioStore:
                 fuel_cost_per_km = est_cost_per_km
             all_fill_spend_per_km = round(total_fuel_spend / span_km, 2) if span_km > 0 else fuel_cost_per_km
             non_fuel_cost_per_km = round((total_other_expense - total_income) / span_km, 2) if span_km > 0 else 0.0
-            # Aligned TCO: equals fuel_cost_per_km identically when no non-fuel expenses are logged!
-            tco_per_km = round(fuel_cost_per_km + non_fuel_cost_per_km, 2) if fuel_cost_per_km is not None else None
+            base_fuel_cpk = fuel_cost_per_km if fuel_cost_per_km is not None else (all_fill_spend_per_km if span_km > 0 else None)
+            # Aligned TCO: equals fuel_cost_per_km identically when full cycles exist and no non-fuel expenses are logged!
+            tco_per_km = round(base_fuel_cpk + non_fuel_cost_per_km, 2) if base_fuel_cpk is not None else None
 
             # Visited stations aggregated from refuels + saved favorite stations
             visited_map: Dict[str, Dict[str, Any]] = {}
@@ -1354,39 +1355,54 @@ class FuelioStore:
             return dict(conn.execute("SELECT * FROM refuel_events WHERE id = ?", (rid,)).fetchone())
 
     def save_cost(self, payload: Dict[str, Any], cost_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
-        title = str(payload.get("title") or "").strip()
-        if not title:
-            raise ValueError("Title is required.")
-        amount = float(payload.get("amount") or 0.0)
-        if not math.isfinite(amount) or amount < 0:
-            raise ValueError("amount must be a non-negative finite number.")
-        event_time = str(payload.get("event_time") or _now_str()).strip()
-        if len(event_time) == 16:
-            event_time += ":00"
-        if _parse_dt(event_time) is None:
-            raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS date/time.")
-        odo = _opt_nonneg(payload, "odometer_km")
-        cat_id = int(payload.get("category_id") or 1)
-        is_income = 1 if payload.get("is_income") in (True, 1, "1", "true") else 0
-        notes = (payload.get("notes") or "").strip() or None
-        rep_odo = max(0, int(payload["repeat_odo"])) if payload.get("repeat_odo") not in (None, "") else 0
-        rep_mo = max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0
-        rem_odo = _opt_nonneg(payload, "remind_odo")
-        rem_date = (payload.get("remind_date") or "").strip() or None
-        if rem_date is not None:
-            if _parse_dt(f"{rem_date[:10]} 00:00:00") is None:
-                raise ValueError("remind_date must be a valid YYYY-MM-DD date.")
-            rem_date = rem_date[:10]
-        vid_raw = payload.get("vehicle_id")
-        vid = int(vid_raw) if vid_raw not in (None, "") else None
-
         with self._lock, self._connect() as conn:
+            existing = None
+            if cost_id is not None:
+                existing = conn.execute("SELECT * FROM costs WHERE id = ? AND deleted_at IS NULL", (cost_id,)).fetchone()
+                if not existing:
+                    raise LookupError("Cost record not found.")
+
+            def _has(k: str) -> bool:
+                return k in payload
+
+            title = str(existing["title"] if (existing is not None and not _has("title")) else (payload.get("title") or "")).strip()
+            if not title:
+                raise ValueError("Title is required.")
+            if existing is not None and not _has("amount"):
+                amount = float(existing["amount"] or 0.0)
+            else:
+                amount = float(payload.get("amount") or 0.0)
+            if not math.isfinite(amount) or amount < 0:
+                raise ValueError("amount must be a non-negative finite number.")
+            if existing is not None and (not _has("event_time") or payload.get("event_time") in (None, "")):
+                event_time = str(existing["event_time"]).strip()
+            else:
+                event_time = str(payload.get("event_time") or _now_str()).strip()
+            if len(event_time) == 16:
+                event_time += ":00"
+            if _parse_dt(event_time) is None:
+                raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS date/time.")
+            odo = existing["odometer_km"] if (existing is not None and not _has("odometer_km")) else _opt_nonneg(payload, "odometer_km")
+            cat_id = int(existing["category_id"] or 1) if (existing is not None and not _has("category_id")) else int(payload.get("category_id") or 1)
+            is_income = int(bool(existing["is_income"])) if (existing is not None and not _has("is_income")) else (1 if payload.get("is_income") in (True, 1, "1", "true") else 0)
+            notes = existing["notes"] if (existing is not None and not _has("notes")) else ((payload.get("notes") or "").strip() or None)
+            rep_odo = int(existing["repeat_odo"] or 0) if (existing is not None and not _has("repeat_odo")) else (max(0, int(payload["repeat_odo"])) if payload.get("repeat_odo") not in (None, "") else 0)
+            rep_mo = int(existing["repeat_months"] or 0) if (existing is not None and not _has("repeat_months")) else (max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0)
+            rem_odo = existing["remind_odo"] if (existing is not None and not _has("remind_odo")) else _opt_nonneg(payload, "remind_odo")
+            if existing is not None and not _has("remind_date"):
+                rem_date = existing["remind_date"]
+            else:
+                rem_date = (payload.get("remind_date") or "").strip() or None
+                if rem_date is not None:
+                    if _parse_dt(f"{rem_date[:10]} 00:00:00") is None:
+                        raise ValueError("remind_date must be a valid YYYY-MM-DD date.")
+                    rem_date = rem_date[:10]
+            vid_raw = payload.get("vehicle_id")
+            vid = int(vid_raw) if vid_raw not in (None, "") else None
+
             if not conn.execute("SELECT 1 FROM cost_categories WHERE id = ?", (cat_id,)).fetchone():
                 raise ValueError("Invalid category_id.")
             if cost_id is not None:
-                existing = conn.execute("SELECT vehicle_id FROM costs WHERE id = ? AND deleted_at IS NULL", (cost_id,)).fetchone()
-                if not existing:
-                    raise LookupError("Cost record not found.")
                 eff_vid = vid if vid is not None else (existing["vehicle_id"] or 1)
                 conn.execute(
                     """
@@ -1740,21 +1756,23 @@ class FuelioStore:
         with self._lock, self._connect() as conn:
             return conn.execute("UPDATE geofences SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), gf_id)).rowcount > 0
 
-    def export_costs_csv(self) -> str:
+    def export_costs_csv(self, vehicle_id: Optional[int] = None) -> str:
         import csv, io
         buf = io.StringIO()
         with self._lock, self._connect() as conn:
-            rows = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT c.id, c.event_time, c.title, cc.name AS category, c.odometer_km, "
-                    "c.amount, c.is_income, c.remind_odo, c.remind_date, c.notes "
-                    "FROM costs c LEFT JOIN cost_categories cc ON cc.id = c.category_id "
-                    "WHERE c.deleted_at IS NULL "
-                    "ORDER BY c.event_time DESC"
-                ).fetchall()
-            ]
-        fields = ["id", "event_time", "title", "category", "odometer_km", "amount", "is_income", "remind_odo", "remind_date", "notes"]
+            sql = (
+                "SELECT c.id, c.vehicle_id, c.event_time, c.title, cc.name AS category, c.odometer_km, "
+                "c.amount, c.is_income, c.repeat_odo, c.repeat_months, c.remind_odo, c.remind_date, c.notes "
+                "FROM costs c LEFT JOIN cost_categories cc ON cc.id = c.category_id "
+                "WHERE c.deleted_at IS NULL"
+            )
+            params: Tuple[Any, ...] = ()
+            if vehicle_id is not None:
+                sql += " AND COALESCE(c.vehicle_id, 1) = ?"
+                params = (int(vehicle_id),)
+            sql += " ORDER BY c.event_time DESC"
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        fields = ["id", "vehicle_id", "event_time", "title", "category", "odometer_km", "amount", "is_income", "repeat_odo", "repeat_months", "remind_odo", "remind_date", "notes"]
         w = csv.DictWriter(buf, fieldnames=fields)
         w.writeheader()
         w.writerows([{k: _csv_safe(v) for k, v in r.items()} for r in rows])
