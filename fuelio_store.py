@@ -1107,9 +1107,9 @@ class FuelioStore:
 
         # Recurring cost reminders
         for c in costs:
-            if not (c.get("remind_odo") or c.get("remind_date")):
+            if c.get("remind_odo") is None and not c.get("remind_date"):
                 continue
-            rem_km = round(c["remind_odo"] - curr_odo, 1) if (c.get("remind_odo") and curr_odo > 0) else None
+            rem_km = round(c["remind_odo"] - curr_odo, 1) if (c.get("remind_odo") is not None and curr_odo > 0) else None
             rem_days = None
             if c.get("remind_date"):
                 dt = _parse_dt(c["remind_date"])
@@ -1159,7 +1159,11 @@ class FuelioStore:
                 })
 
         order = {"overdue": 0, "due_soon": 1, "ok": 2, "done": 3}
-        out.sort(key=lambda x: (order.get(x["status"], 9), x["remaining_km"] if x["remaining_km"] is not None else 999999))
+        out.sort(key=lambda x: (
+            order.get(x["status"], 9),
+            x["remaining_km"] if x["remaining_km"] is not None else 999999,
+            x["remaining_days"] if x["remaining_days"] is not None else 999999,
+        ))
         return out
 
     # ------------------------------------------------------------------
@@ -1597,42 +1601,50 @@ class FuelioStore:
             return conn.execute("UPDATE external_trips SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), trip_id)).rowcount > 0
 
     def save_reminder(self, payload: Dict[str, Any], reminder_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
-        title = str(payload.get("title") or "").strip()
-        if not title:
-            raise ValueError("Reminder title required.")
-        due_odo = _opt_nonneg(payload, "due_odo_km")
-        due_date = (payload.get("due_date") or "").strip() or None
-        if due_date is not None and _parse_dt(f"{due_date[:10]} 00:00:00") is None:
-            raise ValueError("due_date must be a valid YYYY-MM-DD date.")
-        due_date = due_date[:10] if due_date else None
         with self._lock, self._connect() as conn:
             if reminder_id is not None:
-                exists = conn.execute(
-                    "SELECT id FROM reminders WHERE id=? AND deleted_at IS NULL",
+                existing = conn.execute(
+                    "SELECT * FROM reminders WHERE id=? AND deleted_at IS NULL",
                     (reminder_id,),
                 ).fetchone()
-                if not exists:
+                if not existing:
                     raise LookupError("Reminder not found.")
+                title = str(existing["title"] if "title" not in payload else (payload.get("title") or "")).strip()
+                if not title:
+                    raise ValueError("Reminder title required.")
+                category = existing["category"] if "category" not in payload else (payload.get("category") or "Service")
+                due_odo = existing["due_odo_km"] if "due_odo_km" not in payload else _opt_nonneg(payload, "due_odo_km")
+                if "due_date" not in payload:
+                    due_date = existing["due_date"]
+                else:
+                    due_date = (payload.get("due_date") or "").strip() or None
+                    if due_date is not None and _parse_dt(f"{due_date[:10]} 00:00:00") is None:
+                        raise ValueError("due_date must be a valid YYYY-MM-DD date.")
+                    due_date = due_date[:10] if due_date else None
                 if due_odo is None and due_date is None:
                     raise ValueError("Provide at least due_odo_km or due_date.")
+                rep_km = int(existing["repeat_km"] or 0) if "repeat_km" not in payload else (max(0, int(payload["repeat_km"])) if payload.get("repeat_km") not in (None, "") else 0)
+                rep_mo = int(existing["repeat_months"] or 0) if "repeat_months" not in payload else (max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0)
+                completed = int(bool(existing["completed"])) if "completed" not in payload else (1 if payload.get("completed") in (True, 1, "1", "true") else 0)
+                notes = existing["notes"] if "notes" not in payload else ((payload.get("notes") or "").strip() or None)
                 conn.execute(
                     """
                     UPDATE reminders SET title=?, category=?, due_odo_km=?, due_date=?,
                         repeat_km=?, repeat_months=?, completed=?, notes=?
                     WHERE id=? AND deleted_at IS NULL
                     """,
-                    (
-                        title, payload.get("category") or "Service",
-                        due_odo, due_date,
-                        max(0, int(payload["repeat_km"])) if payload.get("repeat_km") not in (None, "") else 0,
-                        max(0, int(payload["repeat_months"])) if payload.get("repeat_months") not in (None, "") else 0,
-                        1 if payload.get("completed") in (True, 1, "1", "true") else 0,
-                        (payload.get("notes") or "").strip() or None,
-                        reminder_id,
-                    ),
+                    (title, category, due_odo, due_date, rep_km, rep_mo, completed, notes, reminder_id),
                 )
                 rid = reminder_id
             else:
+                title = str(payload.get("title") or "").strip()
+                if not title:
+                    raise ValueError("Reminder title required.")
+                due_odo = _opt_nonneg(payload, "due_odo_km")
+                due_date = (payload.get("due_date") or "").strip() or None
+                if due_date is not None and _parse_dt(f"{due_date[:10]} 00:00:00") is None:
+                    raise ValueError("due_date must be a valid YYYY-MM-DD date.")
+                due_date = due_date[:10] if due_date else None
                 if due_odo is None and due_date is None:
                     raise ValueError("Provide at least due_odo_km or due_date.")
                 cur = write_once(conn, operation,
@@ -1683,35 +1695,62 @@ class FuelioStore:
             return conn.execute("UPDATE fav_stations SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), station_id)).rowcount > 0
 
     def save_vehicle(self, payload: Dict[str, Any], vehicle_id: Optional[int] = None) -> Dict[str, Any]:
-        name = str(payload.get("name") or "").strip()
-        if not name:
-            raise ValueError("Vehicle name required.")
-        tank_raw = _opt_nonneg(payload, "tank_capacity_l")
-        if tank_raw is not None:
-            if tank_raw <= 0 or tank_raw > 200:
-                raise ValueError("tank_capacity_l must be greater than 0 and <= 200.")
-            tank_l = tank_raw
-        else:
-            tank_l = 45.0
-        yr_raw = payload.get("year")
-        year = int(yr_raw) if yr_raw not in (None, "") else 2026
-        if not (1950 <= year <= 2100):
-            raise ValueError("year must be between 1950 and 2100.")
         with self._lock, self._connect() as conn:
             if vehicle_id is not None:
-                cur = conn.execute(
+                existing = conn.execute("SELECT * FROM vehicles WHERE id=?", (vehicle_id,)).fetchone()
+                if not existing:
+                    raise LookupError("Vehicle not found.")
+                name = str(existing["name"] if "name" not in payload else (payload.get("name") or "")).strip()
+                if not name:
+                    raise ValueError("Vehicle name required.")
+                if "tank_capacity_l" not in payload:
+                    tank_l = float(existing["tank_capacity_l"] or 45.0)
+                else:
+                    tank_raw = _opt_nonneg(payload, "tank_capacity_l")
+                    if tank_raw is not None:
+                        if tank_raw <= 0 or tank_raw > 200:
+                            raise ValueError("tank_capacity_l must be greater than 0 and <= 200.")
+                        tank_l = tank_raw
+                    else:
+                        tank_l = 45.0
+                if "year" not in payload:
+                    year = int(existing["year"] or 2026)
+                else:
+                    yr_raw = payload.get("year")
+                    year = int(yr_raw) if yr_raw not in (None, "") else 2026
+                if not (1950 <= year <= 2100):
+                    raise ValueError("year must be between 1950 and 2100.")
+                conn.execute(
                     "UPDATE vehicles SET name=?, make=?, model=?, year=?, plate=?, tank_capacity_l=?, fuel_type_default=?, insurance=?, description=? WHERE id=?",
                     (
-                        name, payload.get("make") or "Hyundai", payload.get("model") or "",
-                        year, payload.get("plate") or "",
-                        tank_l, payload.get("fuel_type_default") or "Petrol",
-                        payload.get("insurance") or "", payload.get("description") or "", vehicle_id,
+                        name,
+                        existing["make"] if "make" not in payload else (payload.get("make") or "Hyundai"),
+                        existing["model"] if "model" not in payload else (payload.get("model") or ""),
+                        year,
+                        existing["plate"] if "plate" not in payload else (payload.get("plate") or ""),
+                        tank_l,
+                        existing["fuel_type_default"] if "fuel_type_default" not in payload else (payload.get("fuel_type_default") or "Petrol"),
+                        existing["insurance"] if "insurance" not in payload else (payload.get("insurance") or ""),
+                        existing["description"] if "description" not in payload else (payload.get("description") or ""),
+                        vehicle_id,
                     ),
                 )
-                if cur.rowcount == 0:
-                    raise LookupError("Vehicle not found.")
                 vid = vehicle_id
             else:
+                name = str(payload.get("name") or "").strip()
+                if not name:
+                    raise ValueError("Vehicle name required.")
+                tank_raw = _opt_nonneg(payload, "tank_capacity_l")
+                if tank_raw is not None:
+                    if tank_raw <= 0 or tank_raw > 200:
+                        raise ValueError("tank_capacity_l must be greater than 0 and <= 200.")
+                    tank_l = tank_raw
+                else:
+                    tank_l = 45.0
+                yr_raw = payload.get("year")
+                year = int(yr_raw) if yr_raw not in (None, "") else 2026
+                if not (1950 <= year <= 2100):
+                    raise ValueError("year must be between 1950 and 2100.")
                 cur = conn.execute(
                     "INSERT INTO vehicles (name, make, model, year, plate, tank_capacity_l, fuel_type_default, insurance, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                     (
