@@ -1120,10 +1120,63 @@ function renderSmart() {
       <div class="flex items-center gap-2 min-w-0">
         <span class="badge ${i === 0 ? "badge-ok" : ""} tabular-nums">#${i + 1}</span>
         <span class="truncate font-medium text-primary">${esc(maskStation(s.name))}</span>
-        ${i === 0 ? '<span class="badge badge-ok">Best value</span>' : ""}
+        ${s.brand && s.brand !== "Other" ? `<span class="badge">${esc(s.brand)}</span>` : ""}
+        ${i === 0 ? '<span class="badge badge-ok">Lowest price</span>' : ""}
       </div>
-      <span class="font-semibold tabular-nums text-ok shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
+      <span class="font-semibold tabular-nums text-ok shrink-0">${fmtPricePerVol(s.last_price_l)}${s.burned_avg_kml != null ? ` · ${fmtEcon(s.burned_avg_kml)}` : ""}</span>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No priced stations logged yet.</div>';
+
+  // Pump & Brand Mileage Ranking (physics-correct: credits fuel actually burned)
+  const renderPumpBrandTable = () => {
+    const tbody = $("smPumpBrandBody");
+    if (!tbody) return;
+    const mode = window.__smPumpMode || "brand";
+    const sortBy = window.__smPumpSort || "kml";
+    $("smPumpModeBrand")?.classList.toggle("btn-primary", mode === "brand");
+    $("smPumpModePump")?.classList.toggle("btn-primary", mode === "pump");
+    $("smPumpSortKml")?.classList.toggle("btn-primary", sortBy === "kml");
+    $("smPumpSortCost")?.classList.toggle("btn-primary", sortBy === "cost");
+    const isImp = state.unit === "imperial";
+    if ($("smPumpNameCol")) $("smPumpNameCol").textContent = mode === "brand" ? "Brand" : "Pump & Grade";
+    if ($("smPumpPriceCol")) $("smPumpPriceCol").textContent = isImp ? "Avg ₹/gal" : "Avg ₹/L";
+    if ($("smPumpEconCol")) $("smPumpEconCol").textContent = isImp ? "Avg mpg" : "Avg km/L";
+    if ($("smPumpCostCol")) $("smPumpCostCol").textContent = isImp ? "Cost / mi" : "Cost / km";
+    const src = (mode === "brand" ? (sm.brand_comparison || []) : (sm.pump_mileage_ranking || [])).slice();
+    src.sort((a, b) => sortBy === "cost"
+      ? (a.cost_per_km == null) - (b.cost_per_km == null) || ((a.cost_per_km ?? 9999) - (b.cost_per_km ?? 9999)) || (b.fills - a.fills)
+      : (a.avg_kml == null) - (b.avg_kml == null) || ((b.avg_kml ?? 0) - (a.avg_kml ?? 0)) || ((a.cost_per_km ?? 9999) - (b.cost_per_km ?? 9999)));
+    tbody.innerHTML = src.length ? src.map((r) => {
+      const statusKey = sortBy === "cost" ? r.cost_status : r.sample_status;
+      const badge = statusKey === "winner"
+        ? `<span class="badge badge-ok">${sortBy === "cost" ? "Lowest ₹" : "Best"}</span>`
+        : statusKey === "tie"
+          ? '<span class="badge badge-accent">Tie ±3%</span>'
+          : statusKey === "insufficient"
+            ? `<span class="badge">Need ≥2 (${r.cycles_measured || 0})</span>`
+            : "";
+      const title = mode === "brand"
+        ? `${esc(r.brand)}`
+        : `${esc(maskStation(r.name))} <span class="text-muted">(${esc(r.brand)} · ${esc(r.fuel_type)})</span>`;
+      const cycTxt = `${r.cycles_measured || 0} pure${r.mixed_cycles ? ` · ${r.mixed_cycles} mix` : ""}`;
+      return `<tr>
+        <td class="font-semibold text-primary"><span class="flex flex-wrap items-center gap-1.5">${title}${badge}</span></td>
+        <td class="num whitespace-nowrap">${cycTxt}</td>
+        <td class="num whitespace-nowrap">${r.avg_price_l != null ? fmtPricePerVol(r.avg_price_l) : "—"}</td>
+        <td class="num font-semibold whitespace-nowrap ${statusKey === "winner" && sortBy === "kml" ? "text-ok" : ""}">${r.avg_kml != null ? fmtEcon(r.avg_kml) : "—"}</td>
+        <td class="num whitespace-nowrap ${statusKey === "winner" && sortBy === "cost" ? "text-ok" : ""}">${r.cost_per_km != null ? fmtCostPerDist(r.cost_per_km) : "—"}</td>
+      </tr>`;
+    }).join("") : '<tr><td colspan="5" class="text-center text-muted py-4">Log ≥2 full tanks with station names to compare pump &amp; brand mileage.</td></tr>';
+  };
+  if (!window.__smPumpBound) {
+    window.__smPumpBound = true;
+    const bind = (id, fn) => $(id)?.addEventListener("click", () => { fn(); window.__renderPumpBrandTable?.(); });
+    bind("smPumpModeBrand", () => { window.__smPumpMode = "brand"; });
+    bind("smPumpModePump", () => { window.__smPumpMode = "pump"; });
+    bind("smPumpSortKml", () => { window.__smPumpSort = "kml"; });
+    bind("smPumpSortCost", () => { window.__smPumpSort = "cost"; });
+  }
+  window.__renderPumpBrandTable = renderPumpBrandTable;
+  renderPumpBrandTable();
 
   const svcs = sm.service_forecasts || [];
   $("smServiceForecasts").innerHTML = svcs.length ? svcs.map((m) => `
