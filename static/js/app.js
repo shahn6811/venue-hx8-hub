@@ -313,7 +313,7 @@ function renderDraftRefuelsBanner() {
     const dteText = (d.range_before_km != null && d.range_after_km != null) ? ` · DTE ${fmtDist(d.range_before_km, 0)}→${fmtDist(d.range_after_km, 0)}` : "";
     const estL = d.est_liters_from_pct != null ? ` (~${fmtVol(d.est_liters_from_pct, 1)})` : "";
     return `
-    <div class="card px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3" style="border-color:var(--border-accent);background:var(--accent-soft)">
+    <div class="fuel-draft-banner px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0">
         <span class="text-accent shrink-0">${icon("fuel", 15)}</span>
         <div class="min-w-0">
@@ -460,7 +460,10 @@ function renderOverview() {
     }
 
     $("kpiFuel").textContent = fp !== null ? `${fp}%` : "—";
-    if ($("kpiFuelLitersTag")) $("kpiFuelLitersTag").textContent = an.fuel_remaining_l_est != null ? `~${fmtVol(an.fuel_remaining_l_est, 1)}` : "—";
+    if ($("kpiFuelLitersTag")) {
+      $("kpiFuelLitersTag").textContent = an.fuel_remaining_l_est != null ? `~${fmtVol(an.fuel_remaining_l_est, 1)}` : "—";
+      $("kpiFuelLitersTag").className = `badge tabular-nums ${fp === null ? "" : fp <= 15 ? "badge-danger" : fp <= 28 ? "badge-warn" : "badge-ok"}`.trim();
+    }
     if ($("kpiMidDteMini")) $("kpiMidDteMini").textContent = fmtDist(latest.range_km, 0);
     const realDte = sm.range_comparison?.real_world_dte_km;
     if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = realDte != null ? fmtDist(realDte, 0) : "—";
@@ -469,7 +472,7 @@ function renderOverview() {
       if (realDte != null && latest.range_km != null) {
         const diff = Math.round(realDte - latest.range_km);
         deltaPill.textContent = `${diff > 0 ? "+" : ""}${fmtDist(diff, 0)}`;
-        deltaPill.className = `badge tabular-nums text-[10px] py-0 px-1.5 ${diff < -40 ? "badge-warn" : diff >= 0 ? "badge-ok" : ""}`;
+        deltaPill.className = `badge tabular-nums range-delta-pill ${diff < -40 ? "badge-warn" : diff >= 0 ? "badge-ok" : ""}`.trim();
       } else {
         deltaPill.classList.add("hidden");
       }
@@ -503,7 +506,9 @@ function renderOverview() {
     if (arc) {
       const pct = batt !== null && batt !== undefined ? Math.max(0, Math.min(100, batt)) : 0;
       arc.setAttribute("stroke-dashoffset", String((BATT_CIRC * (1 - pct / 100)).toFixed(2)));
-      arc.setAttribute("stroke", batt !== null && batt !== undefined && batt <= warnLvl ? "var(--danger)" : batt !== null && batt !== undefined && batt <= warnLvl + 10 ? "var(--warn)" : "var(--ok)");
+      const battState = batt === null || batt === undefined ? "none" : batt <= warnLvl ? "danger" : batt <= warnLvl + 10 ? "warn" : "ok";
+      arc.setAttribute("stroke", battState === "danger" ? "var(--danger)" : battState === "warn" ? "var(--warn)" : battState === "ok" ? "var(--ok)" : "var(--ring-track)");
+      if (arc.parentElement) arc.parentElement.dataset.state = battState;
     }
 
     // State-aware Home Card C: Security + Location when Parked/Sleeping vs Speed + Cabin when Driving/Idle
@@ -585,7 +590,10 @@ function renderOverview() {
     $("kpiOdo").textContent = "—";
     $("kpiOdoSub").textContent = "Awaiting first telemetry poll";
     $("kpiFuel").textContent = "—";
-    if ($("kpiFuelLitersTag")) $("kpiFuelLitersTag").textContent = "—";
+    if ($("kpiFuelLitersTag")) {
+      $("kpiFuelLitersTag").textContent = "—";
+      $("kpiFuelLitersTag").className = "badge tabular-nums";
+    }
     if ($("kpiMidDteMini")) $("kpiMidDteMini").textContent = "—";
     if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = "—";
     $("kpiFuelSub").textContent = "No Bluelink tank reading yet";
@@ -599,6 +607,7 @@ function renderOverview() {
     if (arc) {
       arc.setAttribute("stroke-dashoffset", String(BATT_CIRC.toFixed(2)));
       arc.setAttribute("stroke", "var(--ring-track)");
+      if (arc.parentElement) arc.parentElement.dataset.state = "none";
     }
     if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Security";
     $("kpiSpeed").textContent = "—";
@@ -886,8 +895,10 @@ function renderSmart() {
   const sRing = $("smScoreRing");
   if (sRing) {
     const sp = score != null ? Math.max(0, Math.min(100, score)) : 0;
+    const scoreState = score == null ? "none" : sp >= 80 ? "ok" : sp >= 60 ? "accent" : "warn";
     sRing.setAttribute("stroke-dashoffset", String((SCORE_CIRC * (1 - sp / 100)).toFixed(2)));
-    sRing.setAttribute("stroke", sp >= 80 ? "var(--ok)" : sp >= 60 ? "var(--accent)" : "var(--warn)");
+    sRing.setAttribute("stroke", scoreState === "ok" ? "var(--ok)" : scoreState === "accent" ? "var(--accent)" : scoreState === "warn" ? "var(--warn)" : "var(--ring-track)");
+    if (sRing.parentElement) sRing.parentElement.dataset.state = scoreState;
   }
 
   if ($("smGradePriceCol")) $("smGradePriceCol").textContent = state.unit === "imperial" ? "Avg ₹/gal" : "Avg ₹/L";
@@ -916,25 +927,25 @@ function renderSmart() {
 
   const rank = sm.station_ranking || [];
   $("smStationRank").innerHTML = rank.length ? rank.map((s, i) => `
-    <div class="card-subtle px-3 py-2 flex items-center justify-between gap-2">
+    <div class="smart-rank-row ${i === 0 ? "is-top" : ""}">
       <div class="flex items-center gap-2 min-w-0">
-        <span class="badge tabular-nums">#${i + 1}</span>
+        <span class="badge ${i === 0 ? "badge-ok" : ""} tabular-nums">#${i + 1}</span>
         <span class="truncate font-medium text-primary">${esc(maskStation(s.name))}</span>
         ${i === 0 ? '<span class="badge badge-ok">Best value</span>' : ""}
       </div>
-      <span class="font-semibold tabular-nums text-ok">${fmtPricePerVol(s.last_price_l)}</span>
+      <span class="font-semibold tabular-nums text-ok shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No priced stations logged yet.</div>';
 
   const svcs = sm.service_forecasts || [];
   $("smServiceForecasts").innerHTML = svcs.length ? svcs.map((m) => `
-    <div class="card-subtle px-3 py-2 flex justify-between gap-2">
-      <div><div class="font-medium text-primary">${esc(m.item_name)}</div><div class="text-[11px] text-muted tabular-nums">${fmtDist(m.remaining_km, 0)} remaining</div></div>
-      <div class="text-right tabular-nums"><div class="text-primary font-semibold">${esc(m.est_due_date || "—")}</div><div class="text-[11px] text-muted">${m.est_days_left != null ? "~" + m.est_days_left + "d" : ""}</div></div>
+    <div class="smart-item-row">
+      <div class="min-w-0"><div class="font-medium text-primary truncate">${esc(m.item_name)}</div><div class="text-[11px] text-muted tabular-nums">${fmtDist(m.remaining_km, 0)} remaining</div></div>
+      <div class="text-right tabular-nums shrink-0"><div class="text-primary font-semibold">${esc(m.est_due_date || "—")}</div><div class="text-[11px] text-muted">${m.est_days_left != null ? "~" + m.est_days_left + "d" : ""}</div></div>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No active service schedules yet.</div>';
 
   const gfs = isPrivacyMode() ? [] : state.data.geofences || [];
   $("smGeofenceList").innerHTML = gfs.length
-    ? gfs.map((g) => `<div class="card-subtle px-3 py-2 flex justify-between items-center"><span class="text-primary font-medium">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button></div>`).join("")
+    ? gfs.map((g) => `<div class="smart-item-row"><span class="text-primary font-medium truncate">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button></div>`).join("")
     : '<div class="text-muted py-2">No saved places yet.</div>';
   $("smGeofenceList").querySelectorAll("[data-del-gf]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit saved places.", "info");
@@ -966,10 +977,11 @@ function renderSmart() {
     </tr>`).join("");
 
   if (sm.heatmap) {
+    const pal = getChartPalette();
     $("smPeakHour").textContent = sm.heatmap.peak_hour != null ? `Peak ${String(sm.heatmap.peak_hour).padStart(2, "0")}:00` : "";
     $("smPeakDay").textContent = sm.heatmap.peak_day ? `Peak ${sm.heatmap.peak_day}` : "";
-    renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: "rgba(99,102,241,0.78)", borderRadius: 4 }]);
-    renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: "rgba(16,185,129,0.78)", borderRadius: 5 }]);
+    renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: pal.accent, borderRadius: 4 }], false, false, { y: " trips" });
+    renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: pal.ok, borderRadius: 5 }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
   }
 }
 
@@ -981,48 +993,66 @@ function renderFuel() {
   const groups = {};
   refuels.forEach((r) => { const m = String(r.event_time || "").slice(0, 7); (groups[m] = groups[m] || []).push(r); });
   const badges = {
-    baseline: ["", "Baseline", "Starting full tank anchor for mileage calculations"],
-    full: ["badge-ok", "Full", "Closed full-to-full cycle"],
-    partial: ["badge-warn", "Partial", "Counted on the next full tank"],
-    missed_prev: ["badge-danger", "Missed prev", "Chain reset to avoid skewed mileage"],
-    first_full_after_missed: ["badge-accent", "First full after missed", "New clean full-tank baseline"],
-    invalid_delta: ["badge-danger", "Invalid odo", "Odometer did not advance since previous anchor"],
-    incomplete: ["badge-warn", "Incomplete", "Missing liters or odometer"],
+    baseline: ["", "Baseline", "Starting full tank anchor for mileage calculations", "neutral"],
+    full: ["badge-ok", "Full", "Closed full-to-full cycle", "full"],
+    partial: ["badge-warn", "Partial", "Counted on the next full tank", "partial"],
+    missed_prev: ["badge-danger", "Missed prev", "Chain reset to avoid skewed mileage", "danger"],
+    first_full_after_missed: ["badge-accent", "First full after missed", "New clean full-tank baseline", "accent"],
+    invalid_delta: ["badge-danger", "Invalid odo", "Odometer did not advance since previous anchor", "danger"],
+    incomplete: ["badge-warn", "Incomplete", "Missing liters or odometer", "partial"],
   };
+
+  const st = f.stats || {};
+  const avgPriceL = st.total_fuel_liters > 0 ? st.total_fuel_spend / st.total_fuel_liters : null;
+  if ($("fuelHeroAvg")) $("fuelHeroAvg").textContent = fmtEcon(st.weighted_avg_kml);
+  if ($("fuelHeroLast")) $("fuelHeroLast").textContent = fmtEcon(st.last_kml);
+  if ($("fuelHeroLastSub")) {
+    if (st.weighted_avg_kml != null && st.last_kml != null) {
+      const diff = st.last_kml - st.weighted_avg_kml;
+      const cls = diff >= 0 ? "badge-ok" : diff < -1 ? "badge-warn" : "";
+      $("fuelHeroLastSub").innerHTML = `<span class="badge ${cls} fuel-disc-pill tabular-nums">${diff >= 0 ? "+" : ""}${diff.toFixed(2)} vs avg</span>`;
+    } else {
+      $("fuelHeroLastSub").textContent = "Awaiting 2 full fills";
+    }
+  }
+  if ($("fuelHeroSpend")) $("fuelHeroSpend").textContent = fmtINR(st.total_fuel_spend);
+  if ($("fuelHeroSpendSub")) $("fuelHeroSpendSub").textContent = avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : "—";
+  if ($("fuelHeroCpk")) $("fuelHeroCpk").textContent = st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—";
+  if ($("fuelHeroCountSub")) $("fuelHeroCountSub").textContent = `${st.fill_count ?? 0} fills · ${fmtVol(st.total_fuel_liters, 1)}`;
 
   const matchBar = q
     ? `<div class="text-xs text-muted px-1 tabular-nums">Showing <strong class="text-primary">${refuels.length}</strong> of ${allRefuels.length} fill-ups</div>`
     : "";
 
-  // Clean 3-zone Fuel Log card anatomy with deduplicated station text
+  // Clean 3-zone Fuel Log card anatomy with semantic accent rail & deduplicated station text
   const monthsHtml = Object.keys(groups).sort().reverse().map((m) => {
     const mRows = groups[m];
     const mSpend = mRows.reduce((s, r) => s + Number(r.effective_cost_inr ?? r.cost_inr ?? 0), 0);
     const mLit = mRows.reduce((s, r) => s + Number(r.liters_actual ?? 0), 0);
     return `
     <div class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+      <div class="fuel-month-hdr">
         <div class="micro-label">${esc(monthLabel(m))}</div>
-        <div class="text-[11px] text-muted tabular-nums">${mRows.length} fill${mRows.length === 1 ? "" : "s"} · ${fmtVol(mLit, 1)} · ${fmtINR(mSpend)}</div>
+        <div class="fuel-month-pill">${mRows.length} fill${mRows.length === 1 ? "" : "s"} · ${fmtVol(mLit, 1)} · ${fmtINR(mSpend)}</div>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">${mRows.map((r) => {
-        const [bc, bt, bTitle] = badges[r.status_badge] || badges.full;
+        const [bc, bt, bTitle, tone] = badges[r.status_badge] || badges.full;
         const cleanNotes = maskText(dedupeStationNotes(r.notes, r.station));
         const stDisplay = r.station ? maskStation(r.station) : "";
         const disc = Number(r.discount || 0);
         return `
-        <article class="card card-hover p-4 flex flex-col gap-3 text-xs">
+        <article class="card card-hover fuel-card p-4 pl-5 flex flex-col gap-3 text-xs" data-tone="${tone}">
           <!-- Zone 1: Cost & Volume Left | Odometer & Delta Right -->
           <div class="flex items-start justify-between gap-3">
-            <div>
+            <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-1.5">
-                <div class="kpi-num text-xl text-primary">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
-                ${disc > 0 ? `<span class="badge badge-ok tabular-nums text-[10px]">−${fmtINR(disc)} disc</span>` : ""}
+                <div class="fuel-card-cost">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
+                ${disc > 0 ? `<span class="badge badge-ok tabular-nums fuel-disc-pill">−${fmtINR(disc)} disc</span>` : ""}
               </div>
-              <div class="text-[11.5px] text-muted tabular-nums mt-0.5">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
+              <div class="fuel-card-meta">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
             </div>
             <div class="text-right tabular-nums shrink-0">
-              <div class="font-semibold text-primary text-[13px]">${fmtDist(r.odometer_km, 0)}</div>
+              <div class="fuel-card-odo">${fmtDist(r.odometer_km, 0)}</div>
               ${r.distance_since_prev_km != null ? `<span class="badge mt-1">+${fmtDist(r.distance_since_prev_km, 0)}</span>` : ""}
             </div>
           </div>
@@ -1039,7 +1069,7 @@ function renderFuel() {
 
           <!-- Zone 3: Structured Metadata Left | Quiet Ghost Actions Right -->
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t" style="border-color:var(--border)">
-            <div class="text-[11px] text-muted truncate max-w-[65%]">${cleanNotes ? esc(cleanNotes) : "—"}</div>
+            <div class="fuel-card-notes">${cleanNotes ? esc(cleanNotes) : "—"}</div>
             <div class="flex items-center gap-1 shrink-0">
               <button class="btn btn-sm btn-ghost" data-edit-refuel="${r.id}">Edit / Receipt</button>
               <button class="btn btn-sm btn-ghost btn-ghost-danger" data-del-refuel="${r.id}">Delete</button>
@@ -1081,16 +1111,20 @@ function renderFuel() {
     }
   });
 
-  const st = f.stats;
-  const avgPriceL = st.total_fuel_liters > 0 ? st.total_fuel_spend / st.total_fuel_liters : null;
+  const fuelStatCard = (label, value, sub = "") => `
+    <div class="fuel-stat-tile">
+      <div class="micro-label">${esc(label)}</div>
+      <div class="fuel-stat-val">${esc(value)}</div>
+      ${sub ? `<div class="text-[11px] text-muted mt-1 tabular-nums">${esc(sub)}</div>` : ""}
+    </div>`;
   $("fuelSub-stats").innerHTML = [
-    statusTile("Weighted Avg", fmtEcon(st.weighted_avg_kml), true, "Exact full-to-full"),
-    statusTile("Last Cycle", fmtEcon(st.last_kml), true, st.weighted_avg_kml && st.last_kml ? `${st.last_kml >= st.weighted_avg_kml ? "+" : ""}${(st.last_kml - st.weighted_avg_kml).toFixed(2)} vs avg` : ""),
-    statusTile("Best / Worst", fmtEcon(st.best_kml), true, `Worst ${fmtEcon(st.worst_kml)}`),
-    statusTile("Fill-Ups", `${st.fill_count ?? 0}`, true, `${fmtVol(st.total_fuel_liters, 1)} total`),
-    statusTile("Total Spend", fmtINR(st.total_fuel_spend), true, avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : ""),
-    statusTile("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", true),
-    `<button type="button" id="fuelCompareGradesBtn" class="card-subtle card-hover px-3 py-2.5 text-left cursor-pointer col-span-1 sm:col-span-2 flex items-center justify-between gap-2"><div><div class="text-[10px] uppercase tracking-wider text-muted font-semibold">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-0.5">Compare 91 vs 95 vs E20 →</div></div></button>`,
+    fuelStatCard("Weighted Avg", fmtEcon(st.weighted_avg_kml), "Exact full-to-full"),
+    fuelStatCard("Last Cycle", fmtEcon(st.last_kml), st.weighted_avg_kml && st.last_kml ? `${st.last_kml >= st.weighted_avg_kml ? "+" : ""}${(st.last_kml - st.weighted_avg_kml).toFixed(2)} vs avg` : "—"),
+    fuelStatCard("Best / Worst", fmtEcon(st.best_kml), `Worst ${fmtEcon(st.worst_kml)}`),
+    fuelStatCard("Fill-Ups", `${st.fill_count ?? 0}`, `${fmtVol(st.total_fuel_liters, 1)} total`),
+    fuelStatCard("Total Spend", fmtINR(st.total_fuel_spend), avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : "—"),
+    fuelStatCard("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", "Actual spend per km"),
+    `<button type="button" id="fuelCompareGradesBtn" class="fuel-compare-cta"><div><div class="micro-label">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-1">Compare 91 vs 95 vs E20</div><div class="text-[11px] text-muted mt-0.5">Real-world economy &amp; ₹/km in Smart Insights</div></div><span class="text-accent font-semibold text-base shrink-0" aria-hidden="true">→</span></button>`,
   ].join("");
   $("fuelCompareGradesBtn")?.addEventListener("click", () => switchTab("smart"));
   if (state.activeFuelSub === "charts") renderFuelCharts();
@@ -1129,9 +1163,12 @@ function renderCosts() {
   $("cStatFuel").textContent = fmtINR(st.total_fuel_spend);
   $("cStatOther").textContent = fmtINR(st.total_other_expense);
   $("cStatIncome").textContent = fmtINR(st.total_income);
+  const netSpend = Number(st.total_fuel_spend || 0) + Number(st.total_other_expense || 0) - Number(st.total_income || 0);
+  if ($("cStatNetSub")) $("cStatNetSub").textContent = `Net ${fmtINR(netSpend)}`;
   $("cStatTco").textContent = st.tco_per_km != null ? fmtCostPerDist(st.tco_per_km) : "—";
   $("cStatTcoSub").textContent = `over ${fmtDist(st.odo_span_km, 0)}`;
   const cats = f.cost_categories || [];
+  const catColorMap = Object.fromEntries(cats.map((c) => [String(c.id), c.color || "var(--accent)"]));
   const catSig = cats.map((c) => `${c.id}:${c.name}`).join("|");
   const catSel = $("costCategory");
   if (catSel && catSel.dataset.optSig !== catSig) {
@@ -1142,24 +1179,27 @@ function renderCosts() {
   }
   $("costCatFilterChips").innerHTML = [`<button class="subtab-btn ${state.costCatFilter === "all" ? "active" : ""}" data-cf="all">All</button>`, ...cats.map((c) => `<button class="subtab-btn ${state.costCatFilter === String(c.id) ? "active" : ""}" data-cf="${c.id}">${esc(c.name)}</button>`)].join("");
   $("costCatFilterChips").querySelectorAll("[data-cf]").forEach((b) => b.onclick = () => { state.costCatFilter = b.dataset.cf; renderCosts(); });
-  const rows = (f.costs || []).filter((c) => state.costCatFilter === "all" || String(c.category_id) === state.costCatFilter);
+  const allCosts = f.costs || [];
+  const rows = allCosts.filter((c) => state.costCatFilter === "all" || String(c.category_id) === state.costCatFilter);
+  if ($("costMatchCount")) $("costMatchCount").textContent = state.costCatFilter === "all" ? (allCosts.length ? `${allCosts.length} total` : "") : `${rows.length} of ${allCosts.length}`;
   $("costsTableBody").innerHTML = rows.map((c) => {
     const remParts = [];
     if (c.remind_date) remParts.push(esc(c.remind_date));
     if (c.remind_odo != null) remParts.push(esc(fmtDist(c.remind_odo, 0)));
+    const dotCol = /^#[0-9a-fA-F]{3,8}$/.test(String(catColorMap[String(c.category_id)] || "")) ? catColorMap[String(c.category_id)] : "var(--accent)";
     return `
     <tr>
       <td><strong class="text-primary font-medium">${esc(c.title)}</strong><div class="text-[11px] text-muted tabular-nums">${esc(c.event_time)}</div></td>
-      <td><span class="badge">${esc(c.category_name)}</span></td>
+      <td><span class="badge"><span class="cost-cat-dot" style="background:${dotCol}"></span>${esc(c.category_name)}</span></td>
       <td class="num">${c.odometer_km != null ? fmtDist(c.odometer_km, 0) : "—"}</td>
-      <td class="num font-semibold ${c.is_income ? "text-ok" : "text-primary"}">${c.is_income ? "+" : ""}${fmtINR(c.amount)}</td>
-      <td class="text-[11px] text-muted tabular-nums">${remParts.length ? remParts.join(" · ") : "—"}</td>
+      <td class="num font-semibold ${c.is_income ? "text-ok" : "text-primary"}">${c.is_income ? `<span class="badge badge-ok tabular-nums">+${fmtINR(c.amount)}</span>` : fmtINR(c.amount)}</td>
+      <td class="text-[11px] text-muted tabular-nums">${remParts.length ? `<span class="badge tabular-nums">${remParts.join(" · ")}</span>` : "—"}</td>
       <td class="num whitespace-nowrap">
         <button data-edit-cost="${c.id}" class="btn btn-sm btn-ghost">Edit</button>
         <button data-del-cost="${c.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
       </td>
     </tr>`;
-  }).join("") || '<tr><td colspan="6" class="py-8 text-center text-muted">No cost entries yet.</td></tr>';
+  }).join("") || `<tr><td colspan="6" class="py-8 text-center text-muted">${state.costCatFilter === "all" ? "No cost entries yet." : "No cost entries in this category."}</td></tr>`;
   $("costsTableBody").querySelectorAll("[data-edit-cost]").forEach((b) => b.onclick = () => {
     const c = f.costs.find((x) => x.id === Number(b.dataset.editCost));
     if (!c) return;
@@ -1208,11 +1248,12 @@ function renderCosts() {
   }
   const mo = f.trends.monthly || [];
   if (mo.length) {
+    const pal = getChartPalette();
     $("costStackedEmpty")?.classList.add("hidden");
     renderBarChart("costStacked", "costStackedChart", mo.map((m) => monthLabel(m.month)), [
-      { label: "Fuel", data: mo.map((m) => m.fuel_spend), backgroundColor: "#6366f1", borderRadius: 3 },
-      { label: "Costs", data: mo.map((m) => m.other_cost), backgroundColor: "#f59e0b", borderRadius: 3 },
-    ], true);
+      { label: "Fuel", data: mo.map((m) => m.fuel_spend), backgroundColor: pal.accent, borderRadius: 4 },
+      { label: "Costs", data: mo.map((m) => m.other_cost), backgroundColor: pal.warn, borderRadius: 4 },
+    ], true, false, { y: "₹" });
   } else {
     $("costStackedEmpty")?.classList.remove("hidden");
     destroyChart("costStacked");
@@ -1223,15 +1264,18 @@ function renderStations() {
   const f = state.data.fuelio;
   $("visitedStationsList").innerHTML = (f.visited_stations || []).length
     ? (f.visited_stations || []).map((s) => `
-    <div class="card-subtle px-3 py-2.5">
-      <div class="font-medium text-primary">${esc(maskStation(s.name))}</div>
-      <div class="text-[11px] text-muted tabular-nums mt-0.5">${s.visits}× · ${fmtVol(s.total_liters, 1)} · ${fmtPricePerVol(s.last_price_l)}</div>
+    <div class="st-row-card">
+      <div class="min-w-0">
+        <div class="font-medium text-primary truncate">${esc(maskStation(s.name))}</div>
+        <div class="text-[11px] text-muted tabular-nums mt-0.5">${s.visits}× · ${fmtVol(s.total_liters, 1)}</div>
+      </div>
+      <span class="badge badge-ok tabular-nums shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
     </div>`).join("")
     : '<div class="text-muted py-2">No visited stations yet.</div>';
   $("favStationsList").innerHTML = (f.fav_stations || []).map((s) => `
-    <div class="card-subtle px-3 py-2 flex justify-between items-center">
-      <span class="font-medium text-primary">${esc(maskStation(s.name))}</span>
-      <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+    <div class="st-row-card">
+      <span class="font-medium text-primary truncate">${esc(maskStation(s.name))}</span>
+      <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
     </div>`).join("") || '<div class="text-muted py-2">No favorites yet.</div>';
   $("favStationsList").querySelectorAll("[data-del-fav]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit favorite stations.", "info");
@@ -1297,32 +1341,41 @@ function renderTrips() {
 
   const q = ($("tripSearchInput").value || "").trim().toLowerCase();
   const trips = allTrips.filter((t) => !q || `${t.title} ${t.start_name || ""} ${t.end_name || ""} ${t.start_time || ""} ${t.source}`.toLowerCase().includes(q));
+  if ($("tripMatchCount")) $("tripMatchCount").textContent = q ? `${trips.length} of ${allTrips.length}` : (allTrips.length ? `${allTrips.length} total` : "");
   const grouped = {};
   trips.forEach((t) => { const d = String(t.start_time || "").slice(0, 10) || "Unknown"; (grouped[d] = grouped[d] || []).push(t); });
 
-  $("tripsGroupedList").innerHTML = Object.keys(grouped).sort().reverse().map((day) => `
+  $("tripsGroupedList").innerHTML = Object.keys(grouped).sort().reverse().map((day) => {
+    const dRows = grouped[day];
+    const dDist = dRows.reduce((sum, x) => sum + Number(x.distance_km || 0), 0);
+    return `
     <div class="space-y-2">
-      <div class="micro-label px-1">${esc(day)}</div>
-      ${grouped[day].map((t) => {
+      <div class="trip-day-hdr">
+        <div class="micro-label">${esc(day)}</div>
+        <div class="trip-day-pill">${dRows.length} drive${dRows.length === 1 ? "" : "s"} · ${fmtDist(dDist, 1)}</div>
+      </div>
+      ${dRows.map((t) => {
         const selected = state.selectedTrip?.id === t.id && state.selectedTrip?.source === t.source;
+        const tone = t.status === "recovered" ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
         return `
-        <div class="card card-hover p-3.5 cursor-pointer text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" style="${selected ? "border-color:var(--accent);background:var(--accent-soft)" : ""}">
+        <button type="button" class="trip-card ${selected ? "is-selected" : ""} text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" data-tone="${tone}">
           <div class="flex justify-between items-center gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-muted tabular-nums font-medium">${esc(String(t.start_time || "").slice(11, 16))}</span>
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-muted tabular-nums font-semibold">${esc(String(t.start_time || "").slice(11, 16))}</span>
               <span class="badge ${t.status === "recovered" ? "badge-warn" : t.source === "bluelink" ? "badge-ok" : ""}">${esc(t.status === "recovered" ? "PC Off" : t.source)}</span>
             </div>
-            <span class="badge badge-accent tabular-nums">${fmtDist(t.distance_km, 1)}</span>
+            <span class="badge badge-accent tabular-nums shrink-0">${fmtDist(t.distance_km, 1)}</span>
           </div>
           <div class="font-semibold text-primary text-[13px] mt-1.5 flex justify-between items-center gap-2">
             <span class="truncate">${esc(t.title)}</span>
-            ${t.trip_cost ? `<span class="text-xs font-medium text-secondary tabular-nums">${fmtINR(t.trip_cost)}</span>` : ""}
+            ${t.trip_cost ? `<span class="text-xs font-semibold text-secondary tabular-nums shrink-0">${fmtINR(t.trip_cost)}</span>` : ""}
           </div>
-          ${(t.start_name || t.end_name) ? `<div class="mt-1.5 text-muted space-y-0.5"><div class="truncate flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>${esc(t.start_name || "Start")}</div><div class="truncate flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"></span>${esc(t.end_name || "End")}</div></div>` : ""}
-          <div class="flex gap-3 text-[11px] text-muted mt-1.5 tabular-nums"><span>${fmtDur(t.duration_min)}</span>${t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : ""}${t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : ""}</div>
-        </div>`;
+          ${(t.start_name || t.end_name) ? `<div class="trip-route-track"><div class="trip-route-stop">${esc(t.start_name || "Start")}</div><div class="trip-route-stop is-end">${esc(t.end_name || "End")}</div></div>` : ""}
+          <div class="trip-meta-row"><span>${fmtDur(t.duration_min)}</span>${t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : ""}${t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : ""}</div>
+        </button>`;
       }).join("")}
-    </div>`).join("") || '<div class="card p-6 text-center text-xs text-muted">No matching trips found.</div>';
+    </div>`;
+  }).join("") || '<div class="trip-empty-state"><span class="text-xs text-muted">No matching trips found.</span></div>';
   $("tripsGroupedList").querySelectorAll("[data-tid]").forEach((el) => el.onclick = () => loadTripDetail(Number(el.dataset.tid), el.dataset.tsrc));
 
   const wkRows = f.trends?.weekly_trips || [];
@@ -1336,14 +1389,15 @@ function renderTrips() {
 }
 
 function renderMonthlyTripsChart() {
+  const pal = getChartPalette();
   const mo = state.data?.fuelio?.trends?.monthly || [];
   if (!mo.length) { destroyChart("monthlyTrips"); return; }
   renderBarChart("monthlyTrips", "monthlyTripsChart", mo.map((m) => monthLabel(m.month)), [{
     label: state.unit === "imperial" ? "mi" : "km",
     data: mo.map((m) => state.unit === "imperial" ? Number((m.trip_dist_km * 0.621371).toFixed(1)) : m.trip_dist_km),
-    backgroundColor: "rgba(99,102,241,0.78)",
+    backgroundColor: pal.accent,
     borderRadius: 5,
-  }]);
+  }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
 }
 
 async function loadTripDetail(id, source = "bluelink") {
@@ -1383,17 +1437,23 @@ async function loadTripDetail(id, source = "bluelink") {
   const hasActualCost = j.trip_cost != null;
   const tripCostVal = hasActualCost ? j.trip_cost : (j.distance_km != null && estRate ? j.distance_km * estRate : null);
   const tripCostSub = hasActualCost ? "" : (tripCostVal != null ? "est" : "");
+  const tripMetric = (label, value, sub = "") => `
+    <div class="trip-metric-tile">
+      <div class="micro-label">${esc(label)}</div>
+      <div class="trip-metric-val">${esc(value)}</div>
+      ${sub ? `<div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(sub)}</div>` : ""}
+    </div>`;
   $("journeyMetricsGrid").innerHTML = [
-    statusTile("Distance", fmtDist(j.distance_km, 2), true, source),
-    statusTile("Duration", fmtDur(j.duration_min), true),
-    statusTile("Avg / Max", fmtSpeed(j.avg_speed_kmh), true, `max ${fmtSpeed(j.max_speed_kmh)}`),
-    statusTile("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", true, tripCostSub),
-    statusTile("MID", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—", true),
-    statusTile("GPS Pts", `${(j.points || []).length}`, true),
+    tripMetric("Distance", fmtDist(j.distance_km, 2), source),
+    tripMetric("Duration", fmtDur(j.duration_min)),
+    tripMetric("Avg / Max", fmtSpeed(j.avg_speed_kmh), `max ${fmtSpeed(j.max_speed_kmh)}`),
+    tripMetric("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", tripCostSub),
+    tripMetric("MID", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—"),
+    tripMetric("GPS Pts", `${(j.points || []).length}`),
   ].join("");
   currentTripSnaps = j.snapshots || [];
   $("journeySnapshotsWrap").classList.toggle("hidden", !currentTripSnaps.length);
-  $("journeySnapshotsMini").innerHTML = currentTripSnaps.map((s) => `<div class="card-subtle px-2.5 py-1.5 flex justify-between"><span>${esc(String(s.vehicle_time || "").slice(11))}</span><span>${fmtDist(s.odometer_km, 1)}</span><span>${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}%</span><span>${fmtSpeed(s.wheel_speed_kmh ?? 0)}</span></div>`).join("");
+  $("journeySnapshotsMini").innerHTML = currentTripSnaps.map((s) => `<div class="trip-snap-row"><span>${esc(String(s.vehicle_time || "").slice(11))}</span><span>${fmtDist(s.odometer_km, 1)}</span><span>${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}%</span><span>${fmtSpeed(s.wheel_speed_kmh ?? 0)}</span></div>`).join("");
   const renderedPoints = await renderJourneyPlaybackMap(id, source, j.points || [], (pts, est) => {
     if (selection !== state.selectedTrip || isPrivacyMode()) return;
     const pb = $("playbackBar");
@@ -1408,18 +1468,18 @@ async function loadTripDetail(id, source = "bluelink") {
 function renderVault() {
   const docs = state.data.documents || [];
   $("documentsGrid").innerHTML = docs.length ? docs.map((d) => `
-    <div class="card-subtle p-3.5 space-y-2">
+    <div class="vault-doc-card" data-status="${esc(d.status || "valid")}">
       <div class="flex justify-between items-start gap-2">
         <div class="min-w-0">
           <div class="font-semibold text-primary truncate">${esc(d.title)}</div>
-          <span class="badge mt-1 ${d.status === "expired" ? "badge-danger" : d.status === "expiring_soon" ? "badge-warn" : "badge-ok"}">${esc(d.doc_type)} · ${esc(d.status.replace("_", " "))}</span>
+          <span class="badge mt-1 ${d.status === "expired" ? "badge-danger" : d.status === "expiring_soon" ? "badge-warn" : "badge-ok"}">${esc(d.doc_type)} · ${esc(String(d.status || "valid").replace("_", " "))}</span>
         </div>
-        <button data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+        <button data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
       </div>
       ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(isPrivacyMode() ? "••••••" : d.doc_number)}</div>` : ""}
       ${d.expiry_date ? `<div class="text-[11px] text-muted tabular-nums">${d.days_until_expiry != null && d.days_until_expiry < 0 ? `Expired ${Math.abs(d.days_until_expiry)}d ago (${esc(d.expiry_date)})` : `Expires ${esc(d.expiry_date)}${d.days_until_expiry != null ? ` (in ${d.days_until_expiry}d)` : ""}`}</div>` : ""}
-      ${d.filename ? (isPrivacyMode() ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
-    </div>`).join("") : '<div class="text-muted col-span-2 py-4">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</div>';
+      ${d.filename ? (isPrivacyMode() ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2 pt-0.5"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
+    </div>`).join("") : '<div class="trip-empty-state" style="grid-column:1 / -1;padding:24px 16px"><span class="text-xs text-muted">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</span></div>';
   $("documentsGrid").querySelectorAll("[data-del-doc]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete documents.", "info");
     if (!confirm("Move this document to Trash? (Recoverable from Trash)")) return;
@@ -1460,14 +1520,22 @@ function renderVault() {
     ["Front Right (Drv)", latestVal("fr_psi"), latestVal("fr_tread_mm")],
     ["Rear Left", latestVal("rl_psi"), latestVal("rl_tread_mm")],
     ["Rear Right", latestVal("rr_psi"), latestVal("rr_tread_mm")],
-  ].map(([l, psi, mm]) => statusTile(l, psi != null ? `${psi} PSI` : "No log", psi == null || (psi >= 30 && psi <= 38), mm != null ? `Tread ${mm} mm` : "—")).join("");
+  ].map(([l, psi, mm]) => {
+    const tState = psi == null ? "none" : (psi >= 30 && psi <= 38) ? "ok" : "warn";
+    return `
+    <div class="tyre-wheel-card" data-state="${tState}">
+      <div class="micro-label">${esc(l)}</div>
+      <div class="tyre-wheel-val" style="${tState === "warn" ? "color:var(--danger-text)" : ""}">${psi != null ? `${esc(psi)} PSI` : "No log"}</div>
+      <div class="text-[10.5px] text-muted mt-1 tabular-nums">${mm != null ? `Tread ${esc(mm)} mm` : "—"}</div>
+    </div>`;
+  }).join("");
   $("tyreHistoryList").innerHTML = tyres.map((t) => {
     const spare = t.spare_psi != null ? ` · Spare ${t.spare_psi} PSI` : "";
     const psiSum = [t.fl_psi, t.fr_psi, t.rl_psi, t.rr_psi].some((v) => v != null)
       ? ` · ${t.fl_psi ?? "—"}/${t.fr_psi ?? "—"}/${t.rl_psi ?? "—"}/${t.rr_psi ?? "—"} PSI`
       : "";
     return `
-    <div class="card-subtle px-3 py-2 flex justify-between items-center gap-2">
+    <div class="tyre-history-row">
       <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(t.event_type)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km != null ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}</span>${t.notes ? `<div class="text-[10.5px] text-muted truncate">${esc(t.notes)}</div>` : ""}</div>
       <button type="button" data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
     </div>`;
@@ -1493,10 +1561,16 @@ function renderVault() {
 
 function renderHealth() {
   const latest = state.data.latest;
+  const healthTile = (label, value, st = "ok", sub = "") => `
+    <div class="health-tile" data-state="${st}">
+      <div class="micro-label">${esc(label)}</div>
+      <div class="health-tile-val">${esc(value)}</div>
+      ${sub ? `<div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(sub)}</div>` : ""}
+    </div>`;
   const flagTile = (label, flag, badText, okText) => (
     flag == null
-      ? `<div class="card-subtle p-3"><div class="micro-label">${esc(label)}</div><div class="text-sm font-semibold text-muted mt-1">Unknown</div><div class="text-[10.5px] text-muted mt-0.5">No data</div></div>`
-      : statusTile(label, flag ? badText : okText, !flag)
+      ? healthTile(label, "Unknown", "unknown", "No data")
+      : healthTile(label, flag ? badText : okText, flag ? "danger" : "ok")
   );
   if (latest) {
     const doors = latest.doors || {}, wins = latest.windows || {};
@@ -1505,12 +1579,13 @@ function renderHealth() {
       ...names.map(([k, l]) => {
         const d = doors[k] || {}, w = wins[k] || {};
         const winTxt = w.level != null && w.level > 0 ? `${w.level}%` : (w.open ? "Open" : "Shut");
-        return statusTile(l, `${d.open == null ? "Unknown" : d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, !d.open && !w.open, `Win: ${winTxt}`);
+        const doorState = (d.open || w.open) ? "danger" : d.locked === false ? "warn" : d.open == null ? "unknown" : "ok";
+        return healthTile(l, `${d.open == null ? "Unknown" : d.open ? "OPEN" : "Closed"} · ${d.locked == null ? "—" : d.locked ? "Locked" : "Unlocked"}`, doorState, `Win: ${winTxt}`);
       }),
       flagTile("Trunk", latest.trunk_open, "OPEN", "Closed"),
       flagTile("Hood", latest.hood_open, "OPEN", "Closed"),
       flagTile("Sunroof", latest.sunroof_open, "OPEN", "Closed"),
-      statusTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", true, latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : "Off"),
+      healthTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", latest.air_cleaning == null ? "unknown" : "ok", latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : "Off"),
     ].join("");
     const t = latest.tires || {}, obd = state.data.obd;
     const sysTiles = [
@@ -1519,7 +1594,7 @@ function renderHealth() {
       flagTile("Oil", latest.oil_level_warning, "LOW", "OK"), flagTile("Brake Fluid", latest.brake_fluid_warning, "LOW", "OK"),
       flagTile("Washer", latest.washer_fluid_low, "LOW", "OK"), flagTile("Key FOB", latest.fob_low_battery, "LOW", "OK"),
     ];
-    if (obd?.count) sysTiles.push(statusTile("OBD-II", `${obd.count} pts`, true, obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
+    if (obd?.count) sysTiles.push(healthTile("OBD-II", `${obd.count} pts`, "ok", obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
     $("systemsHealthGrid").innerHTML = sysTiles.join("");
   } else {
     $("doorsWindowsGrid").innerHTML = '<div class="text-muted col-span-2 py-4 text-center">Waiting for vehicle telemetry…</div>';
@@ -1531,10 +1606,10 @@ function renderHealth() {
     if (r.remaining_km != null) dueParts.push(r.remaining_km <= 0 ? `Overdue ${fmtDist(Math.abs(r.remaining_km), 0)}` : `Due in ${fmtDist(r.remaining_km, 0)}`);
     if (r.remaining_days != null) dueParts.push(r.remaining_days < 0 ? `Overdue ${Math.abs(r.remaining_days)}d` : (r.remaining_days === 0 ? "Due today" : `in ${r.remaining_days}d`));
     return `
-    <div class="card-subtle p-3.5 space-y-1.5" style="border-color:${r.status === "overdue" ? "var(--danger-border)" : r.status === "due_soon" ? "var(--warn-border)" : "var(--border)"}">
+    <div class="rem-card" data-status="${esc(r.status || "ok")}">
       <div class="flex justify-between items-start gap-2">
-        <div><div class="font-semibold text-primary">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide">${esc(r.category)} · ${esc(r.source)}</div></div>
-        ${r.source === "custom" ? `<button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>` : r.source === "bluelink" ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm">Set Serviced</button>` : ""}
+        <div class="min-w-0"><div class="font-semibold text-primary truncate">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide mt-0.5">${esc(r.category)} · ${esc(r.source)}</div></div>
+        ${r.source === "custom" ? `<button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>` : r.source === "bluelink" ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm shrink-0">Set Serviced</button>` : ""}
       </div>
       <div class="text-[11px] tabular-nums text-secondary">${dueParts.length ? dueParts.join(" · ") : "—"}</div>
     </div>`;
@@ -1576,19 +1651,22 @@ function renderHealth() {
       b.disabled = false;
     }
   });
-  $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v, idx) => `
-    <div class="card-subtle p-4 flex justify-between items-start gap-2">
-      <div>
+  $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v, idx) => {
+    const isActive = Number(v.id) === Number(state.vehicleId || 1);
+    return `
+    <div class="veh-card" data-active="${isActive}">
+      <div class="min-w-0">
         <div class="font-semibold text-primary text-[15px] flex flex-wrap items-center gap-1.5">
           <span>${esc(v.name)} ${esc(v.model)}</span>
           ${idx === 0 ? '<span class="badge badge-ok">Bluelink</span>' : ""}
-          ${Number(v.id) === Number(state.vehicleId || 1) ? '<span class="badge badge-accent">Active</span>' : ""}
+          ${isActive ? '<span class="badge badge-accent">Active</span>' : ""}
         </div>
-        <div class="text-secondary text-xs mt-0.5 tabular-nums">${isPrivacyMode() ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
-        <div class="text-muted text-xs mt-1 tabular-nums">Tank ${fmtVol(v.tank_capacity_l, 1)}</div>
+        <div class="text-secondary text-xs mt-1 tabular-nums">${isPrivacyMode() ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
+        <div class="mt-2"><span class="badge tabular-nums">Tank ${fmtVol(v.tank_capacity_l, 1)}</span></div>
       </div>
-      <button type="button" class="btn btn-sm btn-ghost" data-edit-veh="${v.id}">Edit</button>
-    </div>`).join("");
+      <button type="button" class="btn btn-sm btn-ghost shrink-0" data-edit-veh="${v.id}">Edit</button>
+    </div>`;
+  }).join("");
   $("vehiclesListGrid").querySelectorAll("[data-edit-veh]").forEach((b) => b.onclick = () => {
     const v = (state.data.fuelio.vehicles || []).find((x) => x.id === Number(b.dataset.editVeh));
     if (!v) return;
@@ -1720,14 +1798,16 @@ function openRefuelModal(row = null, isDraft = false) {
   $("refuelNotes").value = row?.notes || "";
   // Camera receipt upload stays visible on create, confirm, and edit
   $("refuelUploadWrap").classList.remove("hidden");
+  const liveEff = $("refuelLiveEff");
+  if (liveEff) { liveEff.classList.add("hidden"); liveEff.textContent = ""; }
   $("refuelAttachmentsList").innerHTML = (row && !isDraft) ? (row.attachments || []).map((a) => {
     const isPdf = String(a.filename || "").toLowerCase().endsWith(".pdf") || String(a.mime_type || "").includes("pdf");
     return `
     <div class="relative">
       ${isPdf
-        ? `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer" class="w-14 h-14 flex items-center justify-center rounded-lg border text-[10px] font-semibold text-accent" style="border-color:var(--border);background:var(--surface-2)">PDF</a>`
-        : `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer"><img src="/api/uploads/${esc(a.filename)}" alt="Receipt" class="w-14 h-14 object-cover rounded-lg border" style="border-color:var(--border)" /></a>`}
-      <button type="button" data-del-att="${a.id}" class="absolute -top-1 -right-1 bg-red-600 text-white rounded-full w-4 h-4 text-[10px] leading-none cursor-pointer" title="Remove receipt">×</button>
+        ? `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer" class="pump-att-pdf">PDF</a>`
+        : `<a href="/api/uploads/${esc(a.filename)}" target="_blank" rel="noopener noreferrer"><img src="/api/uploads/${esc(a.filename)}" alt="Receipt" class="pump-att-thumb" /></a>`}
+      <button type="button" data-del-att="${a.id}" class="pump-att-del" title="Remove receipt">×</button>
     </div>`;
   }).join("") : "";
   if (row && !isDraft) {
@@ -2263,7 +2343,17 @@ function wireEvents() {
   $("snapPrevBtn").onclick = () => { state.snapOffset = Math.max(0, state.snapOffset - 40); loadSnapshotsPage(); };
   $("snapNextBtn").onclick = () => { state.snapOffset += 40; loadSnapshotsPage(); };
 
-  $("tlKindSelect").onchange = (e) => { state.timelineKind = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
+  const syncTlLegend = (val) => {
+    document.querySelectorAll("[data-tl-kind]").forEach((p) => p.classList.toggle("is-active", p.dataset.tlKind === val));
+  };
+  $("tlKindSelect").onchange = (e) => { state.timelineKind = e.target.value; state.timelineOffset = 0; syncTlLegend(e.target.value); refreshTimeline(); };
+  document.querySelectorAll("[data-tl-kind]").forEach((p) => p.onclick = () => {
+    $("tlKindSelect").value = p.dataset.tlKind;
+    state.timelineKind = p.dataset.tlKind;
+    state.timelineOffset = 0;
+    syncTlLegend(p.dataset.tlKind);
+    refreshTimeline();
+  });
   $("tlGroupSelect").onchange = (e) => { state.timelineGroup = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
   $("tlSearchInput").oninput = debounce(() => { state.timelineOffset = 0; refreshTimeline(); }, 200);
   $("tlPrevBtn").onclick = () => { state.timelineOffset = Math.max(0, state.timelineOffset - 50); refreshTimeline(); };
@@ -2288,8 +2378,34 @@ function wireEvents() {
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok) return showToast(j.error || `Compare failed (HTTP ${r.status}).`, "warning");
-      const card = (x) => `<div class="card-subtle p-4 space-y-1.5"><div class="font-semibold text-primary text-sm">${esc(x.title || x.label)}</div><div class="text-muted tabular-nums">${esc(x.start_time)}</div><div class="tabular-nums pt-1">Distance: <strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong></div><div class="tabular-nums">Duration: <strong class="text-primary">${fmtDur(x.duration_min)}</strong></div><div class="tabular-nums">Avg / Max: <strong class="text-primary">${fmtSpeed(x.avg_speed_kmh)}</strong> / ${fmtSpeed(x.max_speed_kmh)}</div><div class="tabular-nums">MID: <strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong></div></div>`;
-      $("compareResultGrid").innerHTML = card(j.a) + card(j.b);
+      const card = (x, label, other) => {
+        const delta = (key, factor = 1, unit = "") => {
+          const av = x?.[key], bv = other?.[key];
+          if (av == null || bv == null || !Number.isFinite(Number(av)) || !Number.isFinite(Number(bv))) return "";
+          const d = (Number(av) - Number(bv)) * factor;
+          if (Math.abs(d) < 0.05) return "";
+          return `<span class="badge ${d > 0 ? "badge-ok" : ""} fuel-disc-pill">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>`;
+        };
+        const dFac = state.unit === "imperial" ? 0.621371 : 1;
+        const dUnit = state.unit === "imperial" ? " mi" : " km";
+        const eFac = state.unit === "imperial" ? 2.35215 : 1;
+        const eUnit = state.unit === "imperial" ? " mpg" : " km/L";
+        return `
+        <div class="trip-cmp-card">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-semibold text-primary text-sm truncate">${esc(x.title || x.label)}</div>
+              <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(x.start_time)}</div>
+            </div>
+            <span class="badge badge-accent shrink-0">${esc(label)}</span>
+          </div>
+          <div class="trip-cmp-row"><span class="text-muted">Distance</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong>${delta("distance_km", dFac, dUnit)}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Duration</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDur(x.duration_min)}</strong></span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${fmtSpeed(x.avg_speed_kmh)}</strong> <span class="text-muted">/ ${fmtSpeed(x.max_speed_kmh)}</span></span></div>
+          <div class="trip-cmp-row"><span class="text-muted">MID</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong>${delta("trip_avg_kml", eFac, eUnit)}</span></div>
+        </div>`;
+      };
+      $("compareResultGrid").innerHTML = card(j.a, "Trip A", j.b) + card(j.b, "Trip B", j.a);
     } catch {
       showToast("Network error while comparing trips.", "danger");
     } finally {
@@ -2665,10 +2781,10 @@ function wireEvents() {
       const hasCoords = Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon));
       const mapsUrl = hasCoords ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.lat},${s.lon}`)}` : "";
       const distLbl = isRoute ? `${fmtDist(s.distance_from_route_km ?? s.distance_km, 2)} off route` : fmtDist(s.distance_km, 1);
-      return `<div class="card-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      return `<div class="st-row-card flex-wrap">
         <div class="min-w-0">
           <div class="text-primary font-medium truncate">${esc(s.name)}</div>
-          <div class="text-[11px] text-muted tabular-nums">${esc(distLbl)}</div>
+          <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(distLbl)}</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
           ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Maps →</a>` : ""}
