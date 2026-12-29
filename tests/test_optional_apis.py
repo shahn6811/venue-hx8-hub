@@ -48,7 +48,7 @@ class _FakeResp:
 def test_integration_status_hides_secrets_and_defaults_off(tmp_path, monkeypatch):
     _, _, client = _wire_temp_app(tmp_path, monkeypatch)
     monkeypatch.setenv("GEMINI_API_KEY", "SUPER_SECRET_KEY_123")
-    monkeypatch.setenv("TOLLGURU_API_KEY", "ANOTHER_SECRET_456")
+    monkeypatch.setenv("ORS_API_KEY", "ANOTHER_SECRET_456")
 
     r = client.get("/api/integrations/status")
     assert r.status_code == 200
@@ -57,7 +57,9 @@ def test_integration_status_hides_secrets_and_defaults_off(tmp_path, monkeypatch
     assert "ANOTHER_SECRET_456" not in body_txt
     st = r.get_json()["status"]
     assert st["gemini_ocr"] is True
-    assert st["tollguru"] is True
+    assert st["ors"] is True
+    assert "tollguru" not in st
+    assert "mappls" not in st
     assert st["open_meteo_aqi"] is True
 
     flags = client.get("/api/features").get_json()["flags"]
@@ -193,20 +195,18 @@ def test_expo_push_registration_and_delivery(tmp_path, monkeypatch):
     assert hub_app._get_expo_push_tokens() == []
 
 
-def test_toll_estimate_and_sentry_scrubber(monkeypatch):
-    monkeypatch.delenv("TOLLGURU_API_KEY", raising=False)
-    miss = external_apis.fetch_toll_estimate((19.07, 72.87), (18.52, 73.85))
-    assert miss["available"] is False
-
-    monkeypatch.setenv("TOLLGURU_API_KEY", "tg-test")
+def test_ors_fallback_and_sentry_scrubber(monkeypatch):
+    monkeypatch.delenv("ORS_API_KEY", raising=False)
     monkeypatch.setattr(
         external_apis.urllib.request,
         "urlopen",
-        lambda _req, timeout=8.0: _FakeResp({"routes": [{"costs": {"tag": 320, "cash": 340}, "summary": {"currency": "INR"}}]}),
+        lambda _req, timeout=10.0: _FakeResp({
+            "routes": [{"distance": 15000, "duration": 1800, "geometry": {"coordinates": [[72.87, 19.07], [72.90, 19.12]]}}]
+        }),
     )
-    ok = external_apis.fetch_toll_estimate((19.07, 72.87), (18.52, 73.85))
-    assert ok["available"] is True
-    assert ok["fastag_inr"] == 320.0
+    osrm = external_apis.fetch_enhanced_road_route([(19.07, 72.87), (19.12, 72.90)])
+    assert osrm["source"] == "osrm"
+    assert osrm["distance_km"] == 15.0
 
     scrubbed = hub_app._scrub_sentry_event({
         "request": {

@@ -1,8 +1,8 @@
 """
 External API helpers for Fuelio Pro features:
 - Zero-key defaults: Open-Meteo weather + air quality, OpenStreetMap Overpass/Nominatim, OSRM
-- Optional feature-flagged enhancements: persistent DB cache, Overpass mirror fallback,
-  Geoapify / LocationIQ geocoding & fuel POIs, OpenRouteService / Mappls routing, TollGuru tolls.
+- Optional feature-flagged enhancements (free tiers only, no billed APIs): persistent DB cache,
+  Overpass mirror fallback, Geoapify / LocationIQ geocoding & fuel POIs, OpenRouteService routing.
 """
 
 from __future__ import annotations
@@ -413,7 +413,7 @@ def fetch_osrm_road_route(coords: List[Tuple[float, float]], timeout: float = 10
 
 
 def fetch_enhanced_road_route(coords: List[Tuple[float, float]], timeout: float = 10.0, max_attempts: int = 1) -> Dict[str, Any]:
-    """Optional OpenRouteService / Mappls route provider with seamless fallback to OSRM."""
+    """Optional free-tier OpenRouteService route provider (no card) with zero-key OSRM fallback."""
     ors_key = os.environ.get("ORS_API_KEY", "").strip()
     if ors_key and len(coords) >= 2:
         try:
@@ -439,65 +439,7 @@ def fetch_enhanced_road_route(coords: List[Tuple[float, float]], timeout: float 
                     }
         except Exception:
             pass
-    mappls_key = os.environ.get("MAPPLS_API_KEY", "").strip()
-    if mappls_key and len(coords) == 2:
-        try:
-            (lat1, lon1), (lat2, lon2) = coords[0], coords[1]
-            url = (
-                f"https://apis.mappls.com/advancedmaps/v1/{urllib.parse.quote(mappls_key)}"
-                f"/route_adv/driving/{lon1:.6f},{lat1:.6f};{lon2:.6f},{lat2:.6f}?geometries=geojson&overview=full"
-            )
-            data = _http_get_json(url, timeout=timeout, max_attempts=1)
-            routes = data.get("routes") or []
-            if routes:
-                geom = (routes[0].get("geometry") or {}).get("coordinates") or []
-                latlons = [[round(float(p[1]), 6), round(float(p[0]), 6)] for p in geom if len(p) >= 2]
-                return {
-                    "points": latlons if latlons else [[c[0], c[1]] for c in coords],
-                    "distance_km": round(float(routes[0].get("distance") or 0.0) / 1000.0, 2),
-                    "duration_min": round(float(routes[0].get("duration") or 0.0) / 60.0, 1),
-                    "estimated": True,
-                    "source": "mappls",
-                }
-        except Exception:
-            pass
     return fetch_osrm_road_route(coords, timeout=timeout, max_attempts=max_attempts)
-
-
-def fetch_toll_estimate(origin: Tuple[float, float], dest: Tuple[float, float], *, timeout: float = 8.0) -> Dict[str, Any]:
-    """Optional TollGuru Indian FASTag/NHAI toll estimator (requires TOLLGURU_API_KEY)."""
-    key = os.environ.get("TOLLGURU_API_KEY", "").strip()
-    if not key:
-        return {"available": False, "reason": "Set TOLLGURU_API_KEY for Indian FASTag toll estimates."}
-    try:
-        payload = {
-            "from": {"lat": origin[0], "lng": origin[1]},
-            "to": {"lat": dest[0], "lng": dest[1]},
-            "vehicle": {"type": "2AxlesAuto"},
-            "serviceProvider": "here",
-            "country": "IND",
-        }
-        data = _http_post_json(
-            "https://apis.tollguru.com/toll/v2/origin-destination-waypoints",
-            payload,
-            headers={"x-api-key": key},
-            timeout=timeout,
-        )
-        route = ((data.get("routes") or [{}])[0]) or {}
-        costs = route.get("costs") or {}
-        tag_cost = costs.get("tag")
-        cash_cost = costs.get("cash")
-        if tag_cost is None and cash_cost is None:
-            return {"available": False, "reason": "No toll data returned for this route."}
-        return {
-            "available": True,
-            "fastag_inr": round(float(tag_cost), 2) if tag_cost is not None else None,
-            "cash_inr": round(float(cash_cost), 2) if cash_cost is not None else None,
-            "currency": route.get("summary", {}).get("currency") or "INR",
-            "source": "tollguru",
-        }
-    except Exception:
-        return {"available": False, "reason": "Toll estimate unavailable right now."}
 
 
 def fetch_nominatim_reverse(lat: float, lon: float, *, resilient: bool = False) -> Optional[str]:

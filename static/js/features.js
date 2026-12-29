@@ -239,7 +239,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
     const map = {
       geo_resilience: intStat.geoapify ? ["Geoapify Ready", "badge-ok"] : intStat.locationiq ? ["LocationIQ Ready", "badge-ok"] : ["Zero-key Mirrors", "badge-ok"],
       air_quality_compare: ["Zero-key Ready", "badge-ok"],
-      enhanced_routing: (intStat.ors || intStat.mappls || intStat.tollguru) ? ["Key Configured", "badge-ok"] : ["OSRM Fallback", "badge-warn"],
+      enhanced_routing: intStat.ors ? ["ORS Free Ready", "badge-ok"] : ["OSRM Zero-Key", "badge-ok"],
       receipt_ocr: intStat.gemini_ocr ? ["Gemini Ready", "badge-ok"] : intStat.ocr_space ? ["OCR.space Ready", "badge-ok"] : ["Needs API Key", "badge-warn"],
       expo_push_alerts: intStat.expo_push_tokens ? ["Device Registered", "badge-ok"] : ["Zero-key Relay", "badge-ok"],
       sentry_telemetry: (intStat.sentry_dsn && intStat.sentry_sdk) ? ["Sentry Ready", "badge-ok"] : ["Needs DSN/SDK", "badge-warn"],
@@ -880,7 +880,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
               <div><div class="text-[10px] text-muted uppercase">Arrival Fuel</div><strong class="text-primary">${fmtVol(p.arrival_fuel_l, 1)} (${p.arrival_fuel_pct}%)</strong></div>
               <div><a href="${esc(j.google_maps_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary w-full">Open Route →</a></div>
             </div>
-            ${(j.route_source || j.toll_estimate) ? `<div class="text-[11px] text-muted tabular-nums">Router: <strong class="text-secondary">${esc(j.route_source || "osrm")}</strong>${j.toll_estimate ? (j.toll_estimate.available ? ` · FASTag Toll Est: <strong class="text-primary">${fmtINR(j.toll_estimate.fastag_inr ?? j.toll_estimate.cash_inr)}</strong>` : ` · ${esc(j.toll_estimate.reason || "Toll est. unavailable")}`) : ""}</div>` : ""}
+            ${j.route_source ? `<div class="text-[11px] text-muted tabular-nums">Router: <strong class="text-secondary">${esc(j.route_source)}</strong> (free)</div>` : ""}
             <div class="micro-label pt-1">Stations Along Route (${(j.stations || []).length})</div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${stHtml}</div>
           </div>`;
