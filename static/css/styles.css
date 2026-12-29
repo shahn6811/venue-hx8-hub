@@ -1054,3 +1054,17 @@ input[type="file"]::file-selector-button {
 input[type="file"]::file-selector-button:hover {
   background: rgba(255, 255, 255, 0.14);
 }
+
+/* Vehicle sync and parked-owner controls */
+.sync-strip {display:none}
+#syncWarning, #wakeLastMeta {background:var(--warn-bg);color:var(--warn-text);padding:12px 14px;border-radius:12px;font-size:13px}
+#wakeLastMeta {white-space:pre-line;line-height:1.85}
+#wakeConfirmModal .btn, #drawerWakeBtn, #drawerAutoBtn {min-height:44px; min-width:88px}
+#wakeConfirmModal button:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
+#wakeConfirmModal .modal-panel {max-height:90dvh;overflow-y:auto}
+#drawerAutoBtn:disabled, #drawerWakeBtn:disabled, #wakeConfirmProceedBtn:disabled {opacity:.55;cursor:not-allowed}
+@media (max-width: 1024px) {
+  .sync-strip {display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-secondary);padding:8px 0}
+  .refresh-group {height:46px}
+  .refresh-group .refresh-main {min-width:44px;min-height:44px;justify-content:center}
+}

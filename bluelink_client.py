@@ -73,7 +73,7 @@ def _sanitize(obj: Any) -> Any:
     return obj
 
 
-def _parse_vehicle_timestamp(veh: Dict[str, Any], root: Dict[str, Any]) -> str:
+def _parse_vehicle_timestamp(veh: Dict[str, Any], root: Dict[str, Any]) -> Optional[str]:
     """Convert Hyundai CCU UTC timestamp (YYYYMMDDHHMMSS.000) to IST string."""
     date_str = veh.get("Date")
     if isinstance(date_str, str) and len(date_str) >= 14:
@@ -92,10 +92,13 @@ def _parse_vehicle_timestamp(veh: Dict[str, Any], root: Dict[str, Any]) -> str:
 
     last_ms = root.get("lastUpdateTime")
     if isinstance(last_ms, (int, float)) and last_ms > 1_000_000_000_000:
-        dt_ist = datetime.fromtimestamp(last_ms / 1000.0, tz=timezone.utc).astimezone(IST)
+        try:
+            dt_ist = datetime.fromtimestamp(last_ms / 1000.0, tz=timezone.utc).astimezone(IST)
+        except (OverflowError, OSError, ValueError):
+            return None
         return dt_ist.strftime("%Y-%m-%d %H:%M:%S")
 
-    return datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    return None
 
 
 def _to_float(val: Any) -> Optional[float]:
@@ -473,6 +476,12 @@ class BluelinkClient:
             self._vm = None
             self._last_creds_fingerprint = None
 
+    def _timeout(self, seconds):
+        remaining = getattr(self, "_deadline", float("inf")) - time.monotonic()
+        if remaining < 1:
+            raise TimeoutError("Provider time budget exhausted")
+        return min(seconds, remaining)
+
     def _fetch_maintenance(self, vm: VehicleManager, vid: str, ccs2: int, force: bool = False) -> List[Dict[str, Any]]:
         now = time.monotonic()
         if not force and self._cached_maintenance and (now - self._last_maintenance_fetch) < 12 * 3600:
@@ -481,7 +490,7 @@ class BluelinkClient:
             api = vm.api
             url = f"{api.SPA_API_URL}vehicles/{vid}/setting/alert/maintenance"
             headers = api._get_authenticated_headers(vm.token, ccs2)
-            resp = api.session.get(url, headers=headers, timeout=15)
+            resp = api.session.get(url, headers=headers, timeout=self._timeout(15))
             if resp.status_code != 200:
                 logger.warning("Bluelink maintenance alert returned HTTP %s", resp.status_code)
                 return self._cached_maintenance
@@ -518,7 +527,7 @@ class BluelinkClient:
         diag = diag_out if diag_out is not None else {}
         url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/location/park"
         try:
-            resp = api.session.get(url, headers=api._get_authenticated_headers(token, ccs2), timeout=15)
+            resp = api.session.get(url, headers=api._get_authenticated_headers(token, ccs2), timeout=self._timeout(15))
             try:
                 data = resp.json()
             except ValueError:
@@ -557,7 +566,7 @@ class BluelinkClient:
         headers = api._get_authenticated_headers(vm.token, ccs2)
         suffix = "/ccs2/carstatus" if force else "/ccs2/carstatus/latest"
         url = f"{api.SPA_API_URL}vehicles/{vehicle.id}{suffix}"
-        resp = api.session.get(url, headers=headers, timeout=30 if force else 20)
+        resp = api.session.get(url, headers=headers, timeout=self._timeout(30 if force else 20))
         if resp.status_code in (401, 403):
             raise AuthenticationError(f"HTTP {resp.status_code} from Hyundai Bluelink")
         if resp.status_code == 429:
@@ -649,6 +658,7 @@ class BluelinkClient:
         """
         with self._lock:
             self._last_gps_diag = {}
+            self._deadline = time.monotonic() + 40
             self._check_circuit_breaker()
             vm = self._ensure_vm()
             try:
@@ -661,7 +671,7 @@ class BluelinkClient:
 
             try:
                 self._run_fetch(vm, force=force)
-                if self._auth_fail_streak or self._circuit_open_until:
+                if any(self._load_circuit_state()):
                     self._save_circuit_state(0, 0.0)
             except AuthenticationError as exc:
                 self._record_auth_failure()
@@ -681,6 +691,7 @@ class BluelinkClient:
                     raise RuntimeError(
                         "Connection dropped during Wake Car — NOT auto-retrying to prevent double-waking the 12V modem. Wait and check Refresh (cached) first."
                     ) from exc
+                self._timeout(1)
                 logger.warning("Transient cached fetch error (%s), retrying once", type(exc).__name__)
                 self._vm = None
                 try:
@@ -708,6 +719,8 @@ class BluelinkClient:
             vehicle = vm.vehicles[vid]
             mode = "force" if force else "cached"
             snapshot = _extract_snapshot(vehicle, mode=mode)
+            if not snapshot["vehicle_time"]:
+                raise RuntimeError("Vehicle observation time unavailable")
             self._last_gps_diag["fix_time"] = (snapshot.get("location") or {}).get("location_time")
             maintenance = self._fetch_maintenance(
                 vm,

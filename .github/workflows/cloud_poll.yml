@@ -5,6 +5,10 @@ on:
     - cron: "*/15 * * * *"
   workflow_dispatch:
 
+concurrency:
+  group: cloud-cached-poll
+  cancel-in-progress: false
+
 jobs:
   poll-cached:
     runs-on: ubuntu-latest
@@ -20,8 +24,10 @@ jobs:
             echo "Set APP_URL (or RENDER_APP_URL) and VENUE_API_TOKEN repo secrets first."
             exit 1
           fi
-          curl -fsSL -X POST "${TARGET_URL%/}/api/poll" \
+          status=$(curl -fsS --output /dev/null --write-out '%{http_code}' -X POST "${TARGET_URL%/}/api/poll" \
             -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
             -H "Content-Type: application/json" \
             -d '{"force":false,"scheduled":true}' \
-            --max-time 65
+            --max-time 58)
+          echo "Cached poll HTTP $status"
+          test "$status" = 200

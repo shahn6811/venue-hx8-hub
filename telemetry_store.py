@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 import sqlite3
 import threading
+import uuid
 from typing import Any, Dict, List, Optional
 import xml.sax.saxutils as saxutils
 
@@ -53,6 +54,17 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+CLOUD_FAILURE = "Cloud sync failed. Showing saved readings."
+WAKE_UNKNOWN = "Wake outcome unknown. Wait for cooldown and check saved status."
+
+
+def safe_poll_error(value):
+    # Older databases can contain raw provider errors.
+    if not value:
+        return ""
+    return value if value in (CLOUD_FAILURE, WAKE_UNKNOWN, "Transient upstream error") else CLOUD_FAILURE
 
 
 def classify_activity(row: Dict[str, Any]) -> str:
@@ -117,6 +129,13 @@ class TelemetryStore:
         with self._lock, self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS wake_attempts (
+                    id TEXT PRIMARY KEY,
+                    reserved_at TEXT NOT NULL,
+                    protected_until TEXT NOT NULL,
+                    outcome TEXT NOT NULL DEFAULT 'uncertain'
+                );
+                CREATE INDEX IF NOT EXISTS wake_attempt_time ON wake_attempts(reserved_at);
                 CREATE TABLE IF NOT EXISTS telemetry_snapshots (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     vehicle_time TEXT NOT NULL UNIQUE,
@@ -287,16 +306,47 @@ class TelemetryStore:
                 if col not in refuel_cols:
                     conn.execute(f"ALTER TABLE refuel_events ADD COLUMN {col} {ddl}")
 
-    def reserve_wake(self, seconds: int) -> bool:
-        """Use a single conditional write and the database clock across workers."""
+    def reserve_wake(self, seconds: int, attempt=None) -> bool:
+        """Atomically reserve against DB time, including legacy last-force metadata."""
         with self._lock, self._connect() as conn:
             cur = conn.execute(
-                """INSERT INTO app_meta(key,value)
-                   VALUES ('last_force_at', datetime('now','+330 minutes'))
-                   ON CONFLICT(key) DO UPDATE SET value=excluded.value
-                   WHERE datetime(app_meta.value, '+' || ? || ' seconds') < excluded.value""",
-                (seconds,),
+                """INSERT INTO wake_attempts(id,reserved_at,protected_until)
+                   SELECT ?,datetime('now','+330 minutes'),
+                          datetime('now','+330 minutes','+'||?||' seconds')
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM wake_attempts
+                     WHERE max(protected_until,datetime(reserved_at,'+'||?||' seconds'))
+                         > datetime('now','+330 minutes'))
+                   AND NOT EXISTS (
+                     SELECT 1 FROM app_meta WHERE key='last_force_at'
+                       AND datetime(value,'+'||?||' seconds') > datetime('now','+330 minutes'))""",
+                (attempt or uuid.uuid4().hex, seconds, seconds, seconds),
             )
+            return cur.rowcount == 1
+
+    def finish_wake(self, attempt, outcome):
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE wake_attempts SET outcome=? WHERE id=?", (outcome, attempt))
+
+    def wake_status(self, seconds):
+        with self._lock, self._connect() as conn:
+            row = conn.execute("""SELECT count(*) AS total,
+                count(CASE WHEN reserved_at >= datetime('now','+330 minutes','-24 hours') THEN 1 END) AS today,
+                max(reserved_at) AS last_attempt,
+                max(strftime('%s',max(protected_until,datetime(reserved_at,'+'||?||' seconds')))
+                    - strftime('%s','now','+330 minutes')) AS remaining
+                FROM wake_attempts""", (seconds,)).fetchone()
+            return dict(row)
+
+    def poll_lease(self, owner, release=False):
+        with self._lock, self._connect() as conn:
+            if release:
+                conn.execute("DELETE FROM app_meta WHERE key='poll_lease' AND substr(value,21)=?", (owner,))
+                return
+            cur = conn.execute("""INSERT INTO app_meta(key,value)
+                VALUES ('poll_lease', datetime('now','+120 seconds') || ':' || ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                WHERE substr(app_meta.value,1,19) <= datetime('now')""", (owner,))
             return cur.rowcount == 1
 
     def _set_meta(self, conn: sqlite3.Connection, key: str, value: Any) -> None:
@@ -354,6 +404,7 @@ class TelemetryStore:
         bounds = {
             "driving_interval_s": (15, 600),
             "idle_interval_s": (30, 1800),
+            "parked_interval_s": (30, 7200),
             "sleep_interval_s": (120, 7200),
             "force_cooldown_s": (30, 900),
             "tank_capacity_l": (20.0, 120.0),
@@ -365,12 +416,20 @@ class TelemetryStore:
             "reimburse_rate_per_km": (0.0, 200.0),
             "merge_stop_gap_min": (0, 15),
         }
+        flags = ("auto_poll_enabled", "track_business_mileage", "notify_quiet_hours")
+        for name in flags:
+            if name in updates and type(updates[name]) is not bool:
+                raise ValueError(f"{name} must be a boolean")
+        for name, (lo, hi) in bounds.items():
+            if name in updates and (name.endswith("_interval_s") or name == "force_cooldown_s"):
+                if type(updates[name]) is not int or not lo <= updates[name] <= hi:
+                    raise ValueError(f"{name} must be an integer from {lo} to {hi}")
         with self._lock, self._connect() as conn:
             for k, raw in updates.items():
                 if k not in DEFAULT_SETTINGS:
                     continue
-                if k in ("auto_poll_enabled", "track_business_mileage", "notify_quiet_hours"):
-                    val = bool(raw)
+                if k in flags:
+                    val = raw
                 elif k in ("tank_capacity_l", "monthly_budget_inr", "reimburse_rate_per_km"):
                     lo, hi = bounds[k]
                     val = round(max(lo, min(hi, float(raw))), 1)
@@ -656,7 +715,7 @@ class TelemetryStore:
             if snap["source"] == "force":
                 self._set_meta(conn, "last_force_at", _now_ist_str())
                 self._log_event(
-                    conn, snap["vehicle_time"], "force_refresh",
+                    conn, snap["fetched_at"], "force_refresh",
                     f"Force refresh completed (odo {snap.get('odometer_km')} km, 12V {snap.get('battery_12v_pct')}%).",
                     severity="info",
                     dedupe_key=f"force:{snap['fetched_at']}",
@@ -1597,7 +1656,7 @@ class TelemetryStore:
             })
             poller_meta = {
                 "last_poll_at": self._get_meta(conn, "last_poll_at"),
-                "last_error": self._get_meta(conn, "last_error", ""),
+                "last_error": safe_poll_error(self._get_meta(conn, "last_error", "")),
                 "last_force_at": self._get_meta(conn, "last_force_at"),
                 "tripinfo_available": self._get_meta(conn, "tripinfo_available", False),
             }

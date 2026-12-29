@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "auto_poll_enabled": True,
     "driving_interval_s": 25,
     "idle_interval_s": 180,
+    "parked_interval_s": 180,
     "sleep_interval_s": 600,
     "force_cooldown_s": 120,
     "tank_capacity_l": float(os.environ.get("TANK_CAPACITY_LITERS", "45.0")),

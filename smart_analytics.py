@@ -315,6 +315,9 @@ def compute_smart_insights(
             if edt and edt >= cutoff_24h:
                 wake_events_24h += 1
 
+    audit = dash.get("poller") or {}
+    wake_events_24h = audit.get("wake_attempts_24h", wake_events_24h)
+    force_count = audit.get("wake_attempts_total", force_count)
     gps_lag_min = None
     if latest and latest.get("vehicle_time") and latest.get("location_time"):
         vt, lt = _parse_dt(latest["vehicle_time"]), _parse_dt(latest["location_time"])

@@ -13,10 +13,59 @@ import { renderGuidePage, wireGuideEvents } from "./guide.js";
 let currentRoutePoints = [];
 let currentTripSnaps = [];
 let demoMode = false;
+let sessionGeneration = 0;
+let pollRequest = null;
+function changeMode(demo) {
+  sessionGeneration++;
+  pollRequest?.abort();
+  demoMode = demo;
+  document.documentElement.dataset.demo = String(demo);
+}
 let dashboardAbort = null;
 let dashboardSeq = 0;
 let dismissedErrorMsg = "";
 let pendingWakeRefreshMaint = false;
+let wakeUncertain = false;
+let wakeOrigin;
+let settingsPending = false;
+
+function dashboardSyncError(failed) {
+  $("syncWarning").hidden = !failed;
+}
+
+async function savePollingSettings(changes, message) {
+  if (demoMode || settingsPending) return;
+  const generation = sessionGeneration;
+  settingsPending = true;
+  updateCountdowns();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const r = await fetch("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes), signal: controller.signal
+    });
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (generation !== sessionGeneration) return;
+    applyDashboard(data.dashboard);
+    showToast(message, "success");
+    return true;
+  } catch {
+    if (generation === sessionGeneration) {
+      showToast("Save unconfirmed. Checking the current settings.", "warning");
+      void fetchDashboard(true);
+    }
+  } finally {
+    clearTimeout(timer);
+    settingsPending = false;
+    updateCountdowns();
+  }
+}
+function wakeBlocked() {
+  return !state.data || demoMode || !navigator.onLine || Boolean(pollRequest) ||
+    wakeUncertain || state.forceCooldown > 0;
+}
 const cachedDocUrls = new Set();
 
 const RING_CIRC = 2 * Math.PI * 7.5;       // poll progress ring r=7.5
@@ -85,16 +134,16 @@ function applyPrivacyMaskToDom() {
 function enterDemoMode() {
   if (dashboardAbort) dashboardAbort.abort();
   dashboardSeq += 1;
-  demoMode = true;
+  changeMode(true);
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => link.hidden = true);
   $("demoRibbon")?.classList.remove("hidden");
   $("onboardingModal")?.classList.add("hidden");
-  applyDashboard(buildDemoDashboard());
+  applyDashboard(buildDemoDashboard(), false, true);
   showToast("Buyer Demo Mode active — exploring sample vehicle data.", "info");
 }
 
 function exitDemoMode() {
-  demoMode = false;
+  changeMode(false);
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => link.hidden = false);
   $("demoRibbon")?.classList.add("hidden");
   hideBanner();
@@ -198,16 +247,30 @@ function renderHeader() {
 
 function updateCountdowns() {
   const autoOn = Boolean(state.data?.settings?.auto_poll_enabled);
+  const scheduler = state.data?.poller?.scheduler;
+  const scheduleLabel = scheduler === "cloud" ? "Cloud · every 15 min" :
+    scheduler === "adaptive" ? "Adaptive" : demoMode ? "Demo" : "Manual only";
   const totalS = Math.max(15, Number(state.data?.poller?.interval_s || 180));
   const remS = state.nextPollIn !== null ? Math.max(0, state.nextPollIn) : 0;
 
   if ($("nextPollBadge")) {
-    $("nextPollBadge").textContent = autoOn && state.nextPollIn !== null ? `${remS}s / ${totalS}s` : (autoOn ? "ready" : "paused");
+    $("nextPollBadge").textContent = autoOn && state.nextPollIn !== null ? `${remS}s / ${totalS}s` : (autoOn ? scheduleLabel : "Paused");
   }
-  const autoBtn = $("autoPollToggleBtn");
-  if (autoBtn) {
-    autoBtn.textContent = autoOn ? (state.nextPollIn !== null ? `${remS}s` : "Auto") : "Off";
+  for (const id of ["autoPollToggleBtn", "drawerAutoBtn"]) {
+    const btn = $(id);
+    const label = !autoOn ? "Paused" : scheduler === "cloud" ? "15 min" :
+      state.nextPollIn != null ? `${remS}s` : scheduler === "manual" ? "Manual" : "Auto";
+    btn.textContent = settingsPending ? "Saving…" : id === "drawerAutoBtn" ? `Auto sync · ${label}` : label;
+    btn.disabled = settingsPending || !state.data || demoMode || !navigator.onLine;
+    btn.setAttribute("aria-pressed", String(autoOn));
   }
+  const poller = state.data?.poller;
+  const age = state.data?.latest ? relativeAge(state.data.latest.vehicle_time) : "Waiting";
+  const sync = poller?.last_heartbeat ? relativeAge(poller.last_heartbeat) : "Unknown";
+  $("mobileSync").textContent = `Vehicle ${age} · Sync ${sync} · ${autoOn ? scheduleLabel : "Paused"}`;
+  $("lastCloudSync").textContent = poller?.last_heartbeat ? relativeAge(poller.last_heartbeat) : "No sync yet";
+  $("lastScheduled").textContent = scheduler === "cloud" ? (poller.scheduled_at ? relativeAge(poller.scheduled_at) : "Not recorded") : scheduleLabel;
+  $("gpsAge").textContent = isPrivacyMode() ? "Hidden" : relativeAge(state.data?.latest?.location_time);
   const ring = $("pollProgressRing");
   if (ring) {
     const pct = autoOn && state.nextPollIn !== null ? Math.max(0, Math.min(1, (totalS - remS) / totalS)) : 0;
@@ -215,11 +278,14 @@ function updateCountdowns() {
     ring.setAttribute("stroke-dashoffset", String((RING_CIRC * (1 - pct)).toFixed(2)));
   }
 
-  const wakeBtn = $("forceWakeBtn");
-  if (wakeBtn) wakeBtn.disabled = state.forceCooldown > 0;
-  if ($("forceWakeText")) {
-    $("forceWakeText").textContent = state.forceCooldown > 0 ? `Wake (${state.forceCooldown}s)` : "Wake Car";
+  const label = state.forceCooldown > 0 ? `Wake (${state.forceCooldown}s)` :
+    wakeUncertain ? "Check status first" : "Wake car";
+  for (const id of ["forceWakeBtn", "drawerWakeBtn", "wakeConfirmProceedBtn"]) {
+    $(id).disabled = wakeBlocked();
   }
+  $("forceWakeText").textContent = label;
+  $("drawerWakeBtn").textContent = label + " · Uses 12V";
+  $("refreshCachedBtn").disabled = demoMode || !navigator.onLine || Boolean(pollRequest);
 }
 
 function renderDraftRefuelsBanner() {
@@ -658,7 +724,7 @@ function renderSmart() {
   const w24 = Number(fa.modem_wake_calls_24h ?? 0);
   $("smDrainRisk").textContent = fa.battery_drain_risk || "—";
   $("smDrainRisk").className = `text-base font-semibold ${w24 >= 3 ? "text-warn" : "text-ok"}`;
-  $("smWakeSub").textContent = `${fa.cached_polls ?? 0} cached polls · ${w24} ${w24 === 1 ? "wake" : "wakes"} (24h)`;
+  $("smWakeSub").textContent = `${fa.cached_polls ?? 0} cached readings · ${w24} wake attempts (24h)`;
   const lagBadge = $("smLagBadge");
   if (lagBadge) {
     if (fa.vehicle_data_age_min == null && fa.gps_lag_vs_vehicle_min == null) {
@@ -1542,7 +1608,8 @@ async function runCmdSearch(q) {
   applyPrivacyMaskToDom();
 }
 
-function applyDashboard(payload, fromRead = false) {
+function applyDashboard(payload, fromRead = false, sample = false) {
+  if (demoMode !== sample) return;
   if (!demoMode && !fromRead && payload.active_period != null &&
       (payload.active_period !== state.period ||
        (state.vehicleId && String(payload.active_vehicle_id) !== String(state.vehicleId)))) {
@@ -1594,6 +1661,7 @@ async function fetchDashboard(userInitiated = false, periodic = false) {
       window.location.href = "/login";
       return;
     }
+    if (seq === dashboardSeq && !demoMode) dashboardSyncError(!r.ok);
     if (!r.ok || seq !== dashboardSeq || demoMode) {
       if (!r.ok && userInitiated) showToast(`Failed to refresh dashboard (HTTP ${r.status}).`, "warning");
       return;
@@ -1602,6 +1670,7 @@ async function fetchDashboard(userInitiated = false, periodic = false) {
     if (seq !== dashboardSeq || demoMode) return;
     applyDashboard(data, true);
   } catch (err) {
+    if (seq === dashboardSeq && !demoMode) dashboardSyncError(true);
     if (err?.name !== "AbortError") {
       console.warn("Dashboard refresh skipped:", err);
       if (userInitiated) showToast("Network error while loading dashboard.", "danger");
@@ -1616,15 +1685,33 @@ async function fetchDashboard(userInitiated = false, periodic = false) {
 
 function requestWakeConfirm(refreshMaint = false) {
   if (demoMode) return showToast("Exit Demo Mode to wake your real vehicle.", "info");
+  if (wakeBlocked()) return;
+  wakeOrigin = document.activeElement;
   pendingWakeRefreshMaint = refreshMaint;
-  const fa = state.data?.smart?.fetch_audit || {};
-  if ($("wakeLastMeta")) $("wakeLastMeta").textContent = `${fa.modem_wake_calls_24h ?? 0} wake(s) in last 24h · ${fa.cached_polls ?? 0} cached polls`;
+  const d = state.data;
+  const battery = d.latest?.battery_12v_pct;
+  const attempts = d.poller?.wake_attempts_24h;
+  $("wakeLastMeta").textContent = [
+    `12V battery   ${battery == null ? "Unknown" : battery + "%"}`,
+    `Vehicle reading   ${relativeAge(d.latest?.vehicle_time)}`,
+    `Last attempt   ${d.poller?.last_attempt ? relativeAge(d.poller.last_attempt) : "None recorded"}`,
+    `Recorded attempts in 24h   ${attempts ?? "Unknown"}`,
+    `Cooldown   ${d.settings.force_cooldown_s} seconds`,
+  ].join("\n");
   $("moreDrawer")?.classList.add("hidden");
-  $("wakeConfirmModal")?.classList.remove("hidden");
+  $("wakeConfirmModal").classList.remove("hidden");
+  $("wakeConfirmCancelBtn").focus();
+}
+
+function closeWake() {
+  $("wakeConfirmModal").classList.add("hidden");
+  const target = wakeOrigin?.offsetWidth && !wakeOrigin.disabled ? wakeOrigin : $("mobileMoreBtn");
+  target?.focus();
 }
 
 function openSettingsModal() {
   const s = state.data?.settings; if (!s) return;
+  $("setParkedInt").value = s.parked_interval_s ?? 180;
   $("setDrivingInt").value = s.driving_interval_s; $("setIdleInt").value = s.idle_interval_s; $("setSleepInt").value = s.sleep_interval_s;
   $("setForceCooldown").value = s.force_cooldown_s; $("setTankCap").value = s.tank_capacity_l; $("setJourneyGap").value = s.journey_gap_min;
   $("setRefuelJump").value = s.refuel_jump_pct; $("setLow12v").value = s.low_12v_alert_pct; $("setDustAlert").value = s.high_dust_alert;
@@ -1647,16 +1734,26 @@ function openSettingsModal() {
 }
 
 async function triggerPoll(force = false, refreshMaint = false) {
+  if (demoMode || pollRequest) return;
+  const generation = sessionGeneration;
+  const controller = new AbortController();
+  if (force && wakeBlocked()) return;
+  pollRequest = controller;
+  updateCountdowns();
+  const timeout = setTimeout(() => controller.abort(), 55000);
   const btn = force ? $("forceWakeBtn") : $("refreshCachedBtn");
   if (btn) btn.disabled = true;
   if (!force) $("refreshCachedIcon")?.classList.add("spin");
   try {
-    const r = await fetch("/api/poll", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force, refresh_maintenance: refreshMaint }) });
+    const r = await fetch("/api/poll", { signal: controller.signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force, refresh_maintenance: refreshMaint }) });
     if (r.status === 401 && !demoMode) {
       window.location.href = "/login";
       return;
     }
     const j = await r.json().catch(() => ({}));
+    if (generation !== sessionGeneration || demoMode) return;
+    if (force && !j.result?.ok) wakeUncertain = true;
+    if (j.result?.ok && j.dashboard) wakeUncertain = false;
     if (j.dashboard) applyDashboard(j.dashboard);
     if (j.result?.skipped) {
       showToast(j.result.reason || "Auto-poll is paused.", "info");
@@ -1676,9 +1773,12 @@ async function triggerPoll(force = false, refreshMaint = false) {
       );
     }
   } catch {
-    showToast("Network error while refreshing cloud cache.", "danger");
+    if (force) wakeUncertain = true;
+    if (generation === sessionGeneration) showToast(force ? "Wake outcome unknown. Check saved status before retrying." : "Cloud sync unavailable.", "danger");
   } finally {
-    if (btn) btn.disabled = false;
+    clearTimeout(timeout);
+    pollRequest = null;
+    updateCountdowns();
     $("refreshCachedIcon")?.classList.remove("spin");
   }
 }
@@ -1764,9 +1864,10 @@ function wireEvents() {
   $("drawerSignOutBtn")?.addEventListener("click", doSignOut);
 
   // Wake confirmation modal
-  $("wakeConfirmCancelBtn")?.addEventListener("click", () => $("wakeConfirmModal")?.classList.add("hidden"));
-  $("wakeConfirmProceedBtn")?.addEventListener("click", () => {
-    $("wakeConfirmModal")?.classList.add("hidden");
+  $("wakeConfirmCancelBtn").addEventListener("click", closeWake);
+  $("wakeConfirmProceedBtn").addEventListener("click", () => {
+    if (wakeBlocked() || $("wakeConfirmModal").classList.contains("hidden")) return;
+    closeWake();
     triggerPoll(true, pendingWakeRefreshMaint);
   });
 
@@ -1785,7 +1886,7 @@ function wireEvents() {
     const next = !isPrivacyMode();
     setPrivacyMode(next);
     syncPrivacyUI();
-    if (state.data) applyDashboard(state.data);
+    if (state.data) applyDashboard(state.data, false, demoMode);
     showToast(next ? "Privacy Mode ON — plates, GPS & stations masked." : "Privacy Mode OFF.", next ? "info" : "success");
   };
   $("privacyToggleBtn").onclick = togglePrivacy;
@@ -1807,14 +1908,12 @@ function wireEvents() {
   $("unitToggleBtn").onclick = () => {
     state.unit = state.unit === "metric" ? "imperial" : "metric";
     localStorage.setItem("venue_unit", state.unit);
-    if (state.data) applyDashboard(state.data);
+    if (state.data) applyDashboard(state.data, false, demoMode);
     showToast(`Units switched to ${state.unit === "imperial" ? "Imperial (mi / mpg / gal)" : "Metric (km / km/L / L)"}.`, "info");
   };
-  $("autoPollToggleBtn").onclick = async () => {
-    if (demoMode) return showToast("Auto-poll is simulated in Demo Mode.", "info");
+  $("drawerAutoBtn").onclick = $("autoPollToggleBtn").onclick = () => {
     const next = !state.data?.settings?.auto_poll_enabled;
-    const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto_poll_enabled: next }) });
-    if (r.ok) { applyDashboard((await r.json()).dashboard); showToast(next ? "Background cloud polling resumed." : "Background polling paused.", "info"); }
+    return savePollingSettings({ auto_poll_enabled: next }, next ? "Automatic sync enabled." : "Automatic sync paused.");
   };
   $("vehicleSelect").onchange = (e) => {
     state.vehicleId = e.target.value;
@@ -2445,18 +2544,29 @@ function wireEvents() {
   $("openSettingsBtn").onclick = openSettingsModal;
   $("closeSettingsBtn").onclick = () => $("settingsModal").classList.add("hidden");
   $("testNotifyBtn")?.addEventListener("click", async () => {
+    if (demoMode) return showToast("Exit demo to send alerts.", "info");
     const r = await fetch("/api/notifications/test", { method: "POST" });
     const j = await r.json().catch(() => ({}));
     showToast(r.ok ? "Test alert dispatched!" : (j.error || "Alert not configured."), r.ok ? "success" : "warning");
   });
   $("settingsForm").onsubmit = async (e) => {
     e.preventDefault();
-    const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ driving_interval_s: Number($("setDrivingInt").value), idle_interval_s: Number($("setIdleInt").value), sleep_interval_s: Number($("setSleepInt").value), force_cooldown_s: Number($("setForceCooldown").value), tank_capacity_l: Number($("setTankCap").value), journey_gap_min: Number($("setJourneyGap").value), refuel_jump_pct: Number($("setRefuelJump").value), low_12v_alert_pct: Number($("setLow12v").value), high_dust_alert: Number($("setDustAlert").value), monthly_budget_inr: Number($("setBudget").value), reimburse_rate_per_km: Number($("setWorkRate").value), merge_stop_gap_min: Number($("setMergeStop").value), track_business_mileage: Boolean($("setTrackWork")?.checked), notify_quiet_hours: Boolean($("setQuietHours")?.checked) }) });
-    if (r.ok) { applyDashboard((await r.json()).dashboard); $("settingsModal").classList.add("hidden"); showToast("Settings saved.", "success"); }
+    if (demoMode) return showToast("Exit demo to change settings.", "info");
+    const changes = { parked_interval_s: Number($("setParkedInt").value), driving_interval_s: Number($("setDrivingInt").value), idle_interval_s: Number($("setIdleInt").value), sleep_interval_s: Number($("setSleepInt").value), force_cooldown_s: Number($("setForceCooldown").value), tank_capacity_l: Number($("setTankCap").value), journey_gap_min: Number($("setJourneyGap").value), refuel_jump_pct: Number($("setRefuelJump").value), low_12v_alert_pct: Number($("setLow12v").value), high_dust_alert: Number($("setDustAlert").value), monthly_budget_inr: Number($("setBudget").value), reimburse_rate_per_km: Number($("setWorkRate").value), merge_stop_gap_min: Number($("setMergeStop").value), track_business_mileage: Boolean($("setTrackWork")?.checked), notify_quiet_hours: Boolean($("setQuietHours")?.checked) };
+    if (await savePollingSettings(changes, "Settings saved.")) $("settingsModal").classList.add("hidden");
   };
 
   // Power-user keyboard shortcuts (R, P, T, F, /, Ctrl/Cmd+K, Esc)
   window.addEventListener("keydown", (e) => {
+    if (!$("wakeConfirmModal").classList.contains("hidden")) {
+      if (e.key === "Escape") closeWake();
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const cancel = $("wakeConfirmCancelBtn"), proceed = $("wakeConfirmProceedBtn");
+        (document.activeElement === cancel && !proceed.disabled ? proceed : cancel).focus();
+      }
+      return;
+    }
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
 
@@ -2502,6 +2612,8 @@ const initTab = initParams.get("tab");
 if (initTab) switchTab(initTab);
 if (initParams.get("demo") === "1") enterDemoMode();
 else fetchDashboard();
+window.addEventListener("offline", () => { dashboardSyncError(true); updateCountdowns(); });
+window.addEventListener("online", () => { updateCountdowns(); void fetchDashboard(); });
 setInterval(() => fetchDashboard(false, true), 20000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !demoMode) fetchDashboard();
