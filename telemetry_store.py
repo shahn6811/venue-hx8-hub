@@ -1538,10 +1538,15 @@ class TelemetryStore:
             batt = latest.get("battery_12v_pct")
             if batt is not None and batt <= int(settings["low_12v_alert_pct"]):
                 alerts.append({"level": "warning", "title": "12V Battery Low", "detail": f"Currently {batt}% (alert threshold {settings['low_12v_alert_pct']}%)."})
-            if latest.get("low_fuel_warning") or (latest.get("fuel_pct") is not None and latest["fuel_pct"] <= 15):
-                fp = latest.get("fuel_pct")
+            eff_fp = latest.get("fuel_pct_smoothed") if latest.get("fuel_pct_smoothed") is not None else latest.get("fuel_pct")
+            raw_fp = latest.get("fuel_pct")
+            if latest.get("low_fuel_warning") or (eff_fp is not None and eff_fp <= 15):
                 rk = latest.get("range_km")
-                pct_txt = f"{fp}% remaining" if fp is not None else "Low fuel warning triggered"
+                if eff_fp is not None:
+                    raw_note = f" (raw {raw_fp}%)" if (raw_fp is not None and raw_fp != eff_fp) else ""
+                    pct_txt = f"{eff_fp}% remaining{raw_note}"
+                else:
+                    pct_txt = "Low fuel warning triggered"
                 dte_txt = f" (~{rk} km DTE)" if rk is not None else ""
                 alerts.append({"level": "warning", "title": "Low Fuel", "detail": f"{pct_txt}{dte_txt}."})
             if latest.get("tire_pressure_low"):
@@ -1696,10 +1701,12 @@ class TelemetryStore:
                 if vehicle_fix:
                     latest_snap.update(dict(vehicle_fix))
                     latest_snap["location_source"] = "vehicle"
-                    if not recent_points:
+                    vf_dt = _parse_dt(vehicle_fix["location_time"])
+                    rp_dt = _parse_dt(recent_points[-1]["location_time"]) if recent_points else None
+                    if not recent_points or (vf_dt and rp_dt and vf_dt > rp_dt):
                         vf = dict(vehicle_fix)
                         vf["point_source"] = "vehicle"
-                        recent_points = [vf]
+                        recent_points.append(vf)
 
             analytics = self._compute_analytics(conn, all_snaps, journeys, refuels, settings, tank_capacity_override=tank_capacity_override)
             vehicle_meta = self._get_meta(conn, "vehicle_meta", {

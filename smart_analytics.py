@@ -98,6 +98,8 @@ def compute_smart_insights(
     events = dash.get("events") or []
     vehicles = fuelio.get("vehicles") or []
     active_vid = dash.get("active_vehicle_id")
+    primary_vid = (vehicles[0] or {}).get("id") if vehicles else 1
+    is_bluelink_vehicle = active_vid is None or active_vid == primary_vid
     active_veh = next((v for v in vehicles if v.get("id") == active_vid), None) or (vehicles[0] if vehicles else None)
     tank_l = float(
         (active_veh or {}).get("tank_capacity_l")
@@ -129,10 +131,10 @@ def compute_smart_insights(
             velocity_basis_days = int(round(span_days))
             velocity_confidence = "high" if span_days >= 21.0 else ("medium" if span_days >= 7.0 else "low")
 
-    # 2. Honest Real-World Range vs Hyundai MID Optimistic DTE (uses smoothed fuel % consistently)
-    dte_mid = latest.get("range_km") if latest else None
+    # 2. Honest Real-World Range vs Hyundai MID Optimistic DTE (primary Bluelink vehicle only)
+    dte_mid = latest.get("range_km") if (latest and is_bluelink_vehicle) else None
     fuel_pct = None
-    if latest:
+    if latest and is_bluelink_vehicle:
         fuel_pct = latest.get("fuel_pct_smoothed")
         if fuel_pct is None:
             fuel_pct = latest.get("fuel_pct")
@@ -264,7 +266,7 @@ def compute_smart_insights(
             "speed_context": spd_ctx,
         }
 
-    latest_odo = latest.get("odometer_km") if latest else None
+    latest_odo = latest.get("odometer_km") if (latest and is_bluelink_vehicle) else None
     all_trip_km = float(f_stats.get("all_trips_dist_km") or 0.0)
     tracked_coverage_pct = round(min(100.0, (all_trip_km / latest_odo) * 100.0), 1) if (latest_odo and latest_odo > 0) else None
 
@@ -483,6 +485,7 @@ def compute_smart_insights(
         })
 
     return {
+        "is_bluelink_vehicle": is_bluelink_vehicle,
         "avg_km_per_day": avg_km_per_day,
         "velocity_basis_days": velocity_basis_days,
         "velocity_confidence": velocity_confidence,
