@@ -35,6 +35,7 @@ from config import (
 )
 
 from time_utils import IST
+from scripts.recovery import publish, check_files, tables
 logger = logging.getLogger("venue_hub")
 
 SOFT_DELETE_TABLES = {
@@ -422,6 +423,16 @@ class DatabaseManager:
         with self._lock, self.connect() as conn:
             return conn.execute("DELETE FROM file_blobs WHERE filename = ?", (safe,)).rowcount > 0
 
+    def discard_unlinked_upload(self, name, folder):
+        # UUID names are never reused. On uncertain commits, leave bytes alone
+        # until both metadata tables confirm there is no owner (including Trash).
+        with self._lock, self.connect() as conn:
+            unused = ("NOT EXISTS(SELECT 1 FROM documents WHERE filename=?) AND "
+                      "NOT EXISTS(SELECT 1 FROM attachments WHERE filename=?)")
+            if conn.execute("SELECT " + unused, (name, name)).fetchone()[0]:
+                conn.execute("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name))
+                (folder / name).unlink(missing_ok=True)
+
     def is_file_active(self, kind: str, filename: str) -> bool:
         safe = Path(filename).name
         table = "documents" if kind == "document" else "attachments"
@@ -526,9 +537,13 @@ class DatabaseManager:
                     (f"DELETE FROM {table} WHERE id=? AND deleted_at IS NOT NULL", (item_id,)),
                 ]
                 if att_rows:
-                    stmts.append(("DELETE FROM attachments WHERE target_type=? AND target_id=?", (target_type, item_id)))
+                    # A zero-row parent DELETE is successful SQL on Turso. Guard the
+                    # next statement inside the batch, before any other mutation.
+                    stmts.append(("DELETE FROM attachments WHERE changes()=1 AND target_type=? AND target_id=?", (target_type, item_id)))
                 for name in dict.fromkeys(att_names):
-                    stmts.append(("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name)))
+                    stmts.append((f"DELETE FROM file_blobs WHERE filename=? AND {unused} "
+                                  f"AND NOT EXISTS (SELECT 1 FROM {table} WHERE id=?)",
+                                  (name, name, name, item_id)))
                 if hasattr(conn, "execute_batch") and len(stmts) > 1:
                     deleted = conn.execute_batch(stmts)[0]["affected_row_count"] > 0
                 else:
@@ -687,24 +702,29 @@ class DatabaseManager:
             finally:
                 chk_conn.close()
 
-            # Back up current live DB safely first and restore under shared DB lock
-            self.backups_premig_dir.mkdir(parents=True, exist_ok=True)
-            ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
+            if not manifest_p.exists() or manifest.get("app") != "Venue HX8 Hub" or not (
+                    0 < int(manifest.get("schema_version", 0)) <= SCHEMA_VERSION):
+                raise ValueError("Incompatible backup manifest")
+            with sqlite3.connect(restored_db) as check_db:
+                if not {"telemetry_snapshots", "refuel_events"} <= tables(check_db):
+                    raise ValueError("Missing required Venue tables")
+            check_db.close()
+
+            # Migrate and rebuild away from live data. Put the files inside
+            # the SQLite image so one transactional backup publishes both.
+            from telemetry_store import TelemetryStore
+            from fuelio_store import FuelioStore
+            staged_store = TelemetryStore(restored_db, recovery=True)
+            FuelioStore(restored_db)
+            staged = DatabaseManager(restored_db)
+            with staged.connect() as db:
+                check_files(db, extract_dir, embed=True)
+            staged_store.rebuild_journeys()
+            ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S_%f")
             safety = self.backups_premig_dir / f"telemetry_before_restore_{ts}.db"
             with self._lock:
                 online_sqlite_backup(self.db_path, safety)
-                online_sqlite_backup(restored_db, self.db_path)
-                for folder_name, target_dir in (("uploads", self.uploads_dir), ("documents", self.documents_dir)):
-                    src_f = extract_dir / folder_name
-                    if not src_f.exists():
-                        continue
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                    for fp in src_f.iterdir():
-                        if fp.is_file():
-                            tmp_dst = target_dir / f".{fp.name}.tmp"
-                            shutil.copy2(fp, tmp_dst)
-                            tmp_dst.replace(target_dir / fp.name)
-                self.run_integrity_and_migrations()
+                publish(restored_db, self.db_path)
             logger.info("Backup restored successfully; safety backup at %s", safety.name)
             return {"ok": True, "safety_backup": safety.name}
 

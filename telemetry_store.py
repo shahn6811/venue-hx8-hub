@@ -101,12 +101,14 @@ class _JourneyWrites:
 
 
 class TelemetryStore:
-    def __init__(self, db_path: Path, json_mirror_path: Optional[Path] = None) -> None:
+    def __init__(self, db_path: Path, json_mirror_path: Optional[Path] = None, *, recovery=False) -> None:
         self.db_path = db_path
         self.json_mirror_path = json_mirror_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = get_db_lock(self.db_path)
         self._init_db()
+        if recovery:
+            return
         from db_manager import is_turso_enabled
         skip_boot_rebuild = False
         if is_turso_enabled():

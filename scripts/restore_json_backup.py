@@ -9,6 +9,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import tempfile
+if __package__:
+    from .recovery import publish, check_files
+else:
+    from recovery import publish, check_files
 import base64
 import hashlib
 import json
@@ -34,6 +39,15 @@ def restore_json_backup(
             f"Refusing to overwrite non-empty database: {target_db_path}. Pass --overwrite explicitly."
         )
 
+    target_db_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target_db_path.parent) as tmp:
+        stage = Path(tmp) / "verified.db"
+        result = _restore(backup_json_path, stage, blobs_json_path)
+        publish(stage, target_db_path)
+        return result
+
+
+def _restore(backup_json_path, target_db_path, blobs_json_path):
     payload = json.loads(backup_json_path.read_text(encoding="utf-8"))
     if payload.get("format") != "venue-hx8-full-backup-v1":
         raise ValueError(f"Unsupported backup format: {payload.get('format')!r}")
@@ -48,10 +62,6 @@ def restore_json_backup(
     actual_sha = hashlib.sha256(canonical).hexdigest()
     if actual_sha != payload.get("sha256_tables"):
         raise ValueError("Backup tables SHA-256 verification failed.")
-
-    target_db_path.parent.mkdir(parents=True, exist_ok=True)
-    if target_db_path.exists() and overwrite:
-        target_db_path.unlink()
 
     conn = sqlite3.connect(target_db_path)
     try:

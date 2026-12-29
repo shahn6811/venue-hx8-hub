@@ -232,10 +232,10 @@ def _serve_safe_file(directory: Path, filename: str, kind: str = "upload") -> Re
     ext = Path(safe_name).suffix.lower()
     as_att = ext in (".pdf", ".heic")
     fp = directory / safe_name
-    if fp.is_file():
+    blob = db_mgr.get_file_blob(safe_name)
+    if not blob and fp.is_file():
         resp = send_from_directory(directory, safe_name, as_attachment=as_att)
     else:
-        blob = db_mgr.get_file_blob(safe_name)
         if not blob:
             return jsonify({"error": "File not found."}), 404
         import io
@@ -1234,8 +1234,7 @@ def _save_refuel_payload(refuel_id: int | None = None):
         return row
     except Exception:
         if attachment:
-            db_mgr.delete_file_blob(stored)
-            (db_mgr.uploads_dir / stored).unlink(missing_ok=True)
+            db_mgr.discard_unlinked_upload(stored, db_mgr.uploads_dir)
         raise
 
 
@@ -1332,7 +1331,11 @@ def api_upload_attachment():
             (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
-    row = fuelio.add_attachment(target_type, target_id, stored, orig, safe_mime)
+    try:
+        row = fuelio.add_attachment(target_type, target_id, stored, orig, safe_mime)
+    except Exception:
+        db_mgr.discard_unlinked_upload(stored, db_mgr.uploads_dir)
+        raise
     return jsonify({"attachment": row, "dashboard": _build_dashboard()}), 201
 
 
@@ -1394,15 +1397,13 @@ def api_document_create():
             data["original_name"] = orig
             data["mime_type"] = safe_mime
         doc = vault.save_document(data, operation=g.operation)
-        return jsonify({"document": doc, "dashboard": _build_dashboard()}), 201
     except Exception as exc:
-        if saved_path and saved_path.exists():
-            saved_path.unlink(missing_ok=True)
-        if saved_blob:
-            db_mgr.delete_file_blob(saved_blob)
+        if saved_path or saved_blob:
+            db_mgr.discard_unlinked_upload(stored, db_mgr.documents_dir)
         if not isinstance(exc, (ValueError, TypeError)):
             raise
         return jsonify({"error": str(exc)}), 400
+    return jsonify({"document": doc, "dashboard": _build_dashboard()}), 201
 
 
 @app.get("/api/documents/file/<path:filename>")
@@ -2368,12 +2369,12 @@ def api_backup_restore():
         f.save(tmp_path)
         with poller._poll_lock:
             res = db_mgr.verify_and_restore_zip(tmp_path)
-            store._init_db()  # Upgrade backups made before the wake ledger.
-            fuelio._init_schema()  # Upgrade Fuelio tables/columns on older backups.
-            store.rebuild_journeys()
             poller.reset_runtime_state()
         logger.warning("AUDIT | backup_restored | safety=%s", res.get("safety_backup"))
-        return jsonify({**res, "dashboard": _build_dashboard()})
+        try:
+            return jsonify({**res, "dashboard": _build_dashboard()})
+        except Exception:
+            return jsonify({**res, "reload": True})
     except Exception as exc:
         return jsonify({"error": f"Restore failed: {exc}"}), 400
     finally:
