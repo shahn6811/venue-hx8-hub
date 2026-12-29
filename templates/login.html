@@ -1,38 +1,160 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#090b10" />
+  <meta name="theme-color" content="#07090e" />
   <title>Sign In — Venue HX8 Hub</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/fonts.css') }}" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.built.css') }}" />
+  <script>
+    (function () {
+      var m = localStorage.getItem("venue_theme") || "dark";
+      var r = m === "system" ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : m;
+      document.documentElement.setAttribute("data-theme", r);
+      if (r === "dark") document.documentElement.classList.add("dark");
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", r === "dark" ? "#07090e" : "#f2f4f8");
+    })();
+  </script>
+  <style>
+    .login-stage {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      position: relative;
+      z-index: 1;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 400px;
+      padding: 32px 28px 26px;
+      border-radius: 22px;
+      background: var(--surface-card);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--surface-bevel), var(--shadow-modal);
+      backdrop-filter: blur(22px) saturate(1.3);
+      -webkit-backdrop-filter: blur(22px) saturate(1.3);
+      animation: loginEnter 380ms var(--ease-out);
+    }
+    @keyframes loginEnter {
+      from { opacity: 0; transform: translateY(14px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .login-emblem {
+      width: 52px;
+      height: 52px;
+      border-radius: 16px;
+      padding: 3px;
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.55), rgba(16, 185, 129, 0.35));
+      box-shadow: 0 12px 28px -10px rgba(79, 70, 229, 0.55);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 18px;
+    }
+    .login-emblem img {
+      width: 100%;
+      height: 100%;
+      border-radius: 13px;
+      display: block;
+    }
+    .pw-wrap { position: relative; }
+    .pw-wrap .app-input { padding-right: 42px; height: 44px; font-size: 14px; }
+    .pw-toggle {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 32px;
+      height: 32px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pw-toggle:hover { color: var(--text); background: var(--surface-2); }
+    .login-trust {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .trust-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--ok);
+      box-shadow: 0 0 8px var(--ok);
+      flex-shrink: 0;
+    }
+  </style>
 </head>
-<body class="min-h-screen flex items-center justify-center p-5">
-  <div class="card w-full max-w-sm p-6 space-y-5">
-    <div class="flex items-center gap-3">
-      <img src="/static/icons/icon.svg" alt="Venue HX8 Hub" class="w-9 h-9 rounded-xl" />
-      <div>
-        <h1 class="text-base font-semibold text-primary leading-tight">Venue HX8 Hub</h1>
-        <p class="text-xs text-muted">Private Cloud Access · v{{ app_version }}</p>
+<body>
+  <main class="login-stage">
+    <div class="login-card">
+      <div class="text-center" style="text-align:center;margin-bottom:24px">
+        <div class="login-emblem">
+          <img src="/static/icons/icon.svg" alt="Venue HX8 Hub" />
+        </div>
+        <h1 class="text-xl font-semibold text-primary" style="letter-spacing:-0.025em;margin:0">Venue HX8 Hub</h1>
+        <p class="text-xs text-muted" style="margin:6px 0 0">Private Vehicle Telemetry &amp; Ownership OS</p>
+      </div>
+
+      {% if error %}
+      <div role="alert" class="card-subtle px-3 py-2 text-xs text-danger" style="border-color:var(--danger-border);background:var(--danger-bg);margin-bottom:16px">
+        {{ error }}
+      </div>
+      {% endif %}
+
+      <form method="POST" action="/login" style="display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="passcode" class="micro-label">Owner Passcode</label>
+          <div class="pw-wrap">
+            <input id="passcode" name="passcode" type="password" required autofocus autocomplete="current-password" placeholder="Enter your passcode" class="app-input" />
+            <button id="pwToggleBtn" type="button" class="pw-toggle" aria-label="Show passcode" aria-pressed="false">
+              <svg id="pwEyeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary w-full" style="min-height:44px;font-size:13.5px">Unlock Cockpit</button>
+      </form>
+
+      <div class="login-trust">
+        <span class="trust-dot" aria-hidden="true"></span>
+        <span>Cloud-cached · Zero wake reads · v{{ app_version }}</span>
       </div>
     </div>
-
-    {% if error %}
-    <div class="card-subtle px-3 py-2 text-xs text-danger" style="border-color:var(--danger-border);background:var(--danger-bg)">
-      {{ error }}
-    </div>
-    {% endif %}
-
-    <form method="POST" action="/login" class="space-y-3 text-xs">
-      <div class="space-y-1.5">
-        <label for="passcode" class="text-muted font-medium">Owner Passcode</label>
-        <input id="passcode" name="passcode" type="password" required autofocus autocomplete="current-password" placeholder="Enter passcode…" class="app-input text-sm" />
-      </div>
-      <button type="submit" class="btn btn-primary w-full">Unlock Dashboard</button>
-    </form>
-  </div>
+  </main>
+  <script>
+    (function () {
+      var input = document.getElementById("passcode");
+      var btn = document.getElementById("pwToggleBtn");
+      var ico = document.getElementById("pwEyeIcon");
+      if (!input || !btn || !ico) return;
+      btn.addEventListener("click", function () {
+        var show = input.type === "password";
+        input.type = show ? "text" : "password";
+        btn.setAttribute("aria-pressed", String(show));
+        btn.setAttribute("aria-label", show ? "Hide passcode" : "Show passcode");
+        ico.innerHTML = show
+          ? '<path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2"/><path d="M6.6 6.6C3.9 8.5 2 12 2 12s3.5 7 10 7c1.9 0 3.6-.5 5-1.3"/><path d="M3 3l18 18"/>'
+          : '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>';
+      });
+    })();
+  </script>
 </body>
 </html>
