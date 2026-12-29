@@ -1380,8 +1380,12 @@ class FuelioStore:
                     start_time += ":00"
                 if len(end_time) == 16:
                     end_time += ":00"
-                if _parse_dt(start_time) is None or _parse_dt(end_time) is None:
+                start_dt = _parse_dt(start_time)
+                end_dt = _parse_dt(end_time)
+                if start_dt is None or end_dt is None:
                     raise ValueError("start_time and end_time must be valid YYYY-MM-DD HH:MM:SS timestamps.")
+                if end_dt < start_dt:
+                    raise ValueError("end_time cannot be earlier than start_time.")
                 dist_km = _opt_nonneg(payload, "distance_km") if "distance_km" in payload else existing["distance_km"]
                 dur_min = _opt_nonneg(payload, "duration_min") if "duration_min" in payload else existing["duration_min"]
                 cost = _opt_nonneg(payload, "trip_cost") if "trip_cost" in payload else existing["trip_cost"]
@@ -1421,8 +1425,12 @@ class FuelioStore:
                     start_time += ":00"
                 if len(end_time) == 16:
                     end_time += ":00"
-                if _parse_dt(start_time) is None or _parse_dt(end_time) is None:
+                start_dt = _parse_dt(start_time)
+                end_dt = _parse_dt(end_time)
+                if start_dt is None or end_dt is None:
                     raise ValueError("start_time and end_time must be valid YYYY-MM-DD HH:MM:SS timestamps.")
+                if end_dt < start_dt:
+                    raise ValueError("end_time cannot be earlier than start_time.")
                 dist_km = _opt_nonneg(payload, "distance_km") or 0.0
                 dur_min = _opt_nonneg(payload, "duration_min") or 0.0
                 cost = _opt_nonneg(payload, "trip_cost") or 0.0
