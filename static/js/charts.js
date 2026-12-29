@@ -153,8 +153,20 @@ export function renderBarChart(key, canvasId, labels, datasets, stacked = false,
   });
 }
 
-export function renderDonutChart(key, canvasId, labels, values, colors) {
+export function renderDonutChart(key, canvasId, labels, values, colors, unitPrefix = "") {
   const pal = getChartPalette();
+  const tooltip = makeTooltipOptions(pal);
+  if (unitPrefix) {
+    tooltip.callbacks = {
+      label: (ctx) => {
+        const val = Number(ctx.parsed || 0);
+        const fmt = unitPrefix === "₹"
+          ? `₹${val.toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(val) ? 0 : 2, maximumFractionDigits: 2 })}`
+          : `${unitPrefix}${val}`;
+        return ` ${ctx.label}: ${fmt}`;
+      },
+    };
+  }
   upsertChart(key, canvasId, {
     type: "doughnut",
     data: {
@@ -168,7 +180,7 @@ export function renderDonutChart(key, canvasId, labels, values, colors) {
       cutout: "66%",
       plugins: {
         legend: { position: "right", labels: { color: pal.text, font: { size: 11 }, usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 12 } },
-        tooltip: makeTooltipOptions(pal),
+        tooltip,
       },
     },
   });

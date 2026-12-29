@@ -2339,7 +2339,9 @@ def api_route_planner():
 @app.get("/api/export/csv/<kind>")
 def api_export_csv(kind: str):
     if kind == "costs":
-        return Response(fuelio.export_costs_csv(), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="venue_costs.csv"'})
+        raw_vid = (request.args.get("vehicle_id") or "").strip()
+        vid = int(raw_vid) if (raw_vid.isascii() and raw_vid.isdigit()) else None
+        return Response(fuelio.export_costs_csv(vehicle_id=vid), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="venue_costs.csv"'})
     if kind not in ("snapshots", "journeys", "refuels"):
         return jsonify({"error": "Invalid export kind."}), 400
     vid = None
