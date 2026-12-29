@@ -54,41 +54,54 @@ async function loadFastagWebhookUrl(force = false) {
 
 export function runMultiCalc() {
   const mode = $("calcMode")?.value || "cost";
+  const isImp = state.unit === "imperial";
+  const dUnit = isImp ? "mi" : "km";
+  const vUnit = isImp ? "gal" : "L";
+  const eUnit = isImp ? "mpg" : "km/L";
+  const modeSel = $("calcMode");
+  if (modeSel) {
+    const fuelOpt = modeSel.querySelector('option[value="fuel"]');
+    const rangeOpt = modeSel.querySelector('option[value="range"]');
+    if (fuelOpt) fuelOpt.textContent = `Fuel Needed (${vUnit})`;
+    if (rangeOpt) rangeOpt.textContent = `Range Possible (${dUnit})`;
+  }
+  if ($("calcPriceLbl")) $("calcPriceLbl").textContent = `Price/${vUnit}`;
   const d = Math.max(0, Number($("calcDist")?.value || 0));
   const rawEff = Number($("calcEff")?.value || 0);
   const eff = rawEff > 0 ? rawEff : 0;
   const pr = Math.max(0, Number($("calcPrice")?.value || 0));
-  const ppl = Math.max(1, Number($("calcPeople")?.value || 1));
+  const ppl = Math.max(1, Math.round(Number($("calcPeople")?.value || 1)));
   const out = $("calcOutput");
   if (!out) return;
   if (mode === "range") {
-    if ($("calcDistLbl")) $("calcDistLbl").textContent = "Fuel Available (L)";
-    if ($("calcEffLbl")) $("calcEffLbl").textContent = "Efficiency (km/L)";
-    const maxKm = d * eff;
+    if ($("calcDistLbl")) $("calcDistLbl").textContent = `Fuel Available (${vUnit})`;
+    if ($("calcEffLbl")) $("calcEffLbl").textContent = `Efficiency (${eUnit})`;
+    const maxDist = d * eff;
     out.innerHTML = `
-      <div class="card-subtle p-2.5"><div class="micro-label">Max Range</div><strong class="text-primary tabular-nums">${maxKm.toFixed(0)} km</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Max Range</div><strong class="text-primary tabular-nums">${maxDist.toFixed(0)} ${dUnit}</strong></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Est. Cost</div><strong class="text-primary tabular-nums">${fmtINR(d * pr)}</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">Reserve 15%</div><strong class="text-primary tabular-nums">${(maxKm * 0.85).toFixed(0)} km</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">Efficiency</div><strong class="text-primary tabular-nums">${eff > 0 ? `${eff.toFixed(2)} km/L` : "—"}</strong></div>`;
+      <div class="card-subtle p-2.5"><div class="micro-label">Reserve 15%</div><strong class="text-primary tabular-nums">${(maxDist * 0.85).toFixed(0)} ${dUnit}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Efficiency</div><strong class="text-primary tabular-nums">${eff > 0 ? `${eff.toFixed(isImp ? 1 : 2)} ${eUnit}` : "—"}</strong></div>`;
   } else if (mode === "econ") {
-    if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
-    if ($("calcEffLbl")) $("calcEffLbl").textContent = "Fuel Used (L)";
-    const kml = eff > 0 ? d / eff : 0;
+    if ($("calcDistLbl")) $("calcDistLbl").textContent = `Distance (${dUnit})`;
+    if ($("calcEffLbl")) $("calcEffLbl").textContent = `Fuel Used (${vUnit})`;
+    const eco = eff > 0 ? d / eff : 0;
+    const invLbl = isImp ? "gal / 100 mi" : "L / 100 km";
     out.innerHTML = `
-      <div class="card-subtle p-2.5"><div class="micro-label">Consumption</div><strong class="text-ok tabular-nums">${kml > 0 ? `${kml.toFixed(2)} km/L` : "—"}</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">L / 100 km</div><strong class="text-primary tabular-nums">${kml > 0 ? (100 / kml).toFixed(1) : "—"}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Consumption</div><strong class="text-ok tabular-nums">${eco > 0 ? `${eco.toFixed(isImp ? 1 : 2)} ${eUnit}` : "—"}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">${invLbl}</div><strong class="text-primary tabular-nums">${eco > 0 ? (100 / eco).toFixed(1) : "—"}</strong></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Total Cost</div><strong class="text-primary tabular-nums">${fmtINR(eff * pr)}</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary tabular-nums">${d > 0 ? `₹${((eff * pr) / d).toFixed(2)}` : "—"}</strong></div>`;
+      <div class="card-subtle p-2.5"><div class="micro-label">Cost / ${dUnit}</div><strong class="text-primary tabular-nums">${d > 0 ? `${fmtINR((eff * pr) / d)}` : "—"}</strong></div>`;
   } else {
-    if ($("calcDistLbl")) $("calcDistLbl").textContent = "Distance (km)";
-    if ($("calcEffLbl")) $("calcEffLbl").textContent = "Efficiency (km/L)";
-    const lit = eff > 0 ? d / eff : 0;
-    const tot = lit * pr;
+    if ($("calcDistLbl")) $("calcDistLbl").textContent = `Distance (${dUnit})`;
+    if ($("calcEffLbl")) $("calcEffLbl").textContent = `Efficiency (${eUnit})`;
+    const vol = eff > 0 ? d / eff : 0;
+    const tot = vol * pr;
     out.innerHTML = `
-      <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Fuel Needed" : "Total Cost"}</div><strong class="text-ok tabular-nums">${mode === "fuel" ? `${lit.toFixed(2)} L` : fmtINR(tot)}</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Total Cost" : "Fuel Needed"}</div><strong class="text-primary tabular-nums">${mode === "fuel" ? fmtINR(tot) : `${lit.toFixed(2)} L`}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Fuel Needed" : "Total Cost"}</div><strong class="text-ok tabular-nums">${mode === "fuel" ? `${vol.toFixed(2)} ${vUnit}` : fmtINR(tot)}</strong></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Total Cost" : "Fuel Needed"}</div><strong class="text-primary tabular-nums">${mode === "fuel" ? fmtINR(tot) : `${vol.toFixed(2)} ${vUnit}`}</strong></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Per Person</div><strong class="text-primary tabular-nums">${fmtINR(tot / ppl)}</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">Cost / km</div><strong class="text-primary tabular-nums">${d > 0 ? `₹${(tot / d).toFixed(2)}` : "—"}</strong></div>`;
+      <div class="card-subtle p-2.5"><div class="micro-label">Cost / ${dUnit}</div><strong class="text-primary tabular-nums">${d > 0 ? `${fmtINR(tot / d)}` : "—"}</strong></div>`;
   }
 }
 

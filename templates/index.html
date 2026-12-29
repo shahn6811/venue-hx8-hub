@@ -1304,9 +1304,9 @@
                 </select>
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div><label for="calcDist" id="calcDistLbl" class="text-[10.5px] text-muted block mb-1">Distance</label><input id="calcDist" type="number" value="250" class="app-input tabular-nums" /></div>
-                <div><label for="calcEff" id="calcEffLbl" class="text-[10.5px] text-muted block mb-1">Efficiency</label><input id="calcEff" type="number" step="0.1" value="9.17" class="app-input tabular-nums" /></div>
-                <div><label for="calcPrice" id="calcPriceLbl" class="text-[10.5px] text-muted block mb-1">Price/L</label><input id="calcPrice" type="number" step="0.1" value="102" class="app-input tabular-nums" /></div>
+                <div><label for="calcDist" id="calcDistLbl" class="text-[10.5px] text-muted block mb-1">Distance</label><input id="calcDist" type="number" min="0" value="250" class="app-input tabular-nums" /></div>
+                <div><label for="calcEff" id="calcEffLbl" class="text-[10.5px] text-muted block mb-1">Efficiency</label><input id="calcEff" type="number" min="0" step="0.1" value="9.17" class="app-input tabular-nums" /></div>
+                <div><label for="calcPrice" id="calcPriceLbl" class="text-[10.5px] text-muted block mb-1">Price/L</label><input id="calcPrice" type="number" min="0" step="0.1" value="102" class="app-input tabular-nums" /></div>
                 <div><label for="calcPeople" class="text-[10.5px] text-muted block mb-1">Passengers</label><input id="calcPeople" type="number" min="1" value="1" class="app-input tabular-nums" /></div>
               </div>
               <div id="calcOutput" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
@@ -1324,8 +1324,8 @@
                 <a href="/api/export/json" class="btn btn-sm" download>Full JSON with files</a>
                 <a href="/api/export/csv/snapshots" class="btn btn-sm">Snapshots CSV</a>
                 <a href="/api/export/csv/journeys" class="btn btn-sm">Trips CSV</a>
-                <a href="/api/export/csv/refuels" class="btn btn-sm">Fuel CSV</a>
-                <a href="/api/export/csv/costs" class="btn btn-sm">Costs CSV</a>
+                <a id="rptFuelCsvLink" href="/api/export/csv/refuels" class="btn btn-sm">Fuel CSV</a>
+                <a id="rptCostsCsvLink" href="/api/export/csv/costs" class="btn btn-sm">Costs CSV</a>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t text-xs" style="border-color:var(--border)">
                 <div class="file-drop-row">
@@ -1358,9 +1358,9 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs items-end">
               <div><label for="rptStart" class="text-[10.5px] text-muted block mb-1">From Date</label><input id="rptStart" type="date" class="app-input" /></div>
               <div><label for="rptEnd" class="text-[10.5px] text-muted block mb-1">To Date</label><input id="rptEnd" type="date" class="app-input" /></div>
-              <div><label for="ovPurchase" class="text-[10.5px] text-muted block mb-1">Purchase ₹ (Depreciation)</label><input id="ovPurchase" type="number" placeholder="e.g. 1350000" class="app-input tabular-nums" /></div>
+              <div><label for="ovPurchase" class="text-[10.5px] text-muted block mb-1">Purchase ₹ (Depreciation)</label><input id="ovPurchase" type="number" min="0" placeholder="e.g. 1350000" class="app-input tabular-nums" /></div>
               <div class="flex gap-1.5">
-                <input id="ovResale" type="number" aria-label="Current estimated resale value" placeholder="Current Est. ₹" class="app-input tabular-nums" />
+                <input id="ovResale" type="number" min="0" aria-label="Current estimated resale value" placeholder="Current Est. ₹" class="app-input tabular-nums" />
                 <button id="saveOvBtn" type="button" class="btn btn-sm shrink-0">Save</button>
               </div>
             </div>
@@ -1368,7 +1368,7 @@
               <button type="button" class="rpt-tile" data-gen-rpt="sellers"><strong class="text-primary block">Seller's Report</strong><span class="text-[11px] text-muted">Resale history PDF</span></button>
               <button type="button" class="rpt-tile" data-gen-rpt="custom"><strong class="text-primary block">Custom Report</strong><span class="text-[11px] text-muted">Date range + all logs</span></button>
               <button type="button" class="rpt-tile" data-gen-rpt="tco"><strong class="text-primary block">Cost of Ownership</strong><span class="text-[11px] text-muted">TCO + depreciation PDF</span></button>
-              <a href="/api/reports/generate/trips_csv" class="rpt-tile"><strong class="text-primary block">Trip Log (CSV)</strong><span class="text-[11px] text-muted">Spreadsheet export</span></a>
+              <a id="rptTripsCsvTile" href="/api/reports/generate/trips_csv" class="rpt-tile"><strong class="text-primary block">Trip Log (CSV)</strong><span class="text-[11px] text-muted">Spreadsheet export</span></a>
               <button type="button" class="rpt-tile" data-gen-rpt="trips"><strong class="text-primary block">Trip Log Report</strong><span class="text-[11px] text-muted">Tax / reimbursement PDF</span></button>
               <button type="button" class="rpt-tile" data-gen-rpt="annual"><strong class="text-primary block">Annual Summary</strong><span class="text-[11px] text-muted">Month-by-month PDF</span></button>
               <button type="button" class="rpt-tile" data-gen-rpt="efficiency"><strong class="text-primary block">Fuel Efficiency</strong><span class="text-[11px] text-muted">Trend + best/worst PDF</span></button>
