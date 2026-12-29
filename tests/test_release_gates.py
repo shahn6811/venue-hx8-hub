@@ -189,7 +189,6 @@ def test_poll_reports_newest_persisted_vehicle_pin(sandbox, monkeypatch):
             "location": {"lat": 20.0, "lon": 70.0, "location_time": pin},
         })
     diag = {"park_status": "ok", "selected": "park", "fix_time": old}
-    monkeypatch.setattr(hub, "_last_alert_dashboard", {"dash": None})
     monkeypatch.setattr(hub.poller, "poll_once", Mock(return_value={"ok": True, "gps_diag": diag}))
     response = hub.app.test_client().post("/api/poll", json={"force": False})
     assert response.status_code == 200

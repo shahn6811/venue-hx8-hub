@@ -109,15 +109,13 @@ _DEFAULT_EMERGENCY_CARD = {
 }
 
 
-_last_alert_dashboard: dict[str, Any] = {"dash": None, "ts": 0.0}
-
-
 def _evaluate_proactive_alerts() -> None:
-    dash = _build_dashboard(limit=30, light=True)
-    _last_alert_dashboard["dash"] = dash
-    _last_alert_dashboard["ts"] = time.monotonic()
     valet_raw = store.get_runtime_meta("valet_mode", {})
-    if isinstance(valet_raw, dict) and valet_raw.get("enabled"):
+    valet_enabled = isinstance(valet_raw, dict) and valet_raw.get("enabled")
+    if not valet_enabled and not notifier_configured():
+        return
+    dash = _build_dashboard(limit=30, light=True)
+    if valet_enabled:
         ev_res = evaluate_valet_rules(valet_raw, dash.get("latest"))
         store.set_runtime_meta("valet_mode", ev_res["cfg"])
         if notifier_configured():
@@ -509,7 +507,7 @@ def _optimize_response(resp: Response) -> Response:
             "frame-ancestors 'none'; base-uri 'self'"
         )
 
-    if request.path.startswith("/api/tracking"):
+    if request.path.startswith("/api/tracking") or request.path in ("/api/poll", "/api/dashboard", "/api/summary"):
         resp.headers["Cache-Control"] = "private, no-store"
     if request.path.startswith("/static/vendor/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=86400")
@@ -552,7 +550,7 @@ def _handle_unexpected(exc: Exception):
     from werkzeug.exceptions import HTTPException
     if isinstance(exc, HTTPException):
         return jsonify({"error": exc.description}), exc.code
-    logger.exception("Unhandled error on %s %s: %s", request.method, request.path, type(exc).__name__)
+    logger.error("Unhandled error on %s %s: %s", request.method, request.endpoint, type(exc).__name__)
     return jsonify({"error": "Internal server error."}), 500
 
 
@@ -929,11 +927,10 @@ def api_geocode():
 @app.post("/api/poll")
 def api_poll():
     body = request.get_json(silent=True)
-    if body is None:
-        body = {}
-    if not isinstance(body, dict):
-        return jsonify({"error": "Request body must be a JSON object."}), 400
-    for field in ("force", "refresh_maintenance", "scheduled"):
+    modes = {"force", "refresh_maintenance", "scheduled"}
+    if not isinstance(body, dict) or "force" not in body or set(body) - modes:
+        return jsonify(error="Specify a valid poll mode."), 400
+    for field in modes:
         if field in body and not isinstance(body[field], bool):
             return jsonify({"error": f"'{field}' must be a JSON boolean (true or false)."}), 400
     force = body.get("force", False)
@@ -942,12 +939,12 @@ def api_poll():
     if scheduled and force:
         return jsonify({"error": "Scheduled polls must use cached status."}), 400
     result = poller.poll_once(force=force, refresh_maintenance=refresh_maint, scheduled=scheduled)
-    cached_alert_dash = _last_alert_dashboard.get("dash")
-    if result.get("ok") and cached_alert_dash and (time.monotonic() - _last_alert_dashboard["ts"]) < 10.0:
-        dash_out = cached_alert_dash
-        _last_alert_dashboard["dash"] = None
-    else:
-        dash_out = _build_dashboard()
+    if scheduled:
+        # Never send personal dashboard fields to a scheduled job.
+        ok = bool(result.get("ok"))
+        return jsonify(ok=ok, skipped=bool(result.get("skipped")), mode="cached"), 200 if ok else 502
+    # Always read committed valet changes and settled poller state.
+    dash_out = _build_dashboard()
     # A status refresh may carry an older parking fix than the persisted pin.
     # Describe the actual dashboard fix instead of announcing a GPS regression.
     if result.get("gps_diag"):
@@ -2252,6 +2249,7 @@ def api_backup_restore():
         f.save(tmp_path)
         with poller._poll_lock:
             res = db_mgr.verify_and_restore_zip(tmp_path)
+            store._init_db()  # Upgrade backups made before the wake ledger.
             store.rebuild_journeys()
             poller.reset_runtime_state()
         logger.warning("AUDIT | backup_restored | safety=%s", res.get("safety_backup"))

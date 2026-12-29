@@ -28,20 +28,20 @@ function buildTopics(data) {
     {
       cat: "Telemetry & Battery",
       title: "Cached Cloud Polling vs. Wake Car (12V Battery Safety)",
-      summary: "Why opening the dashboard, Auto-Poll, and clicking Refresh do NOT drain your car battery.",
-      badge: "0 WAKES",
+      summary: "What Refresh reads and when the app requests a vehicle wake.",
+      badge: "CACHE FIRST",
       badgeCls: "badge-ok",
       live: latest
-        ? `Live status: ${fa.cached_polls ?? 0} cached polls · ${wakeCap} modem wake(s) in last 24h · ${fa.battery_drain_risk || "Safe"}`
-        : "Open live data to see your 24h wake count.",
+        ? `Recorded wake attempts in the past 24h: ${wakeCap}`
+        : "Open the dashboard to see recorded attempts.",
       how: [
-        "The browser refresh reads stored data. Manual Refresh and the scheduled GitHub Actions poll send {\"force\": false} to POST /api/poll.",
-        "That asks Hyundai India's cloud server for the LAST snapshot your car already uploaded (usually when parked, locked, or driven). Your car's cellular modem is NOT woken up.",
-        "Only clicking the amber Wake Car button (after the confirmation dialog) sends {\"force\": true}, which wakes the car's modem over cellular and pulls fresh status directly—using a small amount of 12V battery power.",
-        "A cooldown timer + no-auto-retry circuit breaker guarantee a timeout or Hyundai async ack error can never double-wake the car.",
+        "Opening the dashboard reads saved data. Refresh and scheduled polls request cached cloud status.",
+        "The vehicle timestamp can stay unchanged after a successful refresh.",
+        "Confirming Wake requests fresh vehicle status and can use 12V battery power.",
+        "If the response is unclear, the app keeps the cooldown. Check saved status before trying again.",
       ],
-      formula: "Auto-poll / Refresh / GitHub Cron → POST /api/poll {force: false} (cloud cache only, 0 wakes)\nWake Car button → Confirm Modal → POST /api/poll {force: true} (1 modem wake, never retried)",
-      note: "Leaving Auto: ON is safe while parked for days. You can also pause polling completely via Settings → Auto-poll enabled.",
+      formula: "Wake attempts include uncertain requests. The physical number of modem wakes is unknown.",
+      note: "Pausing automatic polling skips scheduled reads. Manual Refresh remains available and the cloud schedule still runs.",
     },
     {
       cat: "Telemetry & Battery",
