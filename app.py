@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -31,7 +32,7 @@ from config import (
     TELEMETRY_DB_FILE,
     TELEMETRY_LOG_FILE,
 )
-from db_manager import DatabaseManager, is_turso_enabled, online_sqlite_backup
+from db_manager import preflight, DatabaseManager, is_turso_enabled, online_sqlite_backup
 from external_apis import fetch_nearby_stations, fetch_nominatim_search, fetch_osrm_road_route, fetch_stations_on_route, fetch_weather
 from features import get_feature_flags, get_feature_registry_with_state, normalize_flags
 from fuelio_store import FuelioStore
@@ -80,6 +81,7 @@ app.config.update(
 )
 
 # Initialize stores & run startup integrity + versioned migrations (with pre-migration backup!)
+preflight(TELEMETRY_DB_FILE)
 store = TelemetryStore(TELEMETRY_DB_FILE, TELEMETRY_LOG_FILE)
 fuelio = FuelioStore(TELEMETRY_DB_FILE, seed_csv_path=FUELIO_SEED_CSV)
 db_mgr = DatabaseManager(TELEMETRY_DB_FILE)
@@ -180,6 +182,13 @@ def start_background_services() -> None:
         and (not DEBUG or os.environ.get("WERKZEUG_RUN_MAIN") == "true")
     ):
         poller.start()
+        if not is_turso_enabled():
+            def maintain_backups():
+                while True:
+                    time.sleep(3600)
+                    db_mgr.maybe_daily_backup()
+                    db_mgr.maybe_weekly_zip_backup()
+            threading.Thread(target=maintain_backups, daemon=True, name="backup-rotation").start()
 
 
 def _is_loopback(addr: str) -> bool:
@@ -2364,6 +2373,7 @@ def api_backup_restore():
         return jsonify({
             "error": "Direct SQLite ZIP restore is disabled when running on Turso cloud storage to prevent fake no-op restores. Use Turso point-in-time recovery or scripts/migrate_to_turso.py."
         }), 501
+    request.max_content_length = 512 * 1024**2
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"error": "Upload a .zip backup archive."}), 400

@@ -113,6 +113,9 @@ class TelemetryStore:
         skip_boot_rebuild = False
         if is_turso_enabled():
             with self._lock, self._connect() as _bc:
+                pending = self._get_meta(_bc, "pending_derivation")
+                if pending:
+                    self._finish_derivation(_bc, pending)
                 skip_boot_rebuild = bool(self._get_meta(_bc, "turso_boot_done", False))
                 if not skip_boot_rebuild:
                     self._set_meta(_bc, "turso_boot_done", True)
@@ -569,6 +572,16 @@ class TelemetryStore:
             ).fetchone()
             prev_dict = dict(prev) if prev else None
 
+            # Turso can commit ingestion before a later HTTP request fails.
+            # Persist the repair intent first. A crash before insert costs a
+            # harmless extra rebuild, never a lost repair.
+            pending = self._get_meta(conn, "pending_derivation")
+            changed = not prev_dict or prev_dict["vehicle_time"] != snap["vehicle_time"] or (
+                loc.get("location_time") and loc["location_time"] != prev_dict.get("location_time"))
+            if changed and not pending:
+                pending = snap["vehicle_time"]
+                self._set_meta(conn, "pending_derivation", pending)
+
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO telemetry_snapshots (
@@ -716,10 +729,10 @@ class TelemetryStore:
                         (m["item_name"], int(m["enabled"]), m["interval_km"], m["interval_months"], now_str),
                     )
 
-            if inserted or loc_inserted:
-                self._evaluate_snapshot_events(conn, prev_dict, snap)
-                self._rebuild_journeys_locked(conn)
-                self._detect_refuels_locked(conn)
+            if inserted or loc_inserted or pending:
+                if pending != snap["vehicle_time"] and (inserted or loc_inserted):
+                    self._evaluate_snapshot_events(conn, prev_dict, snap)
+                self._finish_derivation(conn, pending)
 
             self._set_meta(conn, "last_poll_at", _now_ist_str())
             self._set_meta(conn, "last_error", "")
@@ -741,6 +754,22 @@ class TelemetryStore:
             "vehicle_time": snap["vehicle_time"],
             "activity": classify_activity(snap),
         }
+
+    def _finish_derivation(self, conn, pending):
+        if pending:
+            current = conn.execute("SELECT * FROM telemetry_snapshots WHERE vehicle_time=?", (pending,)).fetchone()
+            if current:
+                previous = conn.execute("SELECT * FROM telemetry_snapshots WHERE vehicle_time<? "
+                                        "ORDER BY vehicle_time DESC LIMIT 1", (pending,)).fetchone()
+                row = dict(current)
+                for key in ("doors_ok", "all_locked"):
+                    if row.get(key) is not None:
+                        row[key] = bool(row[key])
+                self._evaluate_snapshot_events(conn, dict(previous) if previous else None, row)
+        self._rebuild_journeys_locked(conn)
+        self._detect_refuels_locked(conn)
+        if pending:
+            conn.execute("DELETE FROM app_meta WHERE key='pending_derivation' AND value=?", (pending,))
 
     def _evaluate_snapshot_events(
         self,

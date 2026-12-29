@@ -13,6 +13,7 @@ Centralized SQLite manager:
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -135,6 +136,33 @@ class _ClosingSQLiteConnection(sqlite3.Connection):
             return super().__exit__(exc_type, exc_val, exc_tb)
         finally:
             self.close()
+
+
+def preflight(path):
+    """Run before either store can initialize or import data."""
+    if os.environ.get("VERCEL") and not is_turso_enabled():
+        raise RuntimeError("Persistent Turso storage is required on Vercel")
+    if is_turso_enabled():
+        with connect_sqlite(path) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='app_meta'").fetchone():
+                row = db.execute("SELECT value FROM app_meta WHERE key='db_schema_rev'").fetchone()
+                if row and int(str(row[0]).strip('"').split('.')[0]) > SCHEMA_VERSION:
+                    raise RuntimeError("Unsupported future cloud schema")
+        return
+    if not path.exists() or not path.stat().st_size:
+        return
+    with closing(sqlite3.connect(path)) as db:
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("Database integrity check failed")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("Unsupported future database version")
+        if version < SCHEMA_VERSION:
+            target = path.parent / "backups" / "pre_migration" / f"startup_{time.time_ns()}.db"
+            online_sqlite_backup(path, target)
+            with closing(sqlite3.connect(target)) as backup:
+                if backup.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Invalid pre-migration copy")
 
 
 def connect_sqlite(db_path: Path, timeout: float = 20.0):
@@ -329,7 +357,9 @@ class DatabaseManager:
                     current_v = int(conn.execute("PRAGMA user_version").fetchone()[0])
 
             if self.integrity_status not in ("ok", "turso-managed"):
-                logger.error("SQLite quick_check reported issue: %s", self.integrity_status)
+                raise RuntimeError("Database integrity check failed")
+            if current_v > SCHEMA_VERSION:
+                raise RuntimeError("Unsupported future database version")
 
             if not is_turso_enabled() and current_v < SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
                 ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
@@ -338,7 +368,7 @@ class DatabaseManager:
                     online_sqlite_backup(self.db_path, pre_bak)
                     logger.info("Pre-migration backup saved: %s", pre_bak.name)
                 except Exception as exc:
-                    logger.warning("Pre-migration backup failed: %s", exc)
+                    raise RuntimeError("Pre-migration backup failed") from exc
 
             with self.connect() as conn:
                 # New v3/v4 tables (idempotent)
@@ -575,31 +605,62 @@ class DatabaseManager:
             return
         try:
             dst_dir = Path(raw_dir)
-            if dst_dir.exists() and dst_dir.is_dir():
-                tmp = dst_dir / f".{src_file.name}.tmp"
-                shutil.copy2(src_file, tmp)
-                tmp.replace(dst_dir / src_file.name)
-                logger.info("Copied backup off-machine: %s", src_file.name)
-        except Exception as exc:
-            logger.warning("Off-machine backup copy failed: %s", exc)
+            if not dst_dir.is_dir():
+                raise OSError("Backup destination unavailable")
+            destination = dst_dir / src_file.name
+            digest = _sha256_file(src_file)
+            if destination.exists() and _sha256_file(destination) == digest:
+                return
+            with tempfile.TemporaryDirectory(dir=dst_dir) as tmp:
+                stage = Path(tmp) / src_file.name
+                shutil.copy2(src_file, stage)
+                if _sha256_file(stage) != digest:
+                    raise IOError("Backup copy mismatch")
+                stage.replace(destination)
+        except OSError:
+            logger.warning("Off-machine backup copy failed. Will retry.")
+
+    @staticmethod
+    def _valid_backup(path):
+        try:
+            if not path.exists() or not path.stat().st_size:
+                return False
+            if path.suffix == ".zip":
+                with zipfile.ZipFile(path) as archive:
+                    return "manifest.json" in archive.namelist() and "telemetry.db" in archive.namelist() and archive.testzip() is None
+            with closing(sqlite3.connect(path)) as db:
+                return "app_meta" in tables(db) and db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        except (sqlite3.Error, OSError, zipfile.BadZipFile):
+            return False
+
+    def _rotate(self, target, pattern, keep, build):
+        with self._lock:
+            try:
+                created = not self._valid_backup(target)
+                if created:
+                    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                        stage = Path(tmp) / target.name
+                        build(stage)
+                        if not self._valid_backup(stage):
+                            raise ValueError("Backup validation failed")
+                        stage.replace(target)
+                copies = sorted(target.parent.glob(pattern), reverse=True)
+                for path in copies[:max(keep, 1)]:
+                    self._copy_off_machine(path)
+                for old in copies[max(keep, 1):]:
+                    old.unlink(missing_ok=True)
+                return str(target) if created else None
+            except Exception as exc:
+                logger.warning("Backup failed (%s). Will retry.", type(exc).__name__)
+                return None
 
     def maybe_daily_backup(self, keep_days: int = 30) -> Optional[str]:
         if is_turso_enabled():
             return None
         self.backups_daily_dir.mkdir(parents=True, exist_ok=True)
         target = self.backups_daily_dir / f"telemetry_{datetime.now(IST).strftime('%Y-%m-%d')}.db"
-        if target.exists():
-            return None
-        try:
-            online_sqlite_backup(self.db_path, target)
-            for old in sorted(self.backups_daily_dir.glob("telemetry_*.db"), reverse=True)[keep_days:]:
-                old.unlink(missing_ok=True)
-            self._copy_off_machine(target)
-            logger.info("Daily SQLite backup created: %s", target.name)
-            return str(target)
-        except Exception as exc:
-            logger.warning("Daily backup failed: %s", exc)
-            return None
+        return self._rotate(target, "telemetry_*.db", keep_days,
+                            lambda dest: online_sqlite_backup(self.db_path, dest))
 
     def maybe_weekly_zip_backup(self, keep_weeks: int = 12) -> Optional[str]:
         if is_turso_enabled():
@@ -608,24 +669,15 @@ class DatabaseManager:
         now = datetime.now(IST)
         y, w, _ = now.isocalendar()
         target = self.backups_weekly_dir / f"venue_full_{y}-W{w:02d}.zip"
-        if target.exists():
-            return None
-        try:
-            self.build_full_zip_backup(target)
-            for old in sorted(self.backups_weekly_dir.glob("venue_full_*.zip"), reverse=True)[keep_weeks:]:
-                old.unlink(missing_ok=True)
-            self._copy_off_machine(target)
-            logger.info("Weekly full ZIP backup created: %s", target.name)
-            return str(target)
-        except Exception as exc:
-            logger.warning("Weekly ZIP backup failed: %s", exc)
-            return None
+        return self._rotate(target, "venue_full_*.zip", keep_weeks, self.build_full_zip_backup)
 
     def build_full_zip_backup(self, dest_zip: Path) -> Path:
         dest_zip.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with self._lock, tempfile.TemporaryDirectory() as tmpdir:
             tmp_db = Path(tmpdir) / "telemetry.db"
             online_sqlite_backup(self.db_path, tmp_db)
+            with closing(sqlite3.connect(tmp_db)) as snapshot:
+                check_files(snapshot, self.data_dir)
             checksums: Dict[str, str] = {"telemetry.db": _sha256_file(tmp_db)}
             with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.write(tmp_db, arcname="telemetry.db")
@@ -633,7 +685,7 @@ class DatabaseManager:
                     if not folder.exists():
                         continue
                     for fp in folder.iterdir():
-                        if fp.is_file():
+                        if fp.is_file() and not fp.is_symlink():
                             arc = f"{prefix}/{fp.name}"
                             zf.write(fp, arcname=arc)
                             checksums[arc] = _sha256_file(fp)
@@ -645,6 +697,10 @@ class DatabaseManager:
                     "sha256": checksums,
                 }
                 zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+            with zipfile.ZipFile(dest_zip) as archive:
+                sizes = [item.file_size for item in archive.infolist()]
+                if max(sizes) > 200 * 1024**2 or sum(sizes) > 500 * 1024**2 or dest_zip.stat().st_size > 510 * 1024**2:
+                    raise ValueError("Backup exceeds ZIP limits. Use the full JSON export.")
         return dest_zip
 
     def verify_and_restore_zip(self, zip_path: Path, require_manifest: bool = True) -> Dict[str, Any]:
@@ -705,10 +761,10 @@ class DatabaseManager:
             if not manifest_p.exists() or manifest.get("app") != "Venue HX8 Hub" or not (
                     0 < int(manifest.get("schema_version", 0)) <= SCHEMA_VERSION):
                 raise ValueError("Incompatible backup manifest")
-            with sqlite3.connect(restored_db) as check_db:
+            with closing(sqlite3.connect(restored_db)) as check_db:
                 if not {"telemetry_snapshots", "refuel_events"} <= tables(check_db):
                     raise ValueError("Missing required Venue tables")
-            check_db.close()
+            preflight(restored_db)
 
             # Migrate and rebuild away from live data. Put the files inside
             # the SQLite image so one transactional backup publishes both.
