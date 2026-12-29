@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.35.0";
+const CACHE_VERSION = "venue-hub-v3.36.0";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -104,6 +104,7 @@ self.addEventListener("fetch", (event) => {
     url.hostname.endsWith(".tile.openstreetmap.org") || url.hostname === "tile.openstreetmap.org" ||
     url.pathname === "/phone-gps" ||
     url.pathname === "/login" ||
+    url.pathname === "/logout" ||
     (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/documents/file/"))
   ) {
     return;
@@ -114,8 +115,14 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       caches.open(DOCS_CACHE).then((cache) =>
         cache.match(req).then((cached) => {
-          const network = fetch(req).then((resp) => {
-            if (resp.ok) cache.put(req, resp.clone());
+          const network = fetch(req).then(async (resp) => {
+            if (resp.ok) {
+              await cache.put(req, resp.clone());
+            } else if (resp.status === 401) {
+              await caches.delete(DOCS_CACHE);
+            } else if (resp.status === 403 || resp.status === 404) {
+              await cache.delete(req);
+            }
             return resp;
           }).catch(() => cached);
           return cached || network;
