@@ -114,7 +114,7 @@ def compute_smart_insights(
         dt = _parse_dt(r.get("event_time"))
         if dt and r.get("odometer_km"):
             odo_points.append((dt, float(r["odometer_km"])))
-    if latest and latest.get("odometer_km"):
+    if latest and is_bluelink_vehicle and latest.get("odometer_km"):
         dt = _parse_dt(latest.get("vehicle_time"))
         if dt:
             odo_points.append((dt, float(latest["odometer_km"])))
@@ -184,7 +184,7 @@ def compute_smart_insights(
         g = r.get("fuel_type") or "Petrol"
         b = grade_buckets.setdefault(g, {
             "fuel_type": g, "fills": 0, "liters": 0.0, "spend": 0.0,
-            "prices": [], "cycle_km": 0.0, "cycle_l": 0.0, "eff_count": 0,
+            "prices": [], "cycle_km": 0.0, "cycle_l": 0.0, "cycle_spend": 0.0, "eff_count": 0,
         })
         b["fills"] += 1
         b["liters"] += r.get("liters_actual") or 0.0
@@ -194,13 +194,18 @@ def compute_smart_insights(
         if r.get("computed_kml") and r.get("cycle_distance_km") and r.get("cycle_liters"):
             b["cycle_km"] += r["cycle_distance_km"]
             b["cycle_l"] += r["cycle_liters"]
+            b["cycle_spend"] += float(r.get("cycle_cost_inr") if r.get("cycle_cost_inr") is not None else (r.get("effective_cost_inr") or 0.0))
             b["eff_count"] += 1
 
     grade_comparison = []
     for g, b in grade_buckets.items():
         avg_price = round(sum(b["prices"]) / len(b["prices"]), 2) if b["prices"] else None
         avg_kml = round(b["cycle_km"] / b["cycle_l"], 2) if b["cycle_l"] > 0 else None
-        cost_per_km = round(avg_price / avg_kml, 2) if (avg_price and avg_kml and avg_kml > 0) else None
+        cost_per_km = (
+            round(b["cycle_spend"] / b["cycle_km"], 2)
+            if (b["cycle_km"] > 0 and b["cycle_spend"] > 0)
+            else (round(avg_price / avg_kml, 2) if (avg_price is not None and avg_kml and avg_kml > 0) else None)
+        )
         grade_comparison.append({
             "fuel_type": g,
             "fills": b["fills"],
@@ -250,7 +255,15 @@ def compute_smart_insights(
         top3_km = sum(float(r.get("cycle_distance_km") or 0.0) for r in top3)
         top3_l = sum(float(r.get("cycle_liters") or 0.0) for r in top3)
         recent3 = round(top3_km / top3_l, 2) if (top3_km > 0 and top3_l > 0) else round(sum(float(r["computed_kml"]) for r in top3) / 3.0, 2)
-        diff_pct = round(((recent3 - real_avg_kml) / real_avg_kml) * 100.0, 1)
+        prior = eff_refuels[3:]
+        baseline_includes_recent = len(prior) == 0
+        if prior:
+            p_km = sum(float(r.get("cycle_distance_km") or 0.0) for r in prior)
+            p_l = sum(float(r.get("cycle_liters") or 0.0) for r in prior)
+            baseline_kml = round(p_km / p_l, 2) if (p_km > 0 and p_l > 0) else round(sum(float(r["computed_kml"]) for r in prior) / len(prior), 2)
+        else:
+            baseline_kml = real_avg_kml
+        diff_pct = round(((recent3 - baseline_kml) / baseline_kml) * 100.0, 1) if baseline_kml > 0 else 0.0
         if diff_pct >= 3:
             drift_status = "improving"
         elif diff_pct <= -3:
@@ -259,7 +272,8 @@ def compute_smart_insights(
             drift_status = "steady"
         eff_drift = {
             "recent_3_avg_kml": recent3,
-            "baseline_kml": real_avg_kml,
+            "baseline_kml": baseline_kml,
+            "baseline_includes_recent": baseline_includes_recent,
             "delta_pct": diff_pct,
             "status": drift_status,
             "avg_speed_kmh": recent_avg_spd,
@@ -295,22 +309,22 @@ def compute_smart_insights(
 
     avg_drive_score = round(sum(scored_trips) / len(scored_trips)) if scored_trips else None
 
-    # 8. Last Parked Location + Geofence Tag ("Find My Venue")
-    curr_lat = latest.get("lat") if latest else None
-    curr_lon = latest.get("lon") if latest else None
+    # 8. Last Parked Location + Geofence Tag ("Find My Venue" — primary Bluelink vehicle only)
+    curr_lat = latest.get("lat") if (latest and is_bluelink_vehicle) else None
+    curr_lon = latest.get("lon") if (latest and is_bluelink_vehicle) else None
     matched_gf = match_geofence(curr_lat, curr_lon, geofences)
     loc_age_min = None
-    if latest and latest.get("location_time"):
+    if latest and is_bluelink_vehicle and latest.get("location_time"):
         ldt = _parse_dt(latest["location_time"])
         if ldt:
             loc_age_min = round(max(0.0, (now - ldt).total_seconds() / 60.0), 1)
     veh_age_min = None
-    if latest and latest.get("vehicle_time"):
+    if latest and is_bluelink_vehicle and latest.get("vehicle_time"):
         vdt = _parse_dt(latest["vehicle_time"])
         if vdt:
             veh_age_min = round(max(0.0, (now - vdt).total_seconds() / 60.0), 1)
 
-    is_currently_parked = bool(latest and latest.get("activity") in ("parked", "sleeping"))
+    is_currently_parked = bool(latest and is_bluelink_vehicle and latest.get("activity") in ("parked", "sleeping"))
     parked_since = None
     parked_duration_min = None
     if is_currently_parked:
@@ -361,7 +375,7 @@ def compute_smart_insights(
     wake_events_24h = audit.get("wake_attempts_24h", wake_events_24h)
     force_count = audit.get("wake_attempts_total", force_count)
     gps_lag_min = None
-    if latest and latest.get("vehicle_time") and latest.get("location_time"):
+    if latest and is_bluelink_vehicle and latest.get("vehicle_time") and latest.get("location_time"):
         vt, lt = _parse_dt(latest["vehicle_time"]), _parse_dt(latest["location_time"])
         if vt and lt:
             gps_lag_min = round(max(0.0, (vt - lt).total_seconds() / 60.0), 1)
@@ -399,51 +413,63 @@ def compute_smart_insights(
     est_cpk = f_stats.get("est_cost_per_km")
     if early_month and avg_km_per_day and est_cpk:
         projected_mo_spend = round(spent_this_mo + max(0, days_in_mo - day_of_mo) * avg_km_per_day * float(est_cpk), 2)
+    elif early_month and spent_this_mo > 0:
+        projected_mo_spend = None
     else:
         projected_mo_spend = round(projected_fuel + other_this_mo, 2) if spent_this_mo > 0 else 0.0
     budget_pct = round((spent_this_mo / monthly_budget_inr) * 100.0, 1) if monthly_budget_inr > 0 else None
 
     # 11. 12V Battery Self-Discharge Forecast (parked segments >= 6h, 0 extra wakes)
     low_12v_thresh = int((dash.get("settings") or {}).get("low_12v_alert_pct") or 75)
-    sorted_snaps = sorted(
-        [s for s in snaps if s.get("battery_12v_pct") is not None and _parse_dt(s.get("vehicle_time"))],
-        key=lambda s: _parse_dt(s.get("vehicle_time")),
-    )
     drain_rates: List[float] = []
     total_parked_hours = 0.0
-    seg_start = None
-    prev_s = None
-    for s in sorted_snaps:
-        parked = s.get("sleep_mode") == 1 or s.get("activity") in ("parked", "sleeping")
-        if parked:
-            if seg_start is None:
-                seg_start = s
-            prev_s = s
-        else:
-            if seg_start is not None and prev_s is not None and prev_s is not seg_start:
-                t0, t1 = _parse_dt(seg_start.get("vehicle_time")), _parse_dt(prev_s.get("vehicle_time"))
-                hours = (t1 - t0).total_seconds() / 3600.0 if (t0 and t1) else 0.0
-                drop = float(seg_start["battery_12v_pct"]) - float(prev_s["battery_12v_pct"])
-                if hours >= 6.0 and 0.0 <= drop <= 35.0:
-                    drain_rates.append((drop / hours) * 24.0)
-                    total_parked_hours += hours
-            seg_start = None
-            prev_s = None
-    if seg_start is not None and prev_s is not None and prev_s is not seg_start:
-        t0, t1 = _parse_dt(seg_start.get("vehicle_time")), _parse_dt(prev_s.get("vehicle_time"))
-        hours = (t1 - t0).total_seconds() / 3600.0 if (t0 and t1) else 0.0
-        drop = float(seg_start["battery_12v_pct"]) - float(prev_s["battery_12v_pct"])
-        if hours >= 6.0 and 0.0 <= drop <= 35.0:
-            drain_rates.append((drop / hours) * 24.0)
-            total_parked_hours += hours
+    curr_batt = latest.get("battery_12v_pct") if (latest and is_bluelink_vehicle) else None
+    if is_bluelink_vehicle:
+        sorted_snaps = sorted(
+            [s for s in snaps if s.get("battery_12v_pct") is not None and _parse_dt(s.get("vehicle_time"))],
+            key=lambda s: _parse_dt(s.get("vehicle_time")),
+        )
+        seg_start = None
+        prev_s = None
+
+        def _flush_seg(start_s, end_s):
+            nonlocal total_parked_hours
+            if start_s is None or end_s is None or end_s is start_s:
+                return
+            t0, t1 = _parse_dt(start_s.get("vehicle_time")), _parse_dt(end_s.get("vehicle_time"))
+            hours = (t1 - t0).total_seconds() / 3600.0 if (t0 and t1) else 0.0
+            drop = float(start_s["battery_12v_pct"]) - float(end_s["battery_12v_pct"])
+            if hours >= 6.0 and 0.0 <= drop <= 35.0:
+                drain_rates.append((drop / hours) * 24.0)
+                total_parked_hours += hours
+
+        for s in sorted_snaps:
+            parked = s.get("sleep_mode") == 1 or s.get("activity") in ("parked", "sleeping")
+            if parked:
+                if seg_start is not None and prev_s is not None:
+                    o0, o1 = prev_s.get("odometer_km"), s.get("odometer_km")
+                    if o0 is not None and o1 is not None and abs(float(o1) - float(o0)) > 0.5:
+                        _flush_seg(seg_start, prev_s)
+                        seg_start = s
+                        prev_s = s
+                        continue
+                if seg_start is None:
+                    seg_start = s
+                prev_s = s
+            else:
+                _flush_seg(seg_start, prev_s)
+                seg_start = None
+                prev_s = None
+        _flush_seg(seg_start, prev_s)
 
     avg_drop_day = round(sum(drain_rates) / len(drain_rates), 2) if drain_rates else None
     batt_conf = "none" if not drain_rates else ("high" if (len(drain_rates) >= 3 and total_parked_hours >= 24.0) else ("medium" if (len(drain_rates) >= 2 or total_parked_hours >= 18.0) else "low"))
-    curr_batt = latest.get("battery_12v_pct") if latest else None
     days_to_warn = None
     if avg_drop_day is not None and avg_drop_day > 0.1 and curr_batt is not None:
         days_to_warn = round(max(0.0, (float(curr_batt) - low_12v_thresh) / avg_drop_day), 1)
-    if avg_drop_day is None:
+    if not is_bluelink_vehicle:
+        batt_health = "Primary Bluelink vehicle only"
+    elif avg_drop_day is None:
         batt_health = "Need ≥6h parked span"
     elif avg_drop_day <= 1.2:
         batt_health = "Healthy"
@@ -454,9 +480,9 @@ def compute_smart_insights(
 
     # 12. City vs Mixed vs Highway Auto-Tagging (from timed trips)
     mode_buckets = {
-        "city": {"key": "city", "label": "City (<25 km/h)", "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
-        "mixed": {"key": "mixed", "label": "Mixed (25–48)", "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
-        "highway": {"key": "highway", "label": "Highway (≥48)", "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
+        "city": {"key": "city", "label": "City (<25 km/h)", "min_kmh": None, "max_kmh": 25, "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
+        "mixed": {"key": "mixed", "label": "Mixed (25–48)", "min_kmh": 25, "max_kmh": 48, "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
+        "highway": {"key": "highway", "label": "Highway (≥48)", "min_kmh": 48, "max_kmh": None, "trips": 0, "distance_km": 0.0, "eff_km": 0.0, "eff_l": 0.0},
     }
     mode_total_km = 0.0
     for t in trips:
@@ -478,6 +504,8 @@ def compute_smart_insights(
         modes_list.append({
             "key": k,
             "label": b["label"],
+            "min_kmh": b["min_kmh"],
+            "max_kmh": b["max_kmh"],
             "trips": b["trips"],
             "distance_km": round(b["distance_km"], 1),
             "pct": round((b["distance_km"] / mode_total_km) * 100.0, 1) if mode_total_km > 0 else 0.0,

@@ -334,7 +334,7 @@ def test_refuel_validation_weekly_yir_and_smart_budget(temp_env):
     # Test leap-year & lump-sum other_cost budget projection + smoothed fuel % + dynamic truth matrix
     fake_dash = {
         "active_vehicle_id": 2,
-        "latest": {"fuel_pct": 77, "fuel_pct_smoothed": 78, "range_km": 400, "odometer_km": 5000, "vehicle_time": "2028-02-01 10:00:00"},
+        "latest": {"fuel_pct": 77, "fuel_pct_smoothed": 78, "range_km": 400, "odometer_km": 5000, "vehicle_time": "2028-02-10 10:00:00"},
         "snapshots": [],
         "events": [],
         "settings": {"tank_capacity_l": 45.0},
@@ -345,18 +345,18 @@ def test_refuel_validation_weekly_yir_and_smart_budget(temp_env):
             "refuels": [],
             "trips": [],
             "visited_stations": [],
-            "trends": {"monthly": [{"month": "2028-02", "fuel_spend": 1000.0, "other_cost": 20000.0}]},
+            "trends": {"monthly": [{"month": "2028-02", "fuel_spend": 10000.0, "other_cost": 20000.0}]},
         },
     }
     class _FakeDT(datetime):
         @classmethod
         def now(cls, tz=None):
-            return datetime(2028, 2, 1, 12, 0, 0, tzinfo=tz or IST)
+            return datetime(2028, 2, 10, 12, 0, 0, tzinfo=tz or IST)
 
     with patch("smart_analytics.datetime", _FakeDT):
         sm = compute_smart_insights(fake_dash, [], monthly_budget_inr=30000.0)
     assert sm["range_comparison"]["remaining_liters_est"] == pytest.approx(46.8, abs=0.1)
-    assert sm["budget"]["projected_inr"] == pytest.approx(49000.0, abs=0.1)  # 1000*29 + 20000
+    assert sm["budget"]["projected_inr"] == pytest.approx(49000.0, abs=0.1)  # (10000/10)*29 + 20000
     est_row = next(r for r in sm["fetch_audit"]["truth_matrix"] if r["source"] == "EST")
     assert "60 L" in est_row["detail"] and "12.50 km/L" in est_row["detail"]
 
