@@ -26,19 +26,22 @@ def _wire_temp_app(tmp_path, monkeypatch):
 def test_f07_cost_validation_vehicle_preservation_and_delete(tmp_path, monkeypatch):
     _, client = _wire_temp_app(tmp_path, monkeypatch)
 
-    # Validation rejects missing title, negative amount, bad event_time, bad remind_date
+    # Validation rejects missing title, negative amount, bad event_time, bad remind_date, invalid category_id
     assert client.post("/api/costs", json={"title": "", "amount": 100}).status_code == 400
     assert client.post("/api/costs", json={"title": "Wash", "amount": -50}).status_code == 400
     assert client.post("/api/costs", json={"title": "Wash", "amount": 400, "event_time": "bad-dt"}).status_code == 400
     assert client.post("/api/costs", json={"title": "Wash", "amount": 400, "remind_date": "99-99-9999"}).status_code == 400
+    assert client.post("/api/costs", json={"title": "Wash", "amount": 400, "category_id": 9999}).status_code == 400
 
-    # Create on vehicle_id=2 -> PATCH omitting vehicle_id must preserve vehicle_id=2
+    # Create on vehicle_id=2 with ISO remind_date -> remind_date normalized to YYYY-MM-DD
     r1 = client.post("/api/costs", json={
-        "vehicle_id": 2, "title": "Ceramic Coat", "amount": 12000, "event_time": "2026-12-20 10:00:00",
+        "vehicle_id": 2, "title": "Ceramic Coat", "amount": 12000,
+        "event_time": "2026-12-20 10:00:00", "remind_date": "2027-06-01T12:30:00Z",
     })
     assert r1.status_code == 201
     cid = r1.get_json()["cost"]["id"]
     assert r1.get_json()["cost"]["vehicle_id"] == 2
+    assert r1.get_json()["cost"]["remind_date"] == "2027-06-01"
 
     r2 = client.patch(f"/api/costs/{cid}", json={
         "title": "Ceramic Coat Pro", "amount": 12500, "event_time": "2026-12-20 10:00:00",

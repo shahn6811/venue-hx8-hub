@@ -658,8 +658,8 @@
             <div class="card p-4"><div class="micro-label">Total Cost / km</div><div id="cStatTco" class="kpi-num text-2xl text-warn mt-1.5">—</div><div id="cStatTcoSub" class="text-[11px] text-muted mt-0.5 tabular-nums"></div></div>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Category Breakdown</h3><div class="h-[220px] relative"><canvas id="costDonutChart"></canvas></div></div>
-            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Monthly Fuel vs Costs</h3><div class="h-[220px] relative"><canvas id="costStackedChart"></canvas></div></div>
+            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Category Breakdown</h3><div class="h-[220px] relative"><canvas id="costDonutChart"></canvas><div id="costDonutEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No expense breakdown yet.</div></div></div>
+            <div class="card p-5"><h3 class="text-sm font-semibold text-primary mb-2">Monthly Fuel vs Costs</h3><div class="h-[220px] relative"><canvas id="costStackedChart"></canvas><div id="costStackedEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No monthly cost history yet.</div></div></div>
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card p-5 space-y-3">
