@@ -19,6 +19,7 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    a = min(1.0, max(0.0, a))
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
@@ -40,6 +41,9 @@ def match_geofence(lat: Optional[float], lon: Optional[float], geofences: List[D
 
 def compute_driving_score(trip: Dict[str, Any], baseline_kml: Optional[float]) -> Optional[int]:
     """0-100 smoothness/efficiency score based purely on real trip metrics."""
+    dist = trip.get("distance_km")
+    if dist is not None and float(dist) < 1.0:
+        return None
     score = 80
     has_signal = False
     max_spd = trip.get("max_speed_kmh")
@@ -115,11 +119,15 @@ def compute_smart_insights(
     odo_points.sort(key=lambda x: x[0])
 
     avg_km_per_day = None
+    velocity_basis_days = None
+    velocity_confidence = "none"
     if len(odo_points) >= 2:
         span_days = (odo_points[-1][0] - odo_points[0][0]).total_seconds() / 86400.0
         span_km = odo_points[-1][1] - odo_points[0][1]
-        if span_days >= 1.0 and span_km > 0:
+        if span_days >= 3.0 and span_km > 0:
             avg_km_per_day = round(span_km / span_days, 1)
+            velocity_basis_days = int(round(span_days))
+            velocity_confidence = "high" if span_days >= 21.0 else ("medium" if span_days >= 7.0 else "low")
 
     # 2. Honest Real-World Range vs Hyundai MID Optimistic DTE (uses smoothed fuel % consistently)
     dte_mid = latest.get("range_km") if latest else None
@@ -221,13 +229,25 @@ def compute_smart_insights(
     )[:10]
 
     # 6. Efficiency Drift (context-aware: tag city vs mixed vs highway speed!)
-    valid_effs = [r["computed_kml"] for r in refuels if r.get("computed_kml")]
-    timed_spds = [t["avg_speed_kmh"] for t in trips if t.get("status") != "recovered" and t.get("avg_speed_kmh")]
+    eff_refuels = sorted(
+        [r for r in refuels if r.get("computed_kml")],
+        key=lambda r: _parse_dt(r.get("event_time")) or datetime.min.replace(tzinfo=IST),
+        reverse=True,
+    )
+    timed_trips_desc = sorted(
+        [t for t in trips if t.get("status") != "recovered" and t.get("avg_speed_kmh")],
+        key=lambda t: _parse_dt(t.get("start_time")) or datetime.min.replace(tzinfo=IST),
+        reverse=True,
+    )
+    timed_spds = [float(t["avg_speed_kmh"]) for t in timed_trips_desc]
     recent_avg_spd = round(sum(timed_spds[:6]) / len(timed_spds[:6]), 1) if timed_spds else None
     spd_ctx = "city" if (recent_avg_spd is not None and recent_avg_spd < 25) else ("highway" if (recent_avg_spd is not None and recent_avg_spd >= 48) else "mixed")
     eff_drift = None
-    if len(valid_effs) >= 3 and real_avg_kml:
-        recent3 = round(sum(valid_effs[:3]) / 3.0, 2)
+    if len(eff_refuels) >= 3 and real_avg_kml:
+        top3 = eff_refuels[:3]
+        top3_km = sum(float(r.get("cycle_distance_km") or 0.0) for r in top3)
+        top3_l = sum(float(r.get("cycle_liters") or 0.0) for r in top3)
+        recent3 = round(top3_km / top3_l, 2) if (top3_km > 0 and top3_l > 0) else round(sum(float(r["computed_kml"]) for r in top3) / 3.0, 2)
         diff_pct = round(((recent3 - real_avg_kml) / real_avg_kml) * 100.0, 1)
         if diff_pct >= 3:
             drift_status = "improving"
@@ -288,6 +308,24 @@ def compute_smart_insights(
         if vdt:
             veh_age_min = round(max(0.0, (now - vdt).total_seconds() / 60.0), 1)
 
+    is_currently_parked = bool(latest and latest.get("activity") in ("parked", "sleeping"))
+    parked_since = None
+    parked_duration_min = None
+    if is_currently_parked:
+        ordered_snaps = sorted(
+            [s for s in snaps if _parse_dt(s.get("vehicle_time"))],
+            key=lambda s: _parse_dt(s.get("vehicle_time")),
+        )
+        for s in reversed(ordered_snaps):
+            if s.get("activity") in ("parked", "sleeping") or s.get("sleep_mode") == 1:
+                parked_since = s.get("vehicle_time")
+            else:
+                break
+        if parked_since:
+            pdt = _parse_dt(parked_since)
+            if pdt:
+                parked_duration_min = round(max(0.0, (now - pdt).total_seconds() / 60.0), 1)
+
     parking_info = None
     if curr_lat is not None and curr_lon is not None:
         parking_info = {
@@ -301,7 +339,9 @@ def compute_smart_insights(
             "locked": latest.get("all_locked"),
             "doors_ok": latest.get("doors_ok"),
             "google_maps_url": f"https://www.google.com/maps?q={curr_lat},{curr_lon}",
-            "is_parked": latest.get("activity") in ("parked", "sleeping"),
+            "is_parked": is_currently_parked,
+            "parked_since": parked_since,
+            "parked_duration_min": parked_duration_min,
         }
 
     # 9. Data Fetch Health & Battery Safety Audit (proves real vs estimated + 0 wakeups on cached!)
@@ -330,7 +370,8 @@ def compute_smart_insights(
         key=lambda x: x["start_time"],
     )
     merge_suggestions = []
-    for a, b in zip(bl_trips, bl_trips[1:]):
+    curr_merge_gap = float((dash.get("settings") or {}).get("merge_stop_gap_min") or 0.0)
+    for a, b in (zip(bl_trips, bl_trips[1:]) if curr_merge_gap < 6.0 else []):
         ta, tb = _parse_dt(a["end_time"]), _parse_dt(b["start_time"])
         if ta and tb:
             gap_m = (tb - ta).total_seconds() / 60.0
@@ -352,16 +393,22 @@ def compute_smart_insights(
     day_of_mo = max(1, now.day)
     days_in_mo = calendar.monthrange(now.year, now.month)[1]
     projected_fuel = (fuel_this_mo / day_of_mo) * days_in_mo if fuel_this_mo > 0 else 0.0
-    projected_mo_spend = round(projected_fuel + other_this_mo, 2) if spent_this_mo > 0 else 0.0
+    early_month = day_of_mo < 5
+    est_cpk = f_stats.get("est_cost_per_km")
+    if early_month:
+        projected_mo_spend = round(spent_this_mo + max(0, days_in_mo - day_of_mo) * avg_km_per_day * float(est_cpk), 2) if (avg_km_per_day and est_cpk) else None
+    else:
+        projected_mo_spend = round(projected_fuel + other_this_mo, 2) if spent_this_mo > 0 else 0.0
     budget_pct = round((spent_this_mo / monthly_budget_inr) * 100.0, 1) if monthly_budget_inr > 0 else None
 
     # 11. 12V Battery Self-Discharge Forecast (parked segments >= 6h, 0 extra wakes)
-    low_12v_thresh = int((dash.get("settings") or {}).get("low_12v_alert_pct") or 65)
+    low_12v_thresh = int((dash.get("settings") or {}).get("low_12v_alert_pct") or 75)
     sorted_snaps = sorted(
         [s for s in snaps if s.get("battery_12v_pct") is not None and _parse_dt(s.get("vehicle_time"))],
         key=lambda s: _parse_dt(s.get("vehicle_time")),
     )
     drain_rates: List[float] = []
+    total_parked_hours = 0.0
     seg_start = None
     prev_s = None
     for s in sorted_snaps:
