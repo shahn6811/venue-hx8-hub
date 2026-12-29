@@ -19,6 +19,19 @@ from telemetry_store import TelemetryStore
 from vault_store import CarSuperAppStore
 
 
+@pytest.fixture(autouse=True)
+def _restore_data_dir():
+    orig_dir = os.environ.get("TELEMETRY_DATA_DIR")
+    yield
+    if os.environ.get("TELEMETRY_DATA_DIR") != orig_dir and orig_dir is not None:
+        import importlib
+        os.environ["TELEMETRY_DATA_DIR"] = orig_dir
+        if "config" in sys.modules:
+            importlib.reload(sys.modules["config"])
+        if "app" in sys.modules:
+            importlib.reload(sys.modules["app"])
+
+
 @pytest.fixture()
 def temp_env(tmp_path):
     db_path = tmp_path / "telemetry.db"

@@ -29,9 +29,9 @@ jobs:
           BLOBS="venue-hx8-blobs-${STAMP}.json"
           curl -fsS --retry 2 --retry-delay 3 --max-time 120 \
             -H "Authorization: Bearer ${VENUE_API_TOKEN}" \
-            "${BASE}/api/export/json" -o "$OUT"
+            "${BASE}/api/export/backup" -o "$OUT"
           BASE_URL="$BASE" OUT_FILE="$OUT" BLOBS_FILE="$BLOBS" python3 - <<'PY'
-          import json, os, urllib.request
+          import hashlib, json, os, urllib.request
 
           base = os.environ["BASE_URL"]
           token = os.environ["VENUE_API_TOKEN"]
@@ -60,11 +60,20 @@ jobs:
               json.dump({"items": items, "total": total}, fh)
 
           d = json.load(open(out_file, encoding="utf-8"))
-          snaps = len(d.get("snapshots") or [])
-          fills = len((d.get("fuelio") or {}).get("refuels") or [])
-          print(f"Backup verified: snapshots={snaps}, refuels={fills}, blobs={len(items)}/{total}")
-          assert "fuelio" in d and fills >= 0
+          assert d.get("format") == "venue-hx8-full-backup-v1", f"Unexpected backup format: {d.get('format')}"
+          tables = d.get("tables") or {}
+          counts = d.get("row_counts") or {}
+          canonical = json.dumps(tables, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+          actual_sha = hashlib.sha256(canonical).hexdigest()
+          assert actual_sha == d.get("sha256_tables"), "Backup tables SHA-256 mismatch"
+          for tbl, td in tables.items():
+              assert len(td.get("rows") or []) == counts.get(tbl), f"Row count mismatch for {tbl}"
           assert len(items) == total, f"Incomplete blob backup: got {len(items)} of {total}"
+          if "file_blobs" in counts:
+              assert len(items) == counts["file_blobs"], f"Blob count mismatch: {len(items)} vs {counts['file_blobs']}"
+          snaps = counts.get("telemetry_snapshots", 0)
+          fills = counts.get("refuel_events", 0)
+          print(f"Backup verified: format={d['format']}, tables={len(tables)}, snapshots={snaps}, refuels={fills}, blobs={len(items)}/{total}")
           PY
           ls -lh "$OUT" "$BLOBS"
           echo "BACKUP_FILE=$OUT" >> "$GITHUB_ENV"

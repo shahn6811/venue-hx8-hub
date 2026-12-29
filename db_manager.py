@@ -126,6 +126,16 @@ def write_once(conn, operation, sql, params, *, attachment=None, target_id=None)
     return cursor
 
 
+class _ClosingSQLiteConnection(sqlite3.Connection):
+    """sqlite3.Connection subclass that closes the file handle on context exit."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
 def connect_sqlite(db_path: Path, timeout: float = 20.0):
     if is_turso_enabled() and Path(db_path).name == "telemetry.db":
         from turso_adapter import TursoConnection
@@ -134,7 +144,7 @@ def connect_sqlite(db_path: Path, timeout: float = 20.0):
             os.environ["TURSO_AUTH_TOKEN"],
             timeout=timeout,
         )
-    conn = sqlite3.connect(db_path, timeout=timeout)
+    conn = sqlite3.connect(db_path, timeout=timeout, factory=_ClosingSQLiteConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=15000")
@@ -178,49 +188,7 @@ class DatabaseManager:
         return connect_sqlite(self.db_path, timeout=20.0)
 
     def run_integrity_and_migrations(self) -> Dict[str, Any]:
-        target_rev = f"{SCHEMA_VERSION}.3"
-        with self._lock:
-            if is_turso_enabled():
-                try:
-                    with self.connect() as conn:
-                        conn.execute(
-                            "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT)"
-                        )
-                        rev_row = conn.execute(
-                            "SELECT value FROM app_meta WHERE key = 'db_schema_rev'"
-                        ).fetchone()
-                        if rev_row and str(rev_row["value"]).strip('"') == target_rev:
-                            self.integrity_status = "turso-managed"
-                            self.schema_version = SCHEMA_VERSION
-                            return {"integrity": self.integrity_status, "schema_version": self.schema_version}
-                except Exception as exc:
-                    logger.warning("Turso fast schema check failed; running full migration check (%s)", type(exc).__name__)
-
-            with self.connect() as conn:
-                if is_turso_enabled():
-                    self.integrity_status = "turso-managed"
-                    current_v = 0
-                else:
-                    qc = conn.execute("PRAGMA quick_check").fetchone()
-                    self.integrity_status = str(qc[0]) if qc else "error"
-                    current_v = int(conn.execute("PRAGMA user_version").fetchone()[0])
-
-            if self.integrity_status not in ("ok", "turso-managed"):
-                logger.error("SQLite quick_check reported issue: %s", self.integrity_status)
-
-            if not is_turso_enabled() and current_v < SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
-                ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
-                pre_bak = self.backups_premig_dir / f"telemetry_v{current_v}_to_v{SCHEMA_VERSION}_{ts}.db"
-                try:
-                    online_sqlite_backup(self.db_path, pre_bak)
-                    logger.info("Pre-migration backup saved: %s", pre_bak.name)
-                except Exception as exc:
-                    logger.warning("Pre-migration backup failed: %s", exc)
-
-            with self.connect() as conn:
-                # New v3/v4 tables (idempotent)
-                conn.executescript(
-                    """
+        migrations_ddl = """
                     CREATE TABLE IF NOT EXISTS app_meta (
                         key TEXT PRIMARY KEY,
                         value TEXT
@@ -310,7 +278,70 @@ class DatabaseManager:
                         PRIMARY KEY (lat_key, lon_key)
                     );
                     """
-                )
+        idx_statements = [
+            ("telemetry_snapshots", "idx_snap_vtime", "CREATE INDEX IF NOT EXISTS idx_snap_vtime ON telemetry_snapshots(vehicle_time)"),
+            ("telemetry_snapshots", "idx_snap_source", "CREATE INDEX IF NOT EXISTS idx_snap_source ON telemetry_snapshots(source, vehicle_time)"),
+            ("location_points", "idx_loc_time", "CREATE INDEX IF NOT EXISTS idx_loc_time ON location_points(location_time)"),
+            ("location_points", "idx_loc_jid", "CREATE INDEX IF NOT EXISTS idx_loc_jid ON location_points(journey_id)"),
+            ("journeys", "idx_journeys_start", "CREATE INDEX IF NOT EXISTS idx_journeys_start ON journeys(start_time)"),
+            ("external_trips", "idx_ext_trips_vd", "CREATE INDEX IF NOT EXISTS idx_ext_trips_vd ON external_trips(vehicle_id, deleted_at, start_time)"),
+            ("refuel_events", "idx_refuels_vd", "CREATE INDEX IF NOT EXISTS idx_refuels_vd ON refuel_events(vehicle_id, deleted_at, event_time)"),
+            ("costs", "idx_costs_vd", "CREATE INDEX IF NOT EXISTS idx_costs_vd ON costs(vehicle_id, deleted_at, event_time)"),
+            ("reminders", "idx_rem_vd", "CREATE INDEX IF NOT EXISTS idx_rem_vd ON reminders(vehicle_id, deleted_at)"),
+            ("documents", "idx_docs_vd", "CREATE INDEX IF NOT EXISTS idx_docs_vd ON documents(vehicle_id, deleted_at, expiry_date)"),
+            ("tyre_logs", "idx_tyres_vd", "CREATE INDEX IF NOT EXISTS idx_tyres_vd ON tyre_logs(vehicle_id, deleted_at, event_time)"),
+            ("obd_samples", "idx_obd_time", "CREATE INDEX IF NOT EXISTS idx_obd_time ON obd_samples(recorded_at)"),
+            ("events_log", "idx_events_time", "CREATE INDEX IF NOT EXISTS idx_events_time ON events_log(event_time)"),
+            ("attachments", "idx_att_target", "CREATE INDEX IF NOT EXISTS idx_att_target ON attachments(target_type, target_id, deleted_at)"),
+            ("fav_stations", "idx_fav_del", "CREATE INDEX IF NOT EXISTS idx_fav_del ON fav_stations(deleted_at)"),
+            ("geofences", "idx_gf_del", "CREATE INDEX IF NOT EXISTS idx_gf_del ON geofences(deleted_at)"),
+            ("refuel_events", "idx_refuels_status", "CREATE INDEX IF NOT EXISTS idx_refuels_status ON refuel_events(status, deleted_at)"),
+        ]
+        rev_hash = hashlib.sha256(
+            (migrations_ddl + json.dumps(idx_statements) + json.dumps(sorted(SOFT_DELETE_TABLES))).encode("utf-8")
+        ).hexdigest()[:8]
+        target_rev = f"{SCHEMA_VERSION}.{rev_hash}"
+        with self._lock:
+            if is_turso_enabled():
+                try:
+                    with self.connect() as conn:
+                        conn.execute(
+                            "CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT)"
+                        )
+                        rev_row = conn.execute(
+                            "SELECT value FROM app_meta WHERE key = 'db_schema_rev'"
+                        ).fetchone()
+                        if rev_row and str(rev_row["value"]).strip('"') == target_rev:
+                            self.integrity_status = "turso-managed"
+                            self.schema_version = SCHEMA_VERSION
+                            return {"integrity": self.integrity_status, "schema_version": self.schema_version}
+                except Exception as exc:
+                    logger.warning("Turso fast schema check failed; running full migration check (%s)", type(exc).__name__)
+
+            with self.connect() as conn:
+                if is_turso_enabled():
+                    self.integrity_status = "turso-managed"
+                    current_v = 0
+                else:
+                    qc = conn.execute("PRAGMA quick_check").fetchone()
+                    self.integrity_status = str(qc[0]) if qc else "error"
+                    current_v = int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+            if self.integrity_status not in ("ok", "turso-managed"):
+                logger.error("SQLite quick_check reported issue: %s", self.integrity_status)
+
+            if not is_turso_enabled() and current_v < SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
+                ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
+                pre_bak = self.backups_premig_dir / f"telemetry_v{current_v}_to_v{SCHEMA_VERSION}_{ts}.db"
+                try:
+                    online_sqlite_backup(self.db_path, pre_bak)
+                    logger.info("Pre-migration backup saved: %s", pre_bak.name)
+                except Exception as exc:
+                    logger.warning("Pre-migration backup failed: %s", exc)
+
+            with self.connect() as conn:
+                # New v3/v4 tables (idempotent)
+                conn.executescript(migrations_ddl)
 
                 # Soft-delete support across all user-editable tables
                 for tbl in SOFT_DELETE_TABLES:
@@ -324,25 +355,6 @@ class DatabaseManager:
                     conn.execute("UPDATE refuel_events SET status = 'confirmed' WHERE status IS NULL")
 
                 # Additional performance indexes (idempotent)
-                idx_statements = [
-                    ("telemetry_snapshots", "idx_snap_vtime", "CREATE INDEX IF NOT EXISTS idx_snap_vtime ON telemetry_snapshots(vehicle_time)"),
-                    ("telemetry_snapshots", "idx_snap_source", "CREATE INDEX IF NOT EXISTS idx_snap_source ON telemetry_snapshots(source, vehicle_time)"),
-                    ("location_points", "idx_loc_time", "CREATE INDEX IF NOT EXISTS idx_loc_time ON location_points(location_time)"),
-                    ("location_points", "idx_loc_jid", "CREATE INDEX IF NOT EXISTS idx_loc_jid ON location_points(journey_id)"),
-                    ("journeys", "idx_journeys_start", "CREATE INDEX IF NOT EXISTS idx_journeys_start ON journeys(start_time)"),
-                    ("external_trips", "idx_ext_trips_vd", "CREATE INDEX IF NOT EXISTS idx_ext_trips_vd ON external_trips(vehicle_id, deleted_at, start_time)"),
-                    ("refuel_events", "idx_refuels_vd", "CREATE INDEX IF NOT EXISTS idx_refuels_vd ON refuel_events(vehicle_id, deleted_at, event_time)"),
-                    ("costs", "idx_costs_vd", "CREATE INDEX IF NOT EXISTS idx_costs_vd ON costs(vehicle_id, deleted_at, event_time)"),
-                    ("reminders", "idx_rem_vd", "CREATE INDEX IF NOT EXISTS idx_rem_vd ON reminders(vehicle_id, deleted_at)"),
-                    ("documents", "idx_docs_vd", "CREATE INDEX IF NOT EXISTS idx_docs_vd ON documents(vehicle_id, deleted_at, expiry_date)"),
-                    ("tyre_logs", "idx_tyres_vd", "CREATE INDEX IF NOT EXISTS idx_tyres_vd ON tyre_logs(vehicle_id, deleted_at, event_time)"),
-                    ("obd_samples", "idx_obd_time", "CREATE INDEX IF NOT EXISTS idx_obd_time ON obd_samples(recorded_at)"),
-                    ("events_log", "idx_events_time", "CREATE INDEX IF NOT EXISTS idx_events_time ON events_log(event_time)"),
-                    ("attachments", "idx_att_target", "CREATE INDEX IF NOT EXISTS idx_att_target ON attachments(target_type, target_id, deleted_at)"),
-                    ("fav_stations", "idx_fav_del", "CREATE INDEX IF NOT EXISTS idx_fav_del ON fav_stations(deleted_at)"),
-                    ("geofences", "idx_gf_del", "CREATE INDEX IF NOT EXISTS idx_gf_del ON geofences(deleted_at)"),
-                    ("refuel_events", "idx_refuels_status", "CREATE INDEX IF NOT EXISTS idx_refuels_status ON refuel_events(status, deleted_at)"),
-                ]
                 for tbl, _, ddl in idx_statements:
                     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
                         conn.execute(ddl)
@@ -432,13 +444,23 @@ class DatabaseManager:
                 total += int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
         return total
 
-    def list_trash(self) -> List[Dict[str, Any]]:
+    def list_trash_summary(self, per_table_limit: int = 100) -> Dict[str, Any]:
+        lim = max(1, min(500, int(per_table_limit)))
         items: List[Dict[str, Any]] = []
+        total = 0
+        truncated = False
         with self._lock, self.connect() as conn:
             for tbl in SOFT_DELETE_TABLES:
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
                     continue
-                rows = conn.execute(f"SELECT * FROM {tbl} WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 100").fetchall()
+                cnt = int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
+                total += cnt
+                if cnt > lim:
+                    truncated = True
+                rows = conn.execute(
+                    f"SELECT * FROM {tbl} WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?",
+                    (lim,),
+                ).fetchall()
                 for r in rows:
                     d = dict(r)
                     label = (
@@ -454,7 +476,10 @@ class DatabaseManager:
                         "summary": d.get("event_time") or d.get("start_time") or d.get("created_at") or "",
                     })
         items.sort(key=lambda x: x.get("deleted_at") or "", reverse=True)
-        return items
+        return {"items": items, "total": total, "truncated": truncated}
+
+    def list_trash(self) -> List[Dict[str, Any]]:
+        return self.list_trash_summary()["items"]
 
     def restore_item(self, table: str, item_id: int) -> bool:
         if table not in SOFT_DELETE_TABLES:
@@ -466,38 +491,64 @@ class DatabaseManager:
     def purge_trash_item(self, table: str, item_id: int) -> bool:
         if table not in SOFT_DELETE_TABLES:
             raise ValueError("Invalid table.")
-        fname: Optional[str] = None
+        fnames_to_unlink: List[str] = []
+        unused = ("NOT EXISTS(SELECT 1 FROM documents WHERE filename=?) AND "
+                  "NOT EXISTS(SELECT 1 FROM attachments WHERE filename=?)")
         with self._lock, self.connect() as conn:
             if table in ("documents", "attachments"):
                 r = conn.execute(
                     f"SELECT filename FROM {table} WHERE id = ? AND deleted_at IS NOT NULL",
                     (item_id,),
                 ).fetchone()
-                if r:
-                    fname = r["filename"]
-            unreferenced = False
-            if fname:
-                name = Path(fname).name
-                remove = (f"DELETE FROM {table} WHERE id=? AND filename=? AND deleted_at IS NOT NULL", (item_id, fname))
-                unused = ("NOT EXISTS(SELECT 1 FROM documents WHERE filename=?) AND "
-                          "NOT EXISTS(SELECT 1 FROM attachments WHERE filename=?)")
-                blob = ("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name))
-                if hasattr(conn, "execute_batch"):
-                    deleted = conn.execute_batch([remove, blob])[0]["affected_row_count"] > 0
+                fname = r["filename"] if r else None
+                if fname:
+                    name = Path(fname).name
+                    remove = (f"DELETE FROM {table} WHERE id=? AND filename=? AND deleted_at IS NOT NULL", (item_id, fname))
+                    blob = ("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name))
+                    if hasattr(conn, "execute_batch"):
+                        deleted = conn.execute_batch([remove, blob])[0]["affected_row_count"] > 0
+                    else:
+                        deleted = conn.execute(*remove).rowcount > 0
+                        if deleted:
+                            conn.execute(*blob)
+                    if deleted and bool(conn.execute("SELECT " + unused, (name, name)).fetchone()[0]):
+                        fnames_to_unlink.append(name)
                 else:
-                    deleted = conn.execute(*remove).rowcount > 0
+                    deleted = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,)).rowcount > 0
+            elif table in ("refuel_events", "costs"):
+                target_type = "refuel" if table == "refuel_events" else "cost"
+                att_rows = conn.execute(
+                    "SELECT filename FROM attachments WHERE target_type=? AND target_id=?",
+                    (target_type, item_id),
+                ).fetchall() if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attachments'").fetchone() else []
+                att_names = [Path(ar["filename"]).name for ar in att_rows if ar["filename"]]
+                stmts = [
+                    (f"DELETE FROM {table} WHERE id=? AND deleted_at IS NOT NULL", (item_id,)),
+                ]
+                if att_rows:
+                    stmts.append(("DELETE FROM attachments WHERE target_type=? AND target_id=?", (target_type, item_id)))
+                for name in dict.fromkeys(att_names):
+                    stmts.append(("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name)))
+                if hasattr(conn, "execute_batch") and len(stmts) > 1:
+                    deleted = conn.execute_batch(stmts)[0]["affected_row_count"] > 0
+                else:
+                    deleted = conn.execute(*stmts[0]).rowcount > 0
                     if deleted:
-                        conn.execute(*blob)
+                        for st in stmts[1:]:
+                            conn.execute(*st)
                 if deleted:
-                    unreferenced = bool(conn.execute("SELECT " + unused, (name, name)).fetchone()[0])
+                    for name in dict.fromkeys(att_names):
+                        if bool(conn.execute("SELECT " + unused, (name, name)).fetchone()[0]):
+                            fnames_to_unlink.append(name)
             else:
                 deleted = conn.execute(f"DELETE FROM {table} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,)).rowcount > 0
-        if deleted and fname and unreferenced:
+        if deleted and fnames_to_unlink:
             target_dir = self.documents_dir if table == "documents" else self.uploads_dir
-            try:
-                (target_dir / Path(fname).name).unlink(missing_ok=True)
-            except OSError:
-                pass
+            for name in fnames_to_unlink:
+                try:
+                    (target_dir / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
         return deleted
 
     # ------------------------------------------------------------------
@@ -619,13 +670,20 @@ class DatabaseManager:
                     actual_hash = _sha256_file(file_p)
                     if not hmac.compare_digest(actual_hash, str(expected_hash).lower()):
                         raise ValueError(f"Checksum mismatch on {rel_path} inside backup ZIP.")
+                manifested = {(extract_dir / rel).resolve() for rel in checksums} | {manifest_p.resolve()}
+                for extracted_p in extract_dir.rglob("*"):
+                    if extracted_p.is_file() and extracted_p.resolve() not in manifested:
+                        raise ValueError(f"Unmanifested file inside backup ZIP: {extracted_p.relative_to(extract_dir).as_posix()}")
 
-            # Validate SQLite integrity before touching live DB
+            # Validate SQLite integrity & foreign keys before touching live DB
             chk_conn = sqlite3.connect(restored_db)
             try:
                 res = chk_conn.execute("PRAGMA quick_check").fetchone()[0]
                 if res != "ok":
                     raise ValueError(f"Backup database failed integrity check: {res}")
+                fk_errs = chk_conn.execute("PRAGMA foreign_key_check").fetchall()
+                if fk_errs:
+                    raise ValueError(f"Backup database failed foreign key check ({len(fk_errs)} violation(s)).")
             finally:
                 chk_conn.close()
 
@@ -649,6 +707,60 @@ class DatabaseManager:
                 self.run_integrity_and_migrations()
             logger.info("Backup restored successfully; safety backup at %s", safety.name)
             return {"ok": True, "safety_backup": safety.name}
+
+    def export_full_backup_json(self) -> Dict[str, Any]:
+        """Lossless export of all tables (except file_blobs, which export via /api/export/blobs)."""
+        tables_data: Dict[str, Dict[str, Any]] = {}
+        row_counts: Dict[str, int] = {}
+        with self._lock, self.connect() as conn:
+            objs = conn.execute(
+                "SELECT type, name, sql FROM sqlite_master "
+                "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+                "ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
+            ).fetchall()
+            ddl = [{"type": o["type"], "name": o["name"], "sql": o["sql"]} for o in objs]
+            rev_row = conn.execute("SELECT value FROM app_meta WHERE key = 'db_schema_rev'").fetchone() if any(o["type"] == "table" and o["name"] == "app_meta" for o in objs) else None
+            schema_rev = str(rev_row["value"]).strip('"') if rev_row and rev_row["value"] is not None else str(self.schema_version)
+            for o in objs:
+                if o["type"] != "table":
+                    continue
+                tbl = o["name"]
+                if tbl == "file_blobs":
+                    blob_cnt = int(conn.execute('SELECT COUNT(*) FROM "file_blobs"').fetchone()[0])
+                    row_counts[tbl] = blob_cnt
+                    continue
+                rows = conn.execute(f'SELECT * FROM "{tbl}"').fetchall()
+                cols = list(rows[0].keys()) if rows else [
+                    r["name"] for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+                ]
+                serial_rows = []
+                for r in rows:
+                    vals = []
+                    for c in cols:
+                        v = r[c]
+                        if isinstance(v, (bytes, bytearray, memoryview)):
+                            import base64
+                            vals.append({"__blob_b64__": base64.b64encode(bytes(v)).decode("ascii")})
+                        else:
+                            vals.append(v)
+                    serial_rows.append(vals)
+                tables_data[tbl] = {"columns": cols, "rows": serial_rows}
+                row_counts[tbl] = len(serial_rows)
+        canonical = json.dumps(tables_data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        digest = hashlib.sha256(canonical).hexdigest()
+        return {
+            "format": "venue-hx8-full-backup-v1",
+            "app": "Venue HX8 Hub",
+            "app_version": APP_VERSION,
+            "schema_version": self.schema_version,
+            "schema_rev": schema_rev,
+            "created_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
+            "storage": "turso" if is_turso_enabled() else "sqlite",
+            "sha256_tables": digest,
+            "row_counts": row_counts,
+            "ddl": ddl,
+            "tables": tables_data,
+        }
 
     def get_backup_summary(self) -> Dict[str, Any]:
         if is_turso_enabled():

@@ -15,22 +15,32 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import requests
 
-_SESSION_LOCK = threading.Lock()
-_SHARED_SESSIONS: Dict[Tuple[str, str], requests.Session] = {}
+_THREAD_LOCAL = threading.local()
 
 
 def _get_shared_session(endpoint: str, auth_token: str) -> requests.Session:
     key = (endpoint, auth_token.strip())
-    with _SESSION_LOCK:
-        sess = _SHARED_SESSIONS.get(key)
-        if sess is None:
-            sess = requests.Session()
-            sess.headers.update({
-                "Authorization": f"Bearer {key[1]}",
-                "Content-Type": "application/json",
-            })
-            _SHARED_SESSIONS[key] = sess
-        return sess
+    sessions = getattr(_THREAD_LOCAL, "sessions", None)
+    if sessions is None:
+        sessions = {}
+        _THREAD_LOCAL.sessions = sessions
+    sess = sessions.get(key)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update({
+            "Authorization": f"Bearer {key[1]}",
+            "Content-Type": "application/json",
+        })
+        sessions[key] = sess
+    return sess
+
+
+_READ_ONLY_SQL_RE = re.compile(r"^\s*(?:SELECT|WITH)\b", re.IGNORECASE)
+_MUTATING_SQL_RE = re.compile(r"\b(?:INSERT|UPDATE|DELETE|REPLACE|ALTER|DROP|CREATE|VACUUM|REINDEX|ATTACH|DETACH)\b", re.IGNORECASE)
+
+
+def _is_retryable_read(sql: str) -> bool:
+    return bool(_READ_ONLY_SQL_RE.match(sql) and not _MUTATING_SQL_RE.search(sql))
 
 
 def _normalize_turso_url(raw_url: str) -> str:
@@ -236,7 +246,7 @@ class TursoConnection:
         payload = {"baton": None, "requests": [*requests_list, {"type": "close"}]}
         resp = None
         retry_read = all(r.get("type") == "execute" and
-                         r["stmt"]["sql"].lstrip().upper().startswith("SELECT ")
+                         _is_retryable_read(r["stmt"]["sql"])
                          for r in requests_list)
         last_exc: Optional[Exception] = None
         for attempt in range(2 if retry_read else 1):
