@@ -1292,7 +1292,7 @@ function renderVault() {
       </div>
       ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(isPrivacyMode() ? "••••••" : d.doc_number)}</div>` : ""}
       ${d.expiry_date ? `<div class="text-[11px] text-muted tabular-nums">${d.days_until_expiry != null && d.days_until_expiry < 0 ? `Expired ${Math.abs(d.days_until_expiry)}d ago (${esc(d.expiry_date)})` : `Expires ${esc(d.expiry_date)}${d.days_until_expiry != null ? ` (in ${d.days_until_expiry}d)` : ""}`}</div>` : ""}
-      ${d.filename ? `<div class="flex flex-wrap items-center gap-2"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>` : ""}
+      ${d.filename ? (isPrivacyMode() ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
     </div>`).join("") : '<div class="text-muted col-span-2 py-4">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</div>';
   $("documentsGrid").querySelectorAll("[data-del-doc]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete documents.", "info");
@@ -1323,12 +1323,17 @@ function renderVault() {
   });
 
   const tyres = state.data.tyre_logs || [];
-  const lt = tyres[0];
+  const latestVal = (key) => {
+    for (const row of tyres) {
+      if (row?.[key] != null) return row[key];
+    }
+    return null;
+  };
   $("tyreDiagram").innerHTML = [
-    ["Front Left (Pass)", lt?.fl_psi, lt?.fl_tread_mm],
-    ["Front Right (Drv)", lt?.fr_psi, lt?.fr_tread_mm],
-    ["Rear Left", lt?.rl_psi, lt?.rl_tread_mm],
-    ["Rear Right", lt?.rr_psi, lt?.rr_tread_mm],
+    ["Front Left (Pass)", latestVal("fl_psi"), latestVal("fl_tread_mm")],
+    ["Front Right (Drv)", latestVal("fr_psi"), latestVal("fr_tread_mm")],
+    ["Rear Left", latestVal("rl_psi"), latestVal("rl_tread_mm")],
+    ["Rear Right", latestVal("rr_psi"), latestVal("rr_tread_mm")],
   ].map(([l, psi, mm]) => statusTile(l, psi != null ? `${psi} PSI` : "No log", psi == null || (psi >= 30 && psi <= 38), mm != null ? `Tread ${mm} mm` : "—")).join("");
   $("tyreHistoryList").innerHTML = tyres.map((t) => {
     const spare = t.spare_psi != null ? ` · Spare ${t.spare_psi} PSI` : "";
@@ -1337,7 +1342,7 @@ function renderVault() {
       : "";
     return `
     <div class="card-subtle px-3 py-2 flex justify-between items-center gap-2">
-      <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(t.event_type)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}</span>${t.notes ? `<div class="text-[10.5px] text-muted truncate">${esc(t.notes)}</div>` : ""}</div>
+      <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(t.event_type)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km != null ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}</span>${t.notes ? `<div class="text-[10.5px] text-muted truncate">${esc(t.notes)}</div>` : ""}</div>
       <button type="button" data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
     </div>`;
   }).join("") || '<div class="text-muted py-2">No tyre inspections logged yet.</div>';
@@ -2588,6 +2593,10 @@ function wireEvents() {
   $("docForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to upload real documents.", "info");
+    if (!navigator.onLine) {
+      showToast($("docFile").files[0] ? "Document uploads require an internet connection — try again when online." : "Offline — connect to save documents to the Glovebox.", "warning");
+      return;
+    }
     const btn = $("docForm").querySelector('button[type="submit"]');
     if (btn?.disabled) return;
     if (btn) btn.disabled = true;
@@ -2597,7 +2606,13 @@ function wireEvents() {
       fd.append("title", $("docTitle").value.trim()); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
       fd.append("issue_date", $("docIssue").value); fd.append("expiry_date", $("docExpiry").value); fd.append("notes", $("docNotes").value);
       if ($("docFile").files[0]) fd.append("file", $("docFile").files[0]);
-      const r = await fetch("/api/documents", { method: "POST", body: fd });
+      const r = await fetch("/api/documents", {
+        method: "POST",
+        body: fd,
+        headers: {
+          "Idempotency-Key": globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`,
+        },
+      });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) { $("docForm").reset(); applyDashboard(j.dashboard); showToast("Document saved to Glovebox.", "success"); }

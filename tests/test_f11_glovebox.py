@@ -44,9 +44,14 @@ def test_f11_document_orphan_prevention_date_validation_and_lifecycle(tmp_path, 
     written = list(dm.documents_dir.glob("*")) if dm.documents_dir.exists() else []
     assert written == []
 
-    # Invalid dates rejected
+    # Invalid or inverted dates rejected
     assert client.post("/api/documents", json={"title": "RC", "expiry_date": "99-99-9999"}).status_code == 400
     assert client.post("/api/documents", json={"title": "RC", "issue_date": "bad"}).status_code == 400
+    assert client.post("/api/documents", json={
+        "title": "RC",
+        "issue_date": "2027-01-10",
+        "expiry_date": "2026-12-01",
+    }).status_code == 400
 
     # Updating nonexistent document raises LookupError (no None crash)
     with pytest.raises(LookupError):
