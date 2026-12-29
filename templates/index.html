@@ -726,6 +726,13 @@
               <h3 class="text-sm font-semibold text-primary">City vs Mixed vs Highway Mix</h3>
               <div id="smCityHighwayBody" class="space-y-2.5 text-xs text-muted">Loading…</div>
             </div>
+            <div data-flag="air_quality_compare" class="hidden card p-5 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-primary">Outside AQI vs Cabin PM2.5</h3>
+                <button id="refreshAqiBtn" type="button" class="btn btn-sm">Check AQI</button>
+              </div>
+              <div id="smAirQualityBody" class="text-xs text-muted">Tap Check AQI to compare outdoor air quality with your cabin sensor (Open-Meteo, zero key).</div>
+            </div>
           </div>
         </section>
 
@@ -1843,6 +1850,10 @@
           <div class="pump-accordion-body space-y-2">
             <textarea id="receiptTextInput" rows="2" placeholder="e.g. Paid Rs 2550.00 at IndianOil XP95, 25.01 L @ 101.95/L" class="app-input text-xs"></textarea>
             <button id="parseReceiptBtn" type="button" class="btn btn-sm">Auto-Fill Fields</button>
+            <div data-flag="receipt_ocr" class="hidden pt-2 border-t flex flex-wrap items-center gap-2" style="border-color:var(--border)">
+              <input id="receiptOcrInput" type="file" accept="image/jpeg,image/png,image/webp" class="text-[11px] text-secondary" aria-label="Receipt photo for OCR" />
+              <button id="receiptOcrBtn" type="button" class="btn btn-sm">Scan Bill Photo (OCR)</button>
+            </div>
           </div>
         </details>
         <!-- 3 Core Fields (4-second flow) -->

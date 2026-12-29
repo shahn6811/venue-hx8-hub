@@ -1,22 +1,83 @@
 """
-Zero-key external helpers for Fuelio Pro features:
-- Weather lookup (Open-Meteo current + historical archive)
-- Nearby & on-route petrol station lookup (OpenStreetMap Overpass API)
+External API helpers for Fuelio Pro features:
+- Zero-key defaults: Open-Meteo weather + air quality, OpenStreetMap Overpass/Nominatim, OSRM
+- Optional feature-flagged enhancements: persistent DB cache, Overpass mirror fallback,
+  Geoapify / LocationIQ geocoding & fuel POIs, OpenRouteService / Mappls routing, TollGuru tolls.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import math
+import os
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import urllib.parse
 import urllib.request
 
 from time_utils import IST
 _EXT_CACHE: Dict[str, Tuple[float, Any]] = {}
+_PERSIST_GET: Optional[Callable[[str], Optional[Tuple[float, Any]]]] = None
+_PERSIST_SET: Optional[Callable[[str, float, Any], None]] = None
 _MAX_RESPONSE_BYTES = 5 * 1024 * 1024  # 5 MB cap against oversized external responses
+_USER_AGENT = "VenueHX8-TelemetryHub/3.3 (personal-vehicle-hub)"
+
+_OVERPASS_MIRRORS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+
+
+def set_external_cache_backend(
+    getter: Optional[Callable[[str], Optional[Tuple[float, Any]]]],
+    setter: Optional[Callable[[str, float, Any], None]],
+) -> None:
+    """Attach optional persistent SQLite/Turso cache so Vercel cold starts stay warm."""
+    global _PERSIST_GET, _PERSIST_SET
+    _PERSIST_GET = getter
+    _PERSIST_SET = setter
+
+
+def _cache_key(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
+
+
+def _get_cached(url: str, *, persistent: bool = False) -> Optional[Any]:
+    now_mono = time.monotonic()
+    cached = _EXT_CACHE.get(url)
+    if cached and cached[0] > now_mono:
+        return cached[1]
+    if persistent and _PERSIST_GET is not None:
+        try:
+            row = _PERSIST_GET(_cache_key(url))
+            if row and row[0] > time.time():
+                ttl_left = max(1.0, row[0] - time.time())
+                _EXT_CACHE[url] = (now_mono + ttl_left, row[1])
+                return row[1]
+        except Exception:
+            pass
+    return None
+
+
+def _set_cached(url: str, data: Any, cache_ttl_s: int, *, persistent: bool = False) -> None:
+    if cache_ttl_s <= 0:
+        return
+    now_mono = time.monotonic()
+    if len(_EXT_CACHE) >= 200:
+        expired = [k for k, (exp, _) in _EXT_CACHE.items() if exp <= now_mono]
+        for k in expired:
+            _EXT_CACHE.pop(k, None)
+        if len(_EXT_CACHE) >= 200:
+            oldest_k = min(_EXT_CACHE, key=lambda k: _EXT_CACHE[k][0])
+            _EXT_CACHE.pop(oldest_k, None)
+    _EXT_CACHE[url] = (now_mono + cache_ttl_s, data)
+    if persistent and _PERSIST_SET is not None:
+        try:
+            _PERSIST_SET(_cache_key(url), time.time() + cache_ttl_s, data)
+        except Exception:
+            pass
 
 _WMO_CODES = {
     0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
@@ -27,37 +88,152 @@ _WMO_CODES = {
 }
 
 
-def _http_get_json(url: str, timeout: float = 10.0, cache_ttl_s: int = 0, max_attempts: int = 2) -> Dict[str, Any]:
-    now = time.monotonic()
+def _http_get_json(
+    url: str,
+    timeout: float = 10.0,
+    cache_ttl_s: int = 0,
+    max_attempts: int = 2,
+    *,
+    persistent_cache: bool = False,
+    headers: Optional[Dict[str, str]] = None,
+) -> Any:
     if cache_ttl_s > 0:
-        cached = _EXT_CACHE.get(url)
-        if cached and cached[0] > now:
-            return cached[1]
+        hit = _get_cached(url, persistent=persistent_cache)
+        if hit is not None:
+            return hit
     last_exc: Optional[Exception] = None
     attempts = max(1, min(3, int(max_attempts)))
+    req_headers = {"User-Agent": _USER_AGENT}
+    if headers:
+        req_headers.update(headers)
     for attempt in range(attempts):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "VenueHX8-TelemetryHub/3.1"})
+            req = urllib.request.Request(url, headers=req_headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw_bytes = resp.read(_MAX_RESPONSE_BYTES + 1)
                 if len(raw_bytes) > _MAX_RESPONSE_BYTES:
                     raise ValueError("External API response exceeded 5 MB safety cap.")
                 data = json.loads(raw_bytes.decode("utf-8"))
             if cache_ttl_s > 0:
-                if len(_EXT_CACHE) >= 200:
-                    expired = [k for k, (exp, _) in _EXT_CACHE.items() if exp <= now]
-                    for k in expired:
-                        _EXT_CACHE.pop(k, None)
-                    if len(_EXT_CACHE) >= 200:
-                        oldest_k = min(_EXT_CACHE, key=lambda k: _EXT_CACHE[k][0])
-                        _EXT_CACHE.pop(oldest_k, None)
-                _EXT_CACHE[url] = (now + cache_ttl_s, data)
+                _set_cached(url, data, cache_ttl_s, persistent=persistent_cache)
             return data
         except Exception as exc:
             last_exc = exc
             if attempt + 1 < attempts:
                 time.sleep(0.5)
     raise last_exc  # type: ignore[misc]
+
+
+def _http_post_json(
+    url: str,
+    payload: Dict[str, Any],
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    timeout: float = 12.0,
+) -> Any:
+    req_headers = {"User-Agent": _USER_AGENT, "Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    raw = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=raw, headers=req_headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw_bytes = resp.read(_MAX_RESPONSE_BYTES + 1)
+        if len(raw_bytes) > _MAX_RESPONSE_BYTES:
+            raise ValueError("External API response exceeded 5 MB safety cap.")
+        return json.loads(raw_bytes.decode("utf-8"))
+
+
+def _aqi_category(us_aqi: Optional[float]) -> str:
+    if us_aqi is None:
+        return "Unknown"
+    v = float(us_aqi)
+    if v <= 50:
+        return "Good"
+    if v <= 100:
+        return "Moderate"
+    if v <= 150:
+        return "Unhealthy (Sensitive)"
+    if v <= 200:
+        return "Unhealthy"
+    if v <= 300:
+        return "Very Unhealthy"
+    return "Hazardous"
+
+
+def fetch_air_quality(lat: float, lon: float, *, persistent_cache: bool = True) -> Dict[str, Any]:
+    """Fetch outdoor PM2.5, PM10, and AQI from Open-Meteo Air Quality API (free, zero key)."""
+    url = (
+        "https://air-quality-api.open-meteo.com/v1/air-quality?"
+        f"latitude={lat:.5f}&longitude={lon:.5f}"
+        "&current=pm10,pm2_5,us_aqi,european_aqi&timezone=Asia%2FKolkata"
+    )
+    data = _http_get_json(url, timeout=10.0, cache_ttl_s=600, persistent_cache=persistent_cache)
+    curr = data.get("current") or {}
+    us_aqi = round(float(curr["us_aqi"])) if curr.get("us_aqi") is not None else None
+    eu_aqi = round(float(curr["european_aqi"])) if curr.get("european_aqi") is not None else None
+    return {
+        "pm2_5": round(float(curr["pm2_5"]), 1) if curr.get("pm2_5") is not None else None,
+        "pm10": round(float(curr["pm10"]), 1) if curr.get("pm10") is not None else None,
+        "us_aqi": us_aqi,
+        "european_aqi": eu_aqi,
+        "category": _aqi_category(us_aqi),
+        "source": "open-meteo-air-quality",
+        "measured_at": curr.get("time"),
+    }
+
+
+def _fetch_overpass_with_mirrors(query: str, *, timeout: float, max_attempts: int, resilient: bool) -> Any:
+    encoded = urllib.parse.quote(query)
+    logical_key = f"overpass:{encoded}"
+    if resilient:
+        hit = _get_cached(logical_key, persistent=True)
+        if hit is not None:
+            return hit
+    mirrors = _OVERPASS_MIRRORS if resilient else (_OVERPASS_MIRRORS[0],)
+    last_exc: Optional[Exception] = None
+    for base in mirrors:
+        url = f"{base}?data={encoded}"
+        try:
+            data = _http_get_json(url, timeout=timeout, cache_ttl_s=0 if resilient else 600, max_attempts=max_attempts, persistent_cache=False)
+            if resilient:
+                _set_cached(logical_key, data, 600, persistent=True)
+            return data
+        except Exception as exc:
+            last_exc = exc
+    raise last_exc  # type: ignore[misc]
+
+
+def _fetch_geoapify_stations(lat: float, lon: float, radius_m: int) -> Optional[List[Dict[str, Any]]]:
+    key = os.environ.get("GEOAPIFY_API_KEY", "").strip()
+    if not key:
+        return None
+    url = (
+        "https://api.geoapify.com/v2/places?categories=service.vehicle.fuel"
+        f"&filter=circle:{lon:.5f},{lat:.5f},{radius_m}&limit=30&apiKey={urllib.parse.quote(key)}"
+    )
+    try:
+        data = _http_get_json(url, timeout=8.0, cache_ttl_s=600, persistent_cache=True)
+        feats = data.get("features") or []
+        out: List[Dict[str, Any]] = []
+        for ft in feats:
+            props = ft.get("properties") or {}
+            p_lat, p_lon = props.get("lat"), props.get("lon")
+            if p_lat is None or p_lon is None:
+                continue
+            out.append({
+                "name": props.get("name") or props.get("brand") or props.get("operator") or "Petrol Pump",
+                "brand": props.get("brand") or props.get("operator") or "Fuel Station",
+                "lat": round(float(p_lat), 6),
+                "lon": round(float(p_lon), 6),
+                "address": props.get("formatted") or props.get("address_line2") or None,
+                "distance_km": round(_haversine_km(lat, lon, float(p_lat), float(p_lon)), 2),
+                "open_24_7": "24/7" in str(props.get("opening_hours") or ""),
+                "provider": "geoapify",
+            })
+        out.sort(key=lambda s: s["distance_km"])
+        return out
+    except Exception:
+        return None
 
 
 def fetch_weather(lat: float, lon: float, event_time: Optional[str] = None) -> Dict[str, Any]:
@@ -146,20 +322,23 @@ def _parse_overpass_elements(elements: List[Dict[str, Any]], ref_lat: float, ref
     return stations[:40]
 
 
-def fetch_nearby_stations(lat: float, lon: float, radius_m: int = 8000) -> List[Dict[str, Any]]:
+def fetch_nearby_stations(lat: float, lon: float, radius_m: int = 8000, *, resilient: bool = False) -> List[Dict[str, Any]]:
     radius_m = max(1000, min(30000, int(radius_m)))
+    if resilient:
+        geo_res = _fetch_geoapify_stations(lat, lon, radius_m)
+        if geo_res is not None:
+            return geo_res
     query = (
         f'[out:json][timeout:12];'
         f'(node["amenity"="fuel"](around:{radius_m},{lat:.5f},{lon:.5f});'
         f'way["amenity"="fuel"](around:{radius_m},{lat:.5f},{lon:.5f}););'
         f'out center tags 40;'
     )
-    url = "https://overpass-api.de/api/interpreter?data=" + urllib.parse.quote(query)
-    data = _http_get_json(url, timeout=14.0, cache_ttl_s=600)
+    data = _fetch_overpass_with_mirrors(query, timeout=14.0, max_attempts=2, resilient=resilient)
     return _parse_overpass_elements(data.get("elements") or [], lat, lon)
 
 
-def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float = 1.5, timeout: float = 16.0, max_attempts: int = 2) -> List[Dict[str, Any]]:
+def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float = 1.5, timeout: float = 16.0, max_attempts: int = 2, *, resilient: bool = False) -> List[Dict[str, Any]]:
     """Find petrol stations inside the bounding box of a route and keep those near route points."""
     if not coords:
         return []
@@ -175,7 +354,7 @@ def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float 
     if (n - s) > 1.2 or (e - w) > 1.2:
         mid_lat = (s + n) / 2
         mid_lon = (w + e) / 2
-        fallback = fetch_nearby_stations(mid_lat, mid_lon, radius_m=15000)
+        fallback = fetch_nearby_stations(mid_lat, mid_lon, radius_m=15000, resilient=resilient)
         for st in fallback:
             st["distance_from_route_km"] = st["distance_km"]
         return fallback
@@ -185,8 +364,7 @@ def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float 
         f'way["amenity"="fuel"]({s:.5f},{w:.5f},{n:.5f},{e:.5f}););'
         f'out center tags 60;'
     )
-    url = "https://overpass-api.de/api/interpreter?data=" + urllib.parse.quote(query)
-    data = _http_get_json(url, timeout=timeout, cache_ttl_s=600, max_attempts=max_attempts)
+    data = _fetch_overpass_with_mirrors(query, timeout=timeout, max_attempts=max_attempts, resilient=resilient)
     mid_lat, mid_lon = sum(lats) / len(lats), sum(lons) / len(lons)
     raw = _parse_overpass_elements(data.get("elements") or [], mid_lat, mid_lon)
     # Filter by minimum distance to any sampled route vertex (or straight segment)
@@ -234,14 +412,127 @@ def fetch_osrm_road_route(coords: List[Tuple[float, float]], timeout: float = 10
     }
 
 
-def fetch_nominatim_reverse(lat: float, lon: float) -> Optional[str]:
-    """Polite OpenStreetMap Nominatim reverse geocoding (caller caches permanently in SQLite)."""
+def fetch_enhanced_road_route(coords: List[Tuple[float, float]], timeout: float = 10.0, max_attempts: int = 1) -> Dict[str, Any]:
+    """Optional OpenRouteService / Mappls route provider with seamless fallback to OSRM."""
+    ors_key = os.environ.get("ORS_API_KEY", "").strip()
+    if ors_key and len(coords) >= 2:
+        try:
+            body = {"coordinates": [[lon, lat] for lat, lon in coords[:20]]}
+            data = _http_post_json(
+                "https://api.openrouteservice.org/v2/directions/driving-car/geojson",
+                body,
+                headers={"Authorization": ors_key},
+                timeout=timeout,
+            )
+            feat = (data.get("features") or [None])[0]
+            if feat:
+                geom = (feat.get("geometry") or {}).get("coordinates") or []
+                summ = (feat.get("properties") or {}).get("summary") or {}
+                latlons = [[round(float(p[1]), 6), round(float(p[0]), 6)] for p in geom if len(p) >= 2]
+                if latlons:
+                    return {
+                        "points": latlons,
+                        "distance_km": round(float(summ.get("distance") or 0.0) / 1000.0, 2),
+                        "duration_min": round(float(summ.get("duration") or 0.0) / 60.0, 1),
+                        "estimated": True,
+                        "source": "openrouteservice",
+                    }
+        except Exception:
+            pass
+    mappls_key = os.environ.get("MAPPLS_API_KEY", "").strip()
+    if mappls_key and len(coords) == 2:
+        try:
+            (lat1, lon1), (lat2, lon2) = coords[0], coords[1]
+            url = (
+                f"https://apis.mappls.com/advancedmaps/v1/{urllib.parse.quote(mappls_key)}"
+                f"/route_adv/driving/{lon1:.6f},{lat1:.6f};{lon2:.6f},{lat2:.6f}?geometries=geojson&overview=full"
+            )
+            data = _http_get_json(url, timeout=timeout, max_attempts=1)
+            routes = data.get("routes") or []
+            if routes:
+                geom = (routes[0].get("geometry") or {}).get("coordinates") or []
+                latlons = [[round(float(p[1]), 6), round(float(p[0]), 6)] for p in geom if len(p) >= 2]
+                return {
+                    "points": latlons if latlons else [[c[0], c[1]] for c in coords],
+                    "distance_km": round(float(routes[0].get("distance") or 0.0) / 1000.0, 2),
+                    "duration_min": round(float(routes[0].get("duration") or 0.0) / 60.0, 1),
+                    "estimated": True,
+                    "source": "mappls",
+                }
+        except Exception:
+            pass
+    return fetch_osrm_road_route(coords, timeout=timeout, max_attempts=max_attempts)
+
+
+def fetch_toll_estimate(origin: Tuple[float, float], dest: Tuple[float, float], *, timeout: float = 8.0) -> Dict[str, Any]:
+    """Optional TollGuru Indian FASTag/NHAI toll estimator (requires TOLLGURU_API_KEY)."""
+    key = os.environ.get("TOLLGURU_API_KEY", "").strip()
+    if not key:
+        return {"available": False, "reason": "Set TOLLGURU_API_KEY for Indian FASTag toll estimates."}
+    try:
+        payload = {
+            "from": {"lat": origin[0], "lng": origin[1]},
+            "to": {"lat": dest[0], "lng": dest[1]},
+            "vehicle": {"type": "2AxlesAuto"},
+            "serviceProvider": "here",
+            "country": "IND",
+        }
+        data = _http_post_json(
+            "https://apis.tollguru.com/toll/v2/origin-destination-waypoints",
+            payload,
+            headers={"x-api-key": key},
+            timeout=timeout,
+        )
+        route = ((data.get("routes") or [{}])[0]) or {}
+        costs = route.get("costs") or {}
+        tag_cost = costs.get("tag")
+        cash_cost = costs.get("cash")
+        if tag_cost is None and cash_cost is None:
+            return {"available": False, "reason": "No toll data returned for this route."}
+        return {
+            "available": True,
+            "fastag_inr": round(float(tag_cost), 2) if tag_cost is not None else None,
+            "cash_inr": round(float(cash_cost), 2) if cash_cost is not None else None,
+            "currency": route.get("summary", {}).get("currency") or "INR",
+            "source": "tollguru",
+        }
+    except Exception:
+        return {"available": False, "reason": "Toll estimate unavailable right now."}
+
+
+def fetch_nominatim_reverse(lat: float, lon: float, *, resilient: bool = False) -> Optional[str]:
+    """Reverse geocoding: optional Geoapify/LocationIQ primary when resilient=True, else Nominatim."""
+    if resilient:
+        geo_key = os.environ.get("GEOAPIFY_API_KEY", "").strip()
+        if geo_key:
+            try:
+                url = f"https://api.geoapify.com/v1/geocode/reverse?lat={lat:.5f}&lon={lon:.5f}&apiKey={urllib.parse.quote(geo_key)}"
+                data = _http_get_json(url, timeout=8.0, cache_ttl_s=86400, persistent_cache=True)
+                feats = data.get("features") or []
+                if feats:
+                    props = feats[0].get("properties") or {}
+                    parts = [p for p in (props.get("street") or props.get("suburb"), props.get("city") or props.get("county")) if p]
+                    if parts:
+                        return ", ".join(dict.fromkeys(parts))
+            except Exception:
+                pass
+        liq_key = os.environ.get("LOCATIONIQ_API_KEY", "").strip()
+        if liq_key:
+            try:
+                url = f"https://us1.locationiq.com/v1/reverse?key={urllib.parse.quote(liq_key)}&lat={lat:.5f}&lon={lon:.5f}&format=json"
+                data = _http_get_json(url, timeout=8.0, cache_ttl_s=86400, persistent_cache=True)
+                addr = data.get("address") or {}
+                parts = [p for p in (addr.get("road") or addr.get("suburb"), addr.get("city") or addr.get("town") or addr.get("county")) if p]
+                if parts:
+                    return ", ".join(dict.fromkeys(parts))
+            except Exception:
+                pass
     url = (
         f"https://nominatim.openstreetmap.org/reverse?format=jsonv2"
         f"&lat={lat:.5f}&lon={lon:.5f}&zoom=18&addressdetails=1"
     )
     try:
-        data = _http_get_json(url, timeout=8.0)
+        data = _http_get_json(url, timeout=8.0, cache_ttl_s=86400 if resilient else 0, persistent_cache=resilient)
         addr = data.get("address") or {}
         locality = (
             addr.get("road")
@@ -274,17 +565,52 @@ def fetch_nominatim_reverse(lat: float, lon: float) -> Optional[str]:
         return None
 
 
-def fetch_nominatim_search(query: str, timeout: float = 8.0, max_attempts: int = 2) -> Optional[Dict[str, Any]]:
-    """Polite OpenStreetMap Nominatim forward geocoding (city/address -> lat/lon, cached 24h)."""
+def fetch_nominatim_search(query: str, timeout: float = 8.0, max_attempts: int = 2, *, resilient: bool = False) -> Optional[Dict[str, Any]]:
+    """Forward geocoding: optional Geoapify/LocationIQ primary when resilient=True, else Nominatim."""
     q = str(query or "").strip()
     if not q:
         return None
+    if resilient:
+        geo_key = os.environ.get("GEOAPIFY_API_KEY", "").strip()
+        if geo_key:
+            try:
+                url = f"https://api.geoapify.com/v1/geocode/search?text={urllib.parse.quote(q)}&limit=1&apiKey={urllib.parse.quote(geo_key)}"
+                data = _http_get_json(url, timeout=timeout, cache_ttl_s=86400, max_attempts=1, persistent_cache=True)
+                feats = data.get("features") or []
+                if feats:
+                    props = feats[0].get("properties") or {}
+                    if props.get("lat") is not None and props.get("lon") is not None:
+                        return {
+                            "name": str(props.get("city") or props.get("formatted") or q).split(",")[0].strip(),
+                            "display_name": str(props.get("formatted") or q),
+                            "lat": float(props["lat"]),
+                            "lon": float(props["lon"]),
+                            "provider": "geoapify",
+                        }
+            except Exception:
+                pass
+        liq_key = os.environ.get("LOCATIONIQ_API_KEY", "").strip()
+        if liq_key:
+            try:
+                url = f"https://us1.locationiq.com/v1/search?key={urllib.parse.quote(liq_key)}&q={urllib.parse.quote(q)}&format=json&limit=1"
+                rows = _http_get_json(url, timeout=timeout, cache_ttl_s=86400, max_attempts=1, persistent_cache=True)
+                if isinstance(rows, list) and rows:
+                    top = rows[0]
+                    return {
+                        "name": str(top.get("display_name") or q).split(",")[0].strip(),
+                        "display_name": str(top.get("display_name") or q),
+                        "lat": float(top["lat"]),
+                        "lon": float(top["lon"]),
+                        "provider": "locationiq",
+                    }
+            except Exception:
+                pass
     url = (
         "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q="
         + urllib.parse.quote(q)
     )
     try:
-        rows = _http_get_json(url, timeout=timeout, cache_ttl_s=86400, max_attempts=max_attempts)
+        rows = _http_get_json(url, timeout=timeout, cache_ttl_s=86400, max_attempts=max_attempts, persistent_cache=resilient)
         if isinstance(rows, list) and rows:
             top = rows[0]
             return {
