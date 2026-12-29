@@ -1665,7 +1665,17 @@ def api_geofence_create():
     body = _json_dict()
     if str(body.get("name", "")).strip().casefold() == "home":
         latest = store.get_dashboard_payload(limit_snapshots=1, light=True)["latest"]
-        if not can_anchor(latest) or (body.get("lat"), body.get("lon")) != (latest["lat"], latest["lon"]):
+        try:
+            req_lat, req_lon = float(body.get("lat")), float(body.get("lon"))
+            coords_match = (
+                math.isfinite(req_lat) and math.isfinite(req_lon)
+                and latest is not None and latest.get("lat") is not None and latest.get("lon") is not None
+                and abs(req_lat - float(latest["lat"])) <= 1e-6
+                and abs(req_lon - float(latest["lon"])) <= 1e-6
+            )
+        except (TypeError, ValueError):
+            coords_match = False
+        if not can_anchor(latest) or not coords_match:
             return jsonify(error="Confirm a fresh, parked vehicle position before saving Home."), 409
     try:
         return jsonify({"geofence": fuelio.save_geofence(body, operation=g.operation), "dashboard": _build_dashboard()}), 201

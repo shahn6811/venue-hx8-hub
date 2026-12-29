@@ -900,23 +900,30 @@ function refreshTimeline() {
 function renderSmart() {
   const sm = state.data?.smart;
   if (!sm) return;
+  const isBluelink = sm.is_bluelink_vehicle !== false;
+  const priv = isPrivacyMode();
   const merges = sm.merge_suggestions || [];
   $("mergeSuggestBanner").classList.toggle("hidden", !merges.length);
   if (merges.length) $("mergeSuggestText").textContent = `Detected ${merges.length} short-stop trip split(s) (${merges[0].gap_min}m gap → ${fmtDist(merges[0].combined_km, 1)}).`;
 
   const rc = sm.range_comparison || {};
-  $("smRealDte").textContent = rc.real_world_dte_km != null ? fmtDist(rc.real_world_dte_km, 0) : "—";
-  $("smMidDteSub").textContent = rc.delta_km != null
-    ? `Hyundai MID: ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : rc.delta_km < 0 ? "-" : ""}${fmtDist(Math.abs(rc.delta_km), 0)})`
-    : `Hyundai MID: ${fmtDist(rc.mid_dte_km, 0)}`;
+  $("smRealDte").textContent = !isBluelink ? "N/A" : (rc.real_world_dte_km != null ? fmtDist(rc.real_world_dte_km, 0) : "—");
+  $("smMidDteSub").textContent = !isBluelink
+    ? "Primary Bluelink vehicle only"
+    : rc.delta_km != null
+      ? `Hyundai MID: ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : rc.delta_km < 0 ? "-" : ""}${fmtDist(Math.abs(rc.delta_km), 0)})`
+      : `Hyundai MID: ${fmtDist(rc.mid_dte_km, 0)}`;
   const maxR = Math.max(rc.real_world_dte_km || 0, rc.mid_dte_km || 0, 1);
-  if ($("smRangeRealLbl")) $("smRangeRealLbl").textContent = fmtDist(rc.real_world_dte_km, 0);
-  if ($("smRangeMidLbl")) $("smRangeMidLbl").textContent = fmtDist(rc.mid_dte_km, 0);
-  if ($("smRangeRealBar")) $("smRangeRealBar").style.width = `${Math.min(100, ((rc.real_world_dte_km || 0) / maxR) * 100)}%`;
-  if ($("smRangeMidBar")) $("smRangeMidBar").style.width = `${Math.min(100, ((rc.mid_dte_km || 0) / maxR) * 100)}%`;
+  if ($("smRangeRealLbl")) $("smRangeRealLbl").textContent = isBluelink ? fmtDist(rc.real_world_dte_km, 0) : "Bluelink only";
+  if ($("smRangeMidLbl")) $("smRangeMidLbl").textContent = isBluelink ? fmtDist(rc.mid_dte_km, 0) : "Bluelink only";
+  if ($("smRangeRealBar")) $("smRangeRealBar").style.width = `${isBluelink ? Math.min(100, ((rc.real_world_dte_km || 0) / maxR) * 100) : 0}%`;
+  if ($("smRangeMidBar")) $("smRangeMidBar").style.width = `${isBluelink ? Math.min(100, ((rc.mid_dte_km || 0) / maxR) * 100) : 0}%`;
   const gapBadge = $("smRangeGapBadge");
   if (gapBadge) {
-    if (rc.delta_km != null) {
+    if (!isBluelink) {
+      gapBadge.textContent = "Bluelink only";
+      gapBadge.className = "badge tabular-nums";
+    } else if (rc.delta_km != null) {
       gapBadge.textContent = `${rc.delta_km > 0 ? "+" : rc.delta_km < 0 ? "-" : ""}${fmtDist(Math.abs(rc.delta_km), 0)}`;
       gapBadge.className = `badge tabular-nums ${rc.delta_km < -40 ? "badge-warn" : "badge-ok"}`;
     } else {
@@ -926,24 +933,36 @@ function renderSmart() {
   }
 
   const dtr = rc.days_to_refuel;
-  if (dtr != null && dtr <= 0) {
+  if (isBluelink && dtr != null && dtr <= 0) {
     $("smRefuelDays").textContent = "Refuel now";
     $("smRefuelDays").className = "hero-num text-[28px] text-danger";
   } else {
-    $("smRefuelDays").textContent = dtr != null ? `~${dtr} days` : "—";
+    $("smRefuelDays").textContent = isBluelink && dtr != null ? `~${dtr} days` : "—";
     $("smRefuelDays").className = "hero-num text-[28px] text-primary";
   }
-  $("smRefuelSub").textContent = rc.predicted_refuel_date ? `Reserve by ${rc.predicted_refuel_date} · ${fmtDist(sm.avg_km_per_day, 1)}/d${sm.velocity_basis_days ? ` (${sm.velocity_basis_days}d basis)` : ""}` : "Need ≥3d odometer history";
+  $("smRefuelSub").textContent = !isBluelink
+    ? "Primary Bluelink vehicle only"
+    : dtr != null && dtr <= 0
+      ? "At or below 15% reserve"
+      : rc.predicted_refuel_date
+        ? `Reserve by ${rc.predicted_refuel_date} · ${fmtDist(sm.avg_km_per_day, 1)}/d${sm.velocity_basis_days ? ` (${sm.velocity_basis_days}d basis)` : ""}`
+        : "Need ≥3d odometer history";
 
   const pk = sm.parking;
-  $("smParkState").textContent = pk ? (pk.geofence && !isPrivacyMode() ? `At ${pk.geofence}` : pk.is_parked ? "Parked" : "Moving") : "No GPS";
+  $("smParkState").textContent = !isBluelink ? "Bluelink only" : pk ? (pk.geofence && !priv ? `At ${pk.geofence}` : pk.is_parked ? "Parked" : "Moving") : "No GPS";
   const lockTxt = pk ? (pk.locked === false ? "Unlocked" : (pk.locked === true ? "Locked" : "Lock unknown")) : "—";
-  $("smParkSub").textContent = pk && !isPrivacyMode() ? `${pk.is_parked && pk.parked_duration_min != null ? `Parked ${fmtDur(pk.parked_duration_min)} · ` : ""}${stalePin(pk) ? "Stale" : "Vehicle GPS"} · ${relativeAge(pk.location_time)} · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}` : "—";
+  $("smParkSub").textContent = !isBluelink
+    ? "Primary Bluelink vehicle only"
+    : priv
+      ? "Hidden in Privacy Mode"
+      : pk
+        ? `${pk.is_parked && pk.parked_duration_min != null ? `Parked ${fmtDur(pk.parked_duration_min)} · ` : ""}${stalePin(pk) ? "Stale" : "Vehicle GPS"} · ${relativeAge(pk.location_time)} · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}`
+        : "No GPS fix recorded yet";
   $("smParkMapLink").textContent = stalePin(pk) ? "Review last vehicle location" : "Vehicle location →";
-  $("smParkMapLink").classList.toggle("hidden", !pk || isPrivacyMode());
-  if (pk && !isPrivacyMode()) $("smParkMapLink").href = pk.google_maps_url;
+  $("smParkMapLink").classList.toggle("hidden", !isBluelink || !pk || priv);
+  if (isBluelink && pk && !priv) $("smParkMapLink").href = pk.google_maps_url;
   else $("smParkMapLink").removeAttribute("href");
-  $("saveParkHomeBtn")?.classList.toggle("hidden", !(pk?.is_parked && !stalePin(pk) && !stalePin({location_time: state.data.latest?.vehicle_time}) && pk.lat != null && pk.lon != null && !(state.data.geofences || []).length && !isPrivacyMode()));
+  $("saveParkHomeBtn")?.classList.toggle("hidden", !(isBluelink && pk?.is_parked && !stalePin(pk) && !stalePin({location_time: state.data.latest?.vehicle_time}) && pk.lat != null && pk.lon != null && !(state.data.geofences || []).length && !priv));
 
   const fa = sm.fetch_audit || {};
   const w24 = Number(fa.modem_wake_calls_24h ?? 0);
@@ -984,14 +1003,20 @@ function renderSmart() {
   }
 
   const wd = sm.work_deduction || {};
-  $("smWorkCard")?.classList.toggle("hidden", !((wd.work_trips || 0) > 0 || state.data.settings?.track_business_mileage));
+  const showWork = (wd.work_trips || 0) > 0 || Boolean(state.data.settings?.track_business_mileage);
+  $("smWorkCard")?.classList.toggle("hidden", !showWork);
+  const midRow = $("smMidRow");
+  if (midRow) {
+    midRow.classList.toggle("lg:grid-cols-3", showWork);
+    midRow.classList.toggle("lg:grid-cols-2", !showWork);
+  }
   $("smWorkVal").textContent = fmtINR(wd.deduction_inr);
-  $("smWorkSub").textContent = `${wd.work_trips} Work trips · ${fmtDist(wd.work_km, 1)} @ ${fmtCostPerDist(wd.rate_per_km)}`;
+  $("smWorkSub").textContent = `${wd.work_trips} Work ${wd.work_trips === 1 ? "trip" : "trips"} · ${fmtDist(wd.work_km, 1)} @ ${fmtCostPerDist(wd.rate_per_km)}`;
 
   const dr = sm.efficiency_drift;
   $("smDriftVal").textContent = dr ? `${fmtEcon(dr.recent_3_avg_kml)} (${dr.delta_pct > 0 ? "+" : ""}${dr.delta_pct}%)` : "—";
   $("smDriftSub").textContent = dr
-    ? `vs ${fmtEcon(dr.baseline_kml)} · ${dr.status === "city_traffic_drag" ? "city traffic drag" : dr.status}${dr.avg_speed_kmh != null ? " (" + fmtSpeed(dr.avg_speed_kmh) + " avg)" : ""}`
+    ? `vs ${fmtEcon(dr.baseline_kml)}${dr.baseline_includes_recent ? " (incl. recent)" : ""} · ${dr.status === "city_traffic_drag" ? "city traffic drag" : dr.status}${dr.avg_speed_kmh != null ? " (" + fmtSpeed(dr.avg_speed_kmh) + " avg)" : ""}`
     : "Need ≥ 3 full cycles";
   const score = sm.driving_score_avg;
   if ($("smScoreVal")) { $("smScoreVal").textContent = score != null ? `${score}` : "—"; if (sm.driving_score_trips) $("smScoreVal").title = `Average across ${sm.driving_score_trips} trip(s) ≥1 km`; }
@@ -1024,7 +1049,7 @@ function renderSmart() {
       <td class="num whitespace-nowrap">${g.fills} (${fmtVol(g.total_liters, 1)})</td>
       <td class="num whitespace-nowrap">${fmtPricePerVol(g.avg_price_l)}</td>
       <td class="num text-ok font-medium whitespace-nowrap">${fmtEcon(g.avg_kml)}</td>
-      <td class="num font-semibold text-primary whitespace-nowrap">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
+      <td class="num font-semibold text-primary whitespace-nowrap">${g.cost_per_km != null ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
     </tr>`;
   }).join("") : `<tr><td colspan="5" class="text-center text-muted py-5">Log fill-ups with fuel grade to compare real ₹/km.</td></tr>`;
 
@@ -1046,10 +1071,12 @@ function renderSmart() {
       <div class="text-right tabular-nums shrink-0"><div class="text-primary font-semibold">${esc(m.est_due_date || "—")}</div><div class="text-[11px] text-muted">${m.est_days_left != null ? "~" + m.est_days_left + "d" : ""}</div></div>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No active service schedules yet.</div>';
 
-  const gfs = isPrivacyMode() ? [] : state.data.geofences || [];
-  $("smGeofenceList").innerHTML = gfs.length
-    ? gfs.map((g) => `<div class="smart-item-row"><span class="text-primary font-medium truncate">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button></div>`).join("")
-    : '<div class="text-muted py-2">No saved places yet.</div>';
+  const gfs = priv ? [] : state.data.geofences || [];
+  $("smGeofenceList").innerHTML = priv
+    ? '<div class="text-muted py-2">Hidden in Privacy Mode.</div>'
+    : gfs.length
+      ? gfs.map((g) => `<div class="smart-item-row"><span class="text-primary font-medium truncate">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button></div>`).join("")
+      : '<div class="text-muted py-2">No saved places yet.</div>';
   $("smGeofenceList").querySelectorAll("[data-del-gf]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit saved places.", "info");
     if (!confirm("Remove this saved place? (Recoverable from Trash)")) return;
@@ -1080,12 +1107,17 @@ function renderSmart() {
     </tr>`).join("");
 
   if (sm.heatmap) {
-    const pal = getChartPalette();
     $("smPeakHour").textContent = sm.heatmap.peak_hour != null ? `Peak ${String(sm.heatmap.peak_hour).padStart(2, "0")}:00` : "";
     $("smPeakDay").textContent = sm.heatmap.peak_day ? `Peak ${sm.heatmap.peak_day}` : "";
-    renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: pal.accent, borderRadius: 4 }], false, false, { y: " trips" });
-    renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: pal.ok, borderRadius: 5 }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
+    if ($("smHeatmapDetails")?.open) renderSmartHeatmaps(sm);
   }
+}
+
+function renderSmartHeatmaps(sm) {
+  if (!sm?.heatmap) return;
+  const pal = getChartPalette();
+  renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: pal.accent, borderRadius: 4 }], false, false, { y: " trips" });
+  renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: pal.ok, borderRadius: 5 }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
 }
 
 function renderFuel() {
@@ -2825,11 +2857,19 @@ function wireEvents() {
       btn.disabled = false;
     }
   };
+  $("smHeatmapDetails")?.addEventListener("toggle", () => {
+    if ($("smHeatmapDetails").open) renderSmartHeatmaps(state.data?.smart);
+  });
   $("geofenceForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real places.", "info");
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
-    if ($("gfName").value.trim().toLowerCase() === "home") return $("saveParkHomeBtn").click();
+    if ($("gfName").value.trim().toLowerCase() === "home") {
+      if ($("gfLat").value !== "" || $("gfLon").value !== "") {
+        showToast("Home must be confirmed from the live parked vehicle pin — opening preview.", "info");
+      }
+      return $("saveParkHomeBtn").click();
+    }
     const lat = $("gfLat").value !== "" ? $("gfLat").value : state.data?.latest?.lat;
     const lon = $("gfLon").value !== "" ? $("gfLon").value : state.data?.latest?.lon;
     if (lat == null || lon == null || lat === "" || lon === "") return showToast("Enter lat/lon manually.", "warning");

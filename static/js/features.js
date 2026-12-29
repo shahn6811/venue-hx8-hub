@@ -175,21 +175,29 @@ export function renderHomeSmartStrip(data) {
 
 export function renderSmartExtras(data) {
   const sm = data?.smart || {};
+  const isBluelink = sm.is_bluelink_vehicle !== false;
   const bf = sm.battery_forecast;
   const bfBox = $("smBatteryForecastBody");
   if (bfBox) {
-    if (!bf || bf.drop_pct_per_day == null) {
+    if (!isBluelink) {
+      bfBox.innerHTML = `<div class="text-xs text-muted">Primary Bluelink vehicle only.</div>`;
+    } else if (!bf || bf.drop_pct_per_day == null) {
       bfBox.innerHTML = `<div class="text-xs text-muted">Need at least one continuous parked span (≥ 6h) to calculate %/day discharge rate.</div>`;
     } else {
       const warnCls = bf.drop_pct_per_day > 2.8 ? "text-danger" : bf.drop_pct_per_day > 1.2 ? "text-warn" : "text-ok";
+      const badgeCls = bf.drop_pct_per_day > 2.8 ? "badge-danger" : bf.drop_pct_per_day > 1.2 ? "badge-warn" : "badge-ok";
+      const metaParts = [
+        bf.days_to_warning != null ? `Est. ~<strong>${bf.days_to_warning} days</strong> until ${bf.warning_threshold_pct}% threshold` : "No warning forecast",
+        `${bf.segments_analyzed} parked segment(s)`,
+      ];
+      if (bf.total_parked_hours) metaParts.push(`${bf.total_parked_hours}h total`);
+      if (bf.confidence && bf.confidence !== "none") metaParts.push(`${esc(bf.confidence)} conf.`);
       bfBox.innerHTML = `
         <div class="flex items-baseline justify-between gap-2">
           <div class="hero-num text-[26px] ${warnCls}">-${bf.drop_pct_per_day}% / day</div>
-          <span class="badge ${bf.drop_pct_per_day > 1.2 ? "badge-warn" : "badge-ok"}">${esc(bf.health_status)}</span>
+          <span class="badge ${badgeCls}">${esc(bf.health_status)}</span>
         </div>
-        <div class="text-xs text-muted mt-1.5 tabular-nums">
-          ${bf.days_to_warning != null ? `Est. ~<strong>${bf.days_to_warning} days</strong> until ${bf.warning_threshold_pct}% threshold` : "No warning forecast"} · ${bf.segments_analyzed} parked segment(s)
-        </div>`;
+        <div class="text-xs text-muted mt-1.5 tabular-nums">${metaParts.join(" · ")}</div>`;
     }
   }
 
@@ -200,10 +208,19 @@ export function renderSmartExtras(data) {
     if (!ch || !ch.total_classified_km) {
       chBox.innerHTML = `<div class="text-xs text-muted">Need timed trips with average speed to classify City vs Mixed vs Highway driving.</div>`;
     } else {
+      const isImp = state.unit === "imperial";
+      const modeLbl = (m) => {
+        if (!isImp) return m.label;
+        const mph = (v) => Math.round(Number(v) * 0.621371);
+        if (m.key === "city" && m.max_kmh != null) return `City (<${mph(m.max_kmh)} mph)`;
+        if (m.key === "mixed" && m.min_kmh != null && m.max_kmh != null) return `Mixed (${mph(m.min_kmh)}–${mph(m.max_kmh)} mph)`;
+        if (m.key === "highway" && m.min_kmh != null) return `Highway (≥${mph(m.min_kmh)} mph)`;
+        return m.label;
+      };
       chBox.innerHTML = modes.map((m) => `
         <div class="space-y-1 text-xs">
           <div class="flex justify-between tabular-nums">
-            <span class="text-primary font-medium">${esc(m.label)}</span>
+            <span class="text-primary font-medium">${esc(modeLbl(m))}</span>
             <span class="text-muted">${m.pct}% · ${fmtDist(m.distance_km, 0)}${m.avg_kml ? ` · ${fmtEcon(m.avg_kml)}` : ""}</span>
           </div>
           <div class="range-bar-track"><div class="range-bar-fill" style="width:${Math.min(100, m.pct)}%;background:${m.key === "highway" ? "var(--ok)" : m.key === "mixed" ? "var(--accent)" : "var(--warn)"}"></div></div>
