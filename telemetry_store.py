@@ -82,6 +82,20 @@ def classify_activity(row: Dict[str, Any]) -> str:
     return "parked"
 
 
+def same_parking_session(before, after):
+    """Reject gaps over 12 hours, movement and contradictory driving signals."""
+    for row in (before, after):
+        if row.get("activity") in ("driving", "idle") or classify_activity(row) in ("driving", "idle"):
+            return False
+        if row.get("activity") not in ("parked", "sleeping") and row.get("sleep_mode") != 1:
+            return False
+    start, end = (_parse_dt(r.get("vehicle_time")) for r in (before, after))
+    if not start or not end or not 0 <= (end - start).total_seconds() <= 43200:
+        return False
+    a, b = before.get("odometer_km"), after.get("odometer_km")
+    return a is not None and b is not None and abs(float(b) - float(a)) <= 0.5
+
+
 class _JourneyWrites:
     """Collect publication statements until the entire generation is ready."""
     def __init__(self):
@@ -1508,12 +1522,11 @@ class TelemetryStore:
         priced_km = sum(r["cycle_distance_km"] for r in priced)
 
         # Parked 12V drain tracking
-        sleep_streak_start = None
-        for idx in range(len(snapshots) - 1, -1, -1):
-            if snapshots[idx].get("sleep_mode") == 1:
-                sleep_streak_start = idx
-            else:
-                break
+        sleep_streak_start = len(snapshots) - 1 if snapshots else None
+        while sleep_streak_start and same_parking_session(
+            snapshots[sleep_streak_start - 1], snapshots[sleep_streak_start]
+        ):
+            sleep_streak_start -= 1
         parked_drain_pct = None
         parked_hours = None
         drain_per_day = None
@@ -1564,8 +1577,11 @@ class TelemetryStore:
             if latest.get("trunk_open") or latest.get("hood_open") or latest.get("sunroof_open"):
                 open_parts = [p for p, k in (("Trunk", "trunk_open"), ("Hood", "hood_open"), ("Sunroof", "sunroof_open")) if latest.get(k)]
                 alerts.append({"level": "warning", "title": "Panel Open", "detail": f"{', '.join(open_parts)} currently open."})
-            if latest.get("sleep_mode") == 1 and latest.get("all_locked") is False:
-                alerts.append({"level": "danger", "title": "Parked Unlocked", "detail": "Vehicle is sleeping with unlocked door(s)."})
+            parked = classify_activity(latest) in ("parked", "sleeping")
+            if parked and latest.get("any_window_open"):
+                alerts.append({"level": "warning", "title": "Window Open", "detail": "A window was open at the last parked reading."})
+            if parked and latest.get("all_locked") is False:
+                alerts.append({"level": "danger", "title": "Parked Unlocked", "detail": "Door locks reported unlocked at the last parked reading."})
             dust = latest.get("fine_dust_pm")
             if dust is not None and dust >= int(settings["high_dust_alert"]):
                 alerts.append({"level": "warning", "title": "High Cabin Fine Dust", "detail": f"PM reading {dust} (level {latest.get('fine_dust_level')}). Consider closing windows / enabling air purifier."})
@@ -1680,33 +1696,31 @@ class TelemetryStore:
                     "SELECT id, event_time, event_type, severity, message FROM events_log ORDER BY event_time DESC, id DESC LIMIT 120"
                 ).fetchall()
             ]
-            recent_points = [
-                dict(r) for r in conn.execute(
-                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, journey_id, point_source "
-                    "FROM location_points WHERE point_source='vehicle' AND datetime(location_time) <= datetime('now','+335 minutes') ORDER BY location_time DESC LIMIT 200"
-                ).fetchall()
-            ]
+            # Each source is already vehicle-only. Use the same newest trusted
+            # point everywhere, including restored stores with partial history.
+            cutoff = "datetime(location_time) <= datetime('now','+335 minutes')"
+            valid = "lat BETWEEN -90 AND 90 AND lon BETWEEN -180 AND 180"
+            fields = "location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh"
+            recent_points = [dict(r) for r in conn.execute(
+                f"SELECT {fields}, odometer_km, journey_id, point_source FROM location_points "
+                f"WHERE point_source='vehicle' AND {cutoff} AND {valid} ORDER BY location_time DESC LIMIT 200"
+            ).fetchall()]
             recent_points.reverse()
-
-            # Parking always uses vehicle evidence. Historical mixed points stay unclassified.
+            vehicle_fix = conn.execute(
+                f"SELECT {fields} FROM telemetry_snapshots WHERE {valid} AND {cutoff} "
+                "ORDER BY location_time DESC LIMIT 1"
+            ).fetchone()
+            snap_time = _parse_dt(vehicle_fix["location_time"]) if vehicle_fix else None
+            waypoint_time = _parse_dt(recent_points[-1]["location_time"]) if recent_points else None
+            if snap_time and (not waypoint_time or snap_time > waypoint_time):
+                recent_points.append(dict(vehicle_fix, point_source="vehicle"))
+            recent_points = recent_points[-200:]
             latest_snap = dict(all_snaps[-1]) if all_snaps else None
             if latest_snap is not None:
-                for key in ("lat", "lon", "alt_m", "heading_deg", "gps_speed_kmh", "location_time"):
-                    latest_snap[key] = None
-                vehicle_fix = conn.execute(
-                    "SELECT location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh "
-                    "FROM telemetry_snapshots WHERE location_time IS NOT NULL AND lat IS NOT NULL "
-                    "AND lon IS NOT NULL AND datetime(location_time) <= datetime('now','+335 minutes') ORDER BY location_time DESC LIMIT 1"
-                ).fetchone()
-                if vehicle_fix:
-                    latest_snap.update(dict(vehicle_fix))
-                    latest_snap["location_source"] = "vehicle"
-                    vf_dt = _parse_dt(vehicle_fix["location_time"])
-                    rp_dt = _parse_dt(recent_points[-1]["location_time"]) if recent_points else None
-                    if not recent_points or (vf_dt and rp_dt and vf_dt > rp_dt):
-                        vf = dict(vehicle_fix)
-                        vf["point_source"] = "vehicle"
-                        recent_points.append(vf)
+                fix = recent_points[-1] if recent_points else {}
+                for key in fields.split(", "):
+                    latest_snap[key] = fix.get(key)
+                latest_snap["location_source"] = "vehicle" if fix else None
 
             analytics = self._compute_analytics(conn, all_snaps, journeys, refuels, settings, tank_capacity_override=tank_capacity_override)
             vehicle_meta = self._get_meta(conn, "vehicle_meta", {

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import math
 from typing import Any, Dict, List, Optional
 
+from telemetry_store import same_parking_session
 from time_utils import FMT, IST, parse_dt as _parse_dt
 
 
@@ -148,9 +149,19 @@ def compute_smart_insights(
         if (rem_l is not None and real_avg_kml)
         else None
     )
+    # Date estimates require recent evidence, independent of the lifetime
+    # velocity used by other reports.
+    recent = [(dt, km) for dt, km in odo_points if now - timedelta(days=90) <= dt <= now]
+    vehicle_dt = _parse_dt(latest.get("vehicle_time")) if latest else None
+    veh_reading_recent = vehicle_dt and now - timedelta(days=1) <= vehicle_dt <= now
+    recent_rate = None
+    if len(recent) >= 3 and recent[-1][0] >= now - timedelta(days=7):
+        days = (recent[-1][0] - recent[0][0]).total_seconds() / 86400
+        if days >= 7 and all(b[1] >= a[1] for a, b in zip(recent, recent[1:])):
+            recent_rate = (recent[-1][1] - recent[0][1]) / days
     days_to_refuel = (
-        round(km_to_reserve / avg_km_per_day, 1)
-        if (km_to_reserve is not None and avg_km_per_day and avg_km_per_day > 0)
+        round(km_to_reserve / recent_rate, 1)
+        if km_to_reserve is not None and recent_rate and recent_rate > 0 and veh_reading_recent
         else None
     )
     pred_refuel_date = (
@@ -332,11 +343,11 @@ def compute_smart_insights(
             [s for s in snaps if _parse_dt(s.get("vehicle_time"))],
             key=lambda s: _parse_dt(s.get("vehicle_time")),
         )
-        for s in reversed(ordered_snaps):
-            if s.get("activity") in ("parked", "sleeping") or s.get("sleep_mode") == 1:
-                parked_since = s.get("vehicle_time")
-            else:
-                break
+        if ordered_snaps:
+            first = len(ordered_snaps) - 1
+            while first and same_parking_session(ordered_snaps[first - 1], ordered_snaps[first]):
+                first -= 1
+            parked_since = ordered_snaps[first]["vehicle_time"]
         if parked_since:
             pdt = _parse_dt(parked_since)
             if pdt:
@@ -426,7 +437,7 @@ def compute_smart_insights(
     curr_batt = latest.get("battery_12v_pct") if (latest and is_bluelink_vehicle) else None
     if is_bluelink_vehicle:
         sorted_snaps = sorted(
-            [s for s in snaps if s.get("battery_12v_pct") is not None and _parse_dt(s.get("vehicle_time"))],
+            [s for s in snaps if _parse_dt(s.get("vehicle_time"))],
             key=lambda s: _parse_dt(s.get("vehicle_time")),
         )
         seg_start = None
@@ -434,7 +445,7 @@ def compute_smart_insights(
 
         def _flush_seg(start_s, end_s):
             nonlocal total_parked_hours
-            if start_s is None or end_s is None or end_s is start_s:
+            if start_s is None or end_s is None or end_s is start_s or start_s.get("battery_12v_pct") is None or end_s.get("battery_12v_pct") is None:
                 return
             t0, t1 = _parse_dt(start_s.get("vehicle_time")), _parse_dt(end_s.get("vehicle_time"))
             hours = (t1 - t0).total_seconds() / 3600.0 if (t0 and t1) else 0.0
@@ -447,8 +458,7 @@ def compute_smart_insights(
             parked = s.get("sleep_mode") == 1 or s.get("activity") in ("parked", "sleeping")
             if parked:
                 if seg_start is not None and prev_s is not None:
-                    o0, o1 = prev_s.get("odometer_km"), s.get("odometer_km")
-                    if o0 is not None and o1 is not None and abs(float(o1) - float(o0)) > 0.5:
+                    if not same_parking_session(prev_s, s):
                         _flush_seg(seg_start, prev_s)
                         seg_start = s
                         prev_s = s
@@ -469,6 +479,8 @@ def compute_smart_insights(
         days_to_warn = round(max(0.0, (float(curr_batt) - low_12v_thresh) / avg_drop_day), 1)
     if not is_bluelink_vehicle:
         batt_health = "Primary Bluelink vehicle only"
+    elif curr_batt is not None and curr_batt <= low_12v_thresh:
+        batt_health = "Low charge"
     elif avg_drop_day is None:
         batt_health = "Need ≥6h parked span"
     elif avg_drop_day <= 1.2:

@@ -233,6 +233,7 @@
         <!-- Auto-Detected Refuel Draft Confirmation Banner -->
         <div id="draftRefuelsBanner" class="hidden space-y-2 no-print"></div>
 
+        <div id="homeNonPrimaryNote" class="hidden card px-4 py-2.5 text-xs text-secondary" style="border-color:var(--border-accent);background:var(--accent-soft)"></div>
         <!-- Active Vehicle Alerts -->
         <div id="alertsStrip" class="hidden space-y-2"></div>
 
@@ -245,7 +246,6 @@
             <div class="text-xs text-primary"><strong>Could not load vehicle telemetry.</strong> Check your connection and retry.</div>
             <button id="homeRetryBtn" type="button" class="btn btn-primary btn-sm">Retry</button>
           </div>
-          <div id="homeNonPrimaryNote" class="hidden card px-4 py-2.5 text-xs text-secondary" style="border-color:var(--border-accent);background:var(--accent-soft)"></div>
           <!-- 2-Tap Real-World Quick Action Strip -->
           <div class="quick-strip no-print">
             <button id="quickAddFuelBtn" type="button" class="btn btn-primary btn-sm">
@@ -1850,12 +1850,13 @@
         <!-- Secondary Auto-Prefilled Fields Collapsed -->
         <details class="pump-accordion pump-accordion-stack">
           <summary class="text-muted">More details (odometer, station, weather, notes)</summary>
-          <div class="grid grid-cols-2 gap-2.5 pump-accordion-body"><div><label for="refuelOdo" class="text-muted block mb-1">Odometer (km)</label><input id="refuelOdo" type="number" min="0" step="0.1" required class="app-input tabular-nums" /></div><div><label for="refuelTime" class="text-muted block mb-1">Date/Time</label><input id="refuelTime" class="app-input tabular-nums" /></div></div>
+          <div class="grid grid-cols-2 gap-2.5 pump-accordion-body"><div><label for="refuelOdo" class="text-muted block mb-1">Odometer (km)</label><input id="refuelOdo" type="number" min="0" step="0.1" required class="app-input tabular-nums" /></div><div><label for="refuelTime" class="text-muted block mb-1">Date/Time (IST)</label><input id="refuelTime" class="app-input tabular-nums" /></div></div>
           <div class="grid grid-cols-2 gap-2.5"><div><label for="refuelPrice" class="text-muted block mb-1">Price/L ₹</label><input id="refuelPrice" type="number" min="0" step="0.01" class="app-input tabular-nums" /></div><div><label for="refuelDiscount" class="text-muted block mb-1">Discount ₹</label><input id="refuelDiscount" type="number" min="0" step="0.01" value="0" class="app-input tabular-nums" /></div></div>
           <label for="refuelMissed" class="flex items-center gap-2 cursor-pointer text-primary py-1"><input id="refuelMissed" type="checkbox" /><span>Missed previous fill-up</span></label>
           <div class="grid grid-cols-2 gap-2.5"><input id="refuelStation" placeholder="Station" class="app-input" /><input id="refuelCity" placeholder="City" class="app-input" /></div>
+          <p id="refuelFixNote" class="text-muted"></p>
           <div class="grid grid-cols-2 gap-2.5"><input id="refuelLat" type="number" step="any" placeholder="Lat" class="app-input tabular-nums" /><input id="refuelLon" type="number" step="any" placeholder="Lon" class="app-input tabular-nums" /></div>
-          <div class="flex justify-between items-center gap-2" style="padding-top:2px"><span class="text-muted">Weather</span><button id="fetchWeatherBtn" type="button" class="btn btn-sm">Auto-Fetch</button></div>
+          <div class="flex justify-between items-center gap-2" style="padding-top:2px"><span class="text-muted">Weather</span><button id="fetchWeatherBtn" type="button" class="btn btn-sm">Check weather</button></div>
           <div class="grid grid-cols-2 gap-2.5"><input id="refuelWeatherTemp" type="number" step="0.1" placeholder="°C" class="app-input tabular-nums" /><input id="refuelWeatherDesc" placeholder="Condition" class="app-input" /></div>
           <textarea id="refuelNotes" rows="2" placeholder="Notes…" class="app-input"></textarea>
         </details>
@@ -1891,8 +1892,8 @@
           <div><label for="tripEndName" class="text-muted block mb-1">To</label><input id="tripEndName" placeholder="End" class="app-input" /></div>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
-          <div><label for="tripStartTime" class="text-muted block mb-1">Start Time</label><input id="tripStartTime" type="datetime-local" step="60" class="app-input tabular-nums" /></div>
-          <div><label for="tripEndTime" class="text-muted block mb-1">End Time</label><input id="tripEndTime" type="datetime-local" step="60" class="app-input tabular-nums" /></div>
+          <div><label for="tripStartTime" class="text-muted block mb-1">Start Time (IST)</label><input id="tripStartTime" type="datetime-local" step="60" class="app-input tabular-nums" /></div>
+          <div><label for="tripEndTime" class="text-muted block mb-1">End Time (IST)</label><input id="tripEndTime" type="datetime-local" step="60" class="app-input tabular-nums" /></div>
         </div>
         <div class="grid grid-cols-3 gap-2">
           <div><label for="tripDistKm" class="text-muted block mb-1">Dist (km)</label><input id="tripDistKm" type="number" min="0" step="0.1" required placeholder="0.0" class="app-input tabular-nums" /></div>

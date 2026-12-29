@@ -565,6 +565,7 @@ class FuelioStore:
                         total_c = partial_cost + (r.get("effective_cost_inr") or 0.0)
                         if dist > 0 and total_l > 0:
                             r["computed_kml"] = round(dist / total_l, 2)
+                            r["cycle_start_time"] = prev_full["event_time"]
                             r["cycle_distance_km"] = round(dist, 1)
                             r["cycle_liters"] = round(total_l, 2)
                             r["cycle_cost_inr"] = round(total_c, 2)
@@ -714,7 +715,7 @@ class FuelioStore:
             return round(latest_price_l / weighted_avg_kml, 2)
         return None
 
-    def get_fuelio_payload(self, period: str = "all", vehicle_id: Optional[int] = None, latest_odo_km: Optional[float] = None) -> Dict[str, Any]:
+    def get_fuelio_payload(self, period: str = "all", vehicle_id: Optional[int] = None, latest_odo_km: Optional[float] = None, latest_odo_time: Optional[str] = None) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
             vehicles = [dict(r) for r in conn.execute("SELECT * FROM vehicles ORDER BY id ASC").fetchall()]
             cost_categories = [dict(r) for r in conn.execute("SELECT * FROM cost_categories ORDER BY priority ASC, id ASC").fetchall()]
@@ -952,10 +953,15 @@ class FuelioStore:
             yir_trips = [t for t in trips if t["start_time"].startswith(yir_year)]
             yir_timed_trips = [t for t in yir_trips if t.get("status") != "recovered" and t.get("source") != "recovered"]
             yir_costs = [c for c in costs if c["event_time"].startswith(yir_year) and not c["is_income"]]
-            yir_effs = [r["computed_kml"] for r in yir_fills if r.get("computed_kml")]
-            yir_cycles = [r for r in yir_fills if r.get("computed_kml") is not None and r.get("cycle_distance_km") and r.get("cycle_liters")]
+            yir_cycles = [r for r in yir_fills if r.get("computed_kml") is not None
+                          and r.get("cycle_distance_km") and r.get("cycle_liters")
+                          and (r.get("cycle_start_time") or "").startswith(yir_year)]
+            yir_effs = [r["computed_kml"] for r in yir_cycles]
             yir_cycle_l = sum(r["cycle_liters"] for r in yir_cycles)
-            yir_avg_kml = round(sum(r["cycle_distance_km"] for r in yir_cycles) / yir_cycle_l, 2) if yir_cycle_l > 0 else weighted_avg_kml
+            yir_avg_kml = round(sum(r["cycle_distance_km"] for r in yir_cycles) / yir_cycle_l, 2) if yir_cycle_l else None
+            year_odo = [r["odometer_km"] for r in yir_fills if r.get("odometer_km") is not None]
+            if latest_odo_km is not None and latest_odo_time and latest_odo_time.startswith(yir_year):
+                year_odo.append(latest_odo_km)
             yir_prices = [r["price_per_l"] for r in yir_fills if r.get("price_per_l")]
             longest_trip = max(yir_trips, key=lambda x: x["distance_km"], default=None)
             top_station = visited_stations[0]["name"] if visited_stations else None
@@ -969,7 +975,7 @@ class FuelioStore:
                 "trip_count": len(yir_trips),
                 "trip_distance_km": round(sum(t["distance_km"] for t in yir_trips), 1),
                 "trip_duration_min": round(sum(t["duration_min"] for t in yir_timed_trips), 1),
-                "odo_distance_km": span_km,
+                "odo_distance_km": round(max(year_odo) - min(year_odo), 1) if len(year_odo) >= 2 else None,
                 "avg_kml": yir_avg_kml,
                 "best_kml": round(max(yir_effs), 2) if yir_effs else None,
                 "worst_kml": round(min(yir_effs), 2) if yir_effs else None,

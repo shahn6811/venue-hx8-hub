@@ -1,4 +1,4 @@
-import { state, esc, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, relativeAge } from "./core.js";
+import { state, esc, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, relativeAge, parseIstMs } from "./core.js";
 import { isPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 
@@ -100,6 +100,19 @@ export function stopPlayback() {
   if (btn) btn.textContent = "Play";
 }
 
+export function overviewSegments(points) {
+  const segments = [];
+  let previous;
+  for (const point of points) {
+    const gap = previous ? parseIstMs(point.location_time) - parseIstMs(previous.location_time) : NaN;
+    if (!point.journey_id || point.journey_id !== previous?.journey_id || !(gap > 0 && gap <= 30 * 60000))
+      segments.push([]);
+    segments[segments.length - 1].push(point);
+    previous = point;
+  }
+  return segments;
+}
+
 export function renderOverviewMap(points) {
   const metaEl = document.getElementById("miniMapMeta");
   const overlay = document.getElementById("overviewMapOverlay");
@@ -150,15 +163,21 @@ export function renderOverviewMap(points) {
   if (!map) return;
   const layer = layers.overview;
   const last = points[points.length - 1];
-  const first = points[0];
-  const sig = `${points.length}|${first.location_time}|${last.location_time}|${last.lat}|${last.lon}|${last.point_source || ""}`;
+  const sig = JSON.stringify(points.map(p=>[p.location_time,p.lat,p.lon,p.journey_id,p.point_source]));
   const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "Unknown source";
   if (metaEl) metaEl.textContent = `${source} · ${relativeAge(last.location_time)}`;
   if (sig === lastOverviewSig) return;
   lastOverviewSig = sig;
   layer.clearLayers();
   const lls = points.map((p) => [p.lat, p.lon]);
-  if (lls.length >= 2) L.polyline(lls, { color: "#6366f1", weight: 3.5, opacity: 0.9 }).addTo(layer);
+  for (const segment of overviewSegments(points)) {
+    if (segment.length > 1) {
+      L.polyline(segment.map(p=>[p.lat,p.lon]), {color:"#6366f1",weight:3.5,opacity:0.9}).addTo(layer);
+    } else if (segment[0] !== last) {
+      const p = segment[0];
+      L.circleMarker([p.lat,p.lon], {radius:3,color:"#6366f1"}).bindPopup(esc(p.location_time)).addTo(layer);
+    }
+  }
   L.circleMarker([last.lat, last.lon], { radius: 6.5, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
     .bindPopup(`${source} GPS: ${esc(last.location_time)}`).addTo(layer);
   if (lls.length >= 2) {
