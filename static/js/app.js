@@ -715,12 +715,12 @@ function renderSmart() {
     $("smRefuelDays").textContent = dtr != null ? `~${dtr} days` : "—";
     $("smRefuelDays").className = "hero-num text-[28px] text-primary";
   }
-  $("smRefuelSub").textContent = rc.predicted_refuel_date ? `Reserve by ${rc.predicted_refuel_date} · ${fmtDist(sm.avg_km_per_day, 1)}/d` : "—";
+  $("smRefuelSub").textContent = rc.predicted_refuel_date ? `Reserve by ${rc.predicted_refuel_date} · ${fmtDist(sm.avg_km_per_day, 1)}/d${sm.velocity_basis_days ? ` (${sm.velocity_basis_days}d basis)` : ""}` : "Need ≥3d odometer history";
 
   const pk = sm.parking;
   $("smParkState").textContent = pk ? (pk.geofence && !isPrivacyMode() ? `At ${pk.geofence}` : pk.is_parked ? "Parked" : "Moving") : "No GPS";
   const lockTxt = pk ? (pk.locked === false ? "Unlocked" : (pk.locked === true ? "Locked" : "Lock unknown")) : "—";
-  $("smParkSub").textContent = pk && !isPrivacyMode() ? `${stalePin(pk) ? "Stale" : "Vehicle GPS"} · ${relativeAge(pk.location_time)} · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}` : "—";
+  $("smParkSub").textContent = pk && !isPrivacyMode() ? `${pk.is_parked && pk.parked_duration_min != null ? `Parked ${fmtDur(pk.parked_duration_min)} · ` : ""}${stalePin(pk) ? "Stale" : "Vehicle GPS"} · ${relativeAge(pk.location_time)} · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}` : "—";
   $("smParkMapLink").textContent = stalePin(pk) ? "Review last vehicle location" : "Vehicle location →";
   $("smParkMapLink").classList.toggle("hidden", !pk || isPrivacyMode());
   if (pk && !isPrivacyMode()) $("smParkMapLink").href = pk.google_maps_url;
@@ -752,7 +752,7 @@ function renderSmart() {
   $("smBudgetBar").style.width = `${hasLimit ? Math.min(100, bg.used_pct || 0) : 0}%`;
   $("smBudgetBar").style.background = bg.used_pct >= 100 ? "var(--danger)" : bg.used_pct >= 80 ? "var(--warn)" : "";
   const overProj = hasLimit && Number(bg.projected_inr || 0) > Number(bg.budget_inr);
-  $("smBudgetProj").textContent = `Projected: ${fmtINR(bg.projected_inr ?? 0)}${overProj ? " (over budget)" : ""}`;
+  $("smBudgetProj").textContent = bg.projected_inr == null ? "Early month — projecting after day 5" : `Projected: ${fmtINR(bg.projected_inr)}${bg.early_month ? " (early est.)" : ""}${overProj ? " (over budget)" : ""}`;
   $("smBudgetProj").className = overProj ? "text-danger font-medium" : "";
   const projMarker = $("smBudgetProjMarker");
   if (projMarker) {
@@ -776,7 +776,7 @@ function renderSmart() {
     ? `vs ${fmtEcon(dr.baseline_kml)} · ${dr.status === "city_traffic_drag" ? "city traffic drag" : dr.status}${dr.avg_speed_kmh != null ? " (" + fmtSpeed(dr.avg_speed_kmh) + " avg)" : ""}`
     : "Need ≥ 3 full cycles";
   const score = sm.driving_score_avg;
-  if ($("smScoreVal")) $("smScoreVal").textContent = score != null ? `${score}` : "—";
+  if ($("smScoreVal")) { $("smScoreVal").textContent = score != null ? `${score}` : "—"; if (sm.driving_score_trips) $("smScoreVal").title = `Average across ${sm.driving_score_trips} trip(s) ≥1 km`; }
   const sRing = $("smScoreRing");
   if (sRing) {
     const sp = score != null ? Math.max(0, Math.min(100, score)) : 0;
@@ -799,9 +799,9 @@ function renderSmart() {
     return `
     <tr>
       <td class="font-semibold text-primary">
-        <span class="flex items-center gap-2">${esc(g.fuel_type)}${tag}</span>
+        <span class="flex items-center gap-2 whitespace-nowrap">${esc(g.fuel_type)}${tag}</span>
       </td>
-      <td class="num">${g.fills} (${fmtVol(g.total_liters, 1)})</td>
+      <td class="num whitespace-nowrap">${g.fills} (${fmtVol(g.total_liters, 1)})</td>
       <td class="num">${fmtPricePerVol(g.avg_price_l)}</td>
       <td class="num text-ok font-medium">${fmtEcon(g.avg_kml)}</td>
       <td class="num font-semibold text-primary">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
