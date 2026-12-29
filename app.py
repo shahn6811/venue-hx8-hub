@@ -641,7 +641,11 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     live_status = poller.get_status()
     payload["poller"].update(live_status)
     latest_odo = payload["latest"].get("odometer_km") if payload.get("latest") else None
-    fuelio_data = fuelio.get_fuelio_payload(period=period, vehicle_id=vehicle_id, latest_odo_km=latest_odo if primary and primary["id"] == vehicle_id else None)
+    fuelio_data = fuelio.get_fuelio_payload(
+        period=period, vehicle_id=vehicle_id,
+        latest_odo_km=latest_odo if primary and primary["id"] == vehicle_id else None,
+        latest_odo_time=(payload.get("latest") or {}).get("vehicle_time"),
+    )
     payload["active_vehicle_id"] = vehicle_id
     payload["active_period"] = period
     payload["fuelio"] = fuelio_data
@@ -951,7 +955,10 @@ def api_dashboard():
     period = request.args.get("period", "all")
     vid_raw = request.args.get("vehicle_id") or ""
     vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
-    return jsonify(_build_dashboard(limit=limit, period=period, vehicle_id=vid))
+    dashboard = _build_dashboard(limit=limit, period=period, vehicle_id=vid)
+    if vid is not None and not any(v["id"] == vid for v in dashboard["fuelio"]["vehicles"]):
+        return jsonify(error="Vehicle unavailable. Select a listed vehicle."), 404
+    return jsonify(dashboard)
 
 
 @app.get("/api/snapshots")

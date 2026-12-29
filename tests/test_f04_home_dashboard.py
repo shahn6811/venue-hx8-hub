@@ -156,3 +156,87 @@ def test_f04_recent_points_appends_newer_snapshot_fix(tmp_path, monkeypatch):
     assert j["latest"]["location_time"] == "2026-12-26 11:00:00"
     assert j["recent_points"][-1]["location_time"] == "2026-12-26 11:00:00"
     assert j["recent_points"][-1]["lat"] == 19.12
+
+
+def test_home_alerts_parking_and_vehicle_fix(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from time_utils import IST
+    store, client = _wire_temp_app(tmp_path, monkeypatch)
+    now = datetime.now(IST)
+
+    def stamp(minutes):
+        return (now - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+    for age, km, pct in [(600, 500, 79), (90, 700, 70), (10, 700, 70)]:
+        store.record_snapshot(dict(vehicle_time=stamp(age), fetched_at=stamp(age), source="cached",
+                                   sleep_mode=int(age != 10), ignition1=0, doors_ok=True, all_locked=False,
+                                   any_window_open=True, battery_12v_pct=pct, odometer_km=km))
+    with store._connect() as db:
+        db.execute("UPDATE telemetry_snapshots SET lat=14,lon=58,location_time=?", (stamp(90),))
+        for age, source in [(3, "vehicle"), (1, "unknown"), (-90, "vehicle")]:
+            db.execute("INSERT INTO location_points(location_time,lat,lon,point_source) VALUES (?,15,59,?)",
+                       (stamp(age), source))
+    data = client.get("/api/dashboard").get_json()
+    assert data["latest"]["location_time"] == data["recent_points"][-1]["location_time"] == stamp(3)
+    assert data["smart"]["parking"]["location_time"] == stamp(3)
+    assert data["smart"]["parking"]["parked_since"] == stamp(90)
+    assert data["analytics"]["parked_drain_pct"] == 0
+    assert data["smart"]["battery_forecast"]["health_status"] == "Low charge"
+    assert {"Window Open", "Parked Unlocked", "12V Battery Low"} <= {
+        a["title"] for a in data["analytics"]["alerts"]}
+    assert client.get("/api/dashboard?vehicle_id=999").status_code == 404
+
+
+def test_home_year_and_net_cost(tmp_path, monkeypatch):
+    from datetime import datetime
+    from time_utils import IST
+    store, client = _wire_temp_app(tmp_path, monkeypatch)
+    year = datetime.now(IST).year
+
+    def fill(day, odo):
+        with store._connect() as db:
+            db.execute("""INSERT INTO refuel_events(vehicle_id,event_time,odometer_km,full_tank,
+                       liters_actual,price_per_l,cost_inr,source) VALUES (1,?,?,1,20,90,1800,'manual')""",
+                       (day, odo))
+
+    def annual():
+        return client.get("/api/dashboard").get_json()["fuelio"]["year_in_review"]
+
+    fill(f"{year-1}-11-01 00:00:00", 100)
+    fill(f"{year-1}-12-01 00:00:00", 300)
+    assert annual()["avg_kml"] is None
+    assert annual()["odo_distance_km"] is None
+    fill(f"{year}-01-01 00:00:00", 500)
+    assert annual()["avg_kml"] is None
+    fill(f"{year}-01-02 00:00:00", 800)
+    assert annual()["avg_kml"] == 15
+    assert annual()["odo_distance_km"] == 300
+    assert client.post("/api/costs", json=dict(title="Income", vehicle_id=1, amount=100, is_income=True)).status_code == 201
+    stats = client.get("/api/dashboard").get_json()["fuelio"]["stats"]
+    assert stats["tco_per_km"] < stats["fuel_cost_per_km"]
+
+
+def test_home_park_gap_and_prediction_quality():
+    from smart_analytics import compute_smart_insights
+    from telemetry_store import same_parking_session
+    from datetime import datetime, timedelta
+    from time_utils import IST
+    now = datetime.now(IST)
+
+    def day(n):
+        return (now - timedelta(days=n)).strftime("%Y-%m-%d %H:%M:%S")
+
+    parked = dict(activity="parked", vehicle_time=day(2), odometer_km=100)
+    assert not same_parking_session(parked, dict(parked, vehicle_time=day(1)))
+    dash = dict(latest=dict(vehicle_time=day(0), odometer_km=800, fuel_pct=50),
+                fuelio=dict(stats=dict(weighted_avg_kml=10), refuels=[]))
+
+    def estimate(days):
+        dash["fuelio"]["refuels"] = [dict(event_time=day(n), odometer_km=400+i*200)
+                                      for i, n in enumerate(days)]
+        return compute_smart_insights(dash, [])["range_comparison"]["days_to_refuel"]
+
+    assert estimate([600, 300]) is None
+    assert estimate([20, 10]) > 0
+    dash["latest"]["vehicle_time"] = day(3)
+    assert estimate([20, 10]) is None

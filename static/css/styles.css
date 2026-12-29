@@ -785,13 +785,20 @@ section[id^="tab-"]:not(.hidden) {
 }
 @media (max-width: 767px) {
   .quick-strip {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
   }
-  .quick-strip::-webkit-scrollbar { display: none; }
+  .quick-strip:has([href="/phone-gps"][hidden]) { grid-template-columns: repeat(6, minmax(0,1fr)); }
+  .quick-strip:has([href="/phone-gps"][hidden]) > button { grid-column: span 2; }
+  .quick-strip:has([href="/phone-gps"][hidden]) > button:nth-child(n+4) { grid-column: span 3; }
+  .quick-strip .btn { min-height: 44px; padding: 6px; white-space: normal; line-height: 1.25; }
+  .quick-strip #quickParkMapsBtn { grid-column: 1 / -1; }
+  #vehicleSelect, #tab-overview select { min-height: 44px; max-width: 100%; }
+  #vehicleSelect { max-width: 112px; }
+  #mobileSync { min-height: 44px; white-space: normal; }
+  #kpiEcon { white-space: nowrap; font-size: clamp(16px, 5vw, 22px); }
+  #kpiEconSub { max-width: 46%; }
   .quick-strip > * { flex-shrink: 0; }
 }
 .hero-card {
