@@ -13,6 +13,7 @@ Centralized SQLite manager:
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -35,6 +36,7 @@ from config import (
 )
 
 from time_utils import IST
+from scripts.recovery import publish, check_files, tables, digest_json
 logger = logging.getLogger("venue_hub")
 
 SOFT_DELETE_TABLES = {
@@ -134,6 +136,33 @@ class _ClosingSQLiteConnection(sqlite3.Connection):
             return super().__exit__(exc_type, exc_val, exc_tb)
         finally:
             self.close()
+
+
+def preflight(path):
+    """Run before either store can initialize or import data."""
+    if os.environ.get("VERCEL") and not is_turso_enabled():
+        raise RuntimeError("Persistent Turso storage is required on Vercel")
+    if is_turso_enabled():
+        with connect_sqlite(path) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='app_meta'").fetchone():
+                row = db.execute("SELECT value FROM app_meta WHERE key='db_schema_rev'").fetchone()
+                if row and int(str(row[0]).strip('"').split('.')[0]) > SCHEMA_VERSION:
+                    raise RuntimeError("Unsupported future cloud schema")
+        return
+    if not path.exists() or not path.stat().st_size:
+        return
+    with closing(sqlite3.connect(path)) as db:
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("Database integrity check failed")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("Unsupported future database version")
+        if version < SCHEMA_VERSION:
+            target = path.parent / "backups" / "pre_migration" / f"startup_{time.time_ns()}.db"
+            online_sqlite_backup(path, target)
+            with closing(sqlite3.connect(target)) as backup:
+                if backup.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Invalid pre-migration copy")
 
 
 def connect_sqlite(db_path: Path, timeout: float = 20.0):
@@ -328,7 +357,9 @@ class DatabaseManager:
                     current_v = int(conn.execute("PRAGMA user_version").fetchone()[0])
 
             if self.integrity_status not in ("ok", "turso-managed"):
-                logger.error("SQLite quick_check reported issue: %s", self.integrity_status)
+                raise RuntimeError("Database integrity check failed")
+            if current_v > SCHEMA_VERSION:
+                raise RuntimeError("Unsupported future database version")
 
             if not is_turso_enabled() and current_v < SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
                 ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
@@ -337,7 +368,7 @@ class DatabaseManager:
                     online_sqlite_backup(self.db_path, pre_bak)
                     logger.info("Pre-migration backup saved: %s", pre_bak.name)
                 except Exception as exc:
-                    logger.warning("Pre-migration backup failed: %s", exc)
+                    raise RuntimeError("Pre-migration backup failed") from exc
 
             with self.connect() as conn:
                 # New v3/v4 tables (idempotent)
@@ -406,7 +437,7 @@ class DatabaseManager:
             total = int(conn.execute("SELECT COUNT(*) FROM file_blobs").fetchone()[0])
             rows = conn.execute(
                 "SELECT filename, kind, mime_type, original_name, size_bytes, sha256, data, created_at "
-                "FROM file_blobs ORDER BY created_at ASC LIMIT ? OFFSET ?",
+                "FROM file_blobs ORDER BY created_at ASC, filename ASC LIMIT ? OFFSET ?",
                 (lim, off),
             ).fetchall()
         items = []
@@ -421,6 +452,16 @@ class DatabaseManager:
         safe = Path(filename).name
         with self._lock, self.connect() as conn:
             return conn.execute("DELETE FROM file_blobs WHERE filename = ?", (safe,)).rowcount > 0
+
+    def discard_unlinked_upload(self, name, folder):
+        # UUID names are never reused. On uncertain commits, leave bytes alone
+        # until both metadata tables confirm there is no owner (including Trash).
+        with self._lock, self.connect() as conn:
+            unused = ("NOT EXISTS(SELECT 1 FROM documents WHERE filename=?) AND "
+                      "NOT EXISTS(SELECT 1 FROM attachments WHERE filename=?)")
+            if conn.execute("SELECT " + unused, (name, name)).fetchone()[0]:
+                conn.execute("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name))
+                (folder / name).unlink(missing_ok=True)
 
     def is_file_active(self, kind: str, filename: str) -> bool:
         safe = Path(filename).name
@@ -444,7 +485,7 @@ class DatabaseManager:
                 total += int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
         return total
 
-    def list_trash_summary(self, per_table_limit: int = 100) -> Dict[str, Any]:
+    def list_trash_summary(self, per_table_limit: int = 100, offset: int = 0) -> Dict[str, Any]:
         lim = max(1, min(500, int(per_table_limit)))
         items: List[Dict[str, Any]] = []
         total = 0
@@ -455,11 +496,11 @@ class DatabaseManager:
                     continue
                 cnt = int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
                 total += cnt
-                if cnt > lim:
+                if cnt > lim + offset:
                     truncated = True
                 rows = conn.execute(
-                    f"SELECT * FROM {tbl} WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?",
-                    (lim,),
+                    f"SELECT * FROM {tbl} WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?",
+                    (lim, offset),
                 ).fetchall()
                 for r in rows:
                     d = dict(r)
@@ -526,9 +567,13 @@ class DatabaseManager:
                     (f"DELETE FROM {table} WHERE id=? AND deleted_at IS NOT NULL", (item_id,)),
                 ]
                 if att_rows:
-                    stmts.append(("DELETE FROM attachments WHERE target_type=? AND target_id=?", (target_type, item_id)))
+                    # A zero-row parent DELETE is successful SQL on Turso. Guard the
+                    # next statement inside the batch, before any other mutation.
+                    stmts.append(("DELETE FROM attachments WHERE changes()=1 AND target_type=? AND target_id=?", (target_type, item_id)))
                 for name in dict.fromkeys(att_names):
-                    stmts.append(("DELETE FROM file_blobs WHERE filename=? AND " + unused, (name, name, name)))
+                    stmts.append((f"DELETE FROM file_blobs WHERE filename=? AND {unused} "
+                                  f"AND NOT EXISTS (SELECT 1 FROM {table} WHERE id=?)",
+                                  (name, name, name, item_id)))
                 if hasattr(conn, "execute_batch") and len(stmts) > 1:
                     deleted = conn.execute_batch(stmts)[0]["affected_row_count"] > 0
                 else:
@@ -560,31 +605,62 @@ class DatabaseManager:
             return
         try:
             dst_dir = Path(raw_dir)
-            if dst_dir.exists() and dst_dir.is_dir():
-                tmp = dst_dir / f".{src_file.name}.tmp"
-                shutil.copy2(src_file, tmp)
-                tmp.replace(dst_dir / src_file.name)
-                logger.info("Copied backup off-machine: %s", src_file.name)
-        except Exception as exc:
-            logger.warning("Off-machine backup copy failed: %s", exc)
+            if not dst_dir.is_dir():
+                raise OSError("Backup destination unavailable")
+            destination = dst_dir / src_file.name
+            digest = _sha256_file(src_file)
+            if destination.exists() and _sha256_file(destination) == digest:
+                return
+            with tempfile.TemporaryDirectory(dir=dst_dir) as tmp:
+                stage = Path(tmp) / src_file.name
+                shutil.copy2(src_file, stage)
+                if _sha256_file(stage) != digest:
+                    raise IOError("Backup copy mismatch")
+                stage.replace(destination)
+        except OSError:
+            logger.warning("Off-machine backup copy failed. Will retry.")
+
+    @staticmethod
+    def _valid_backup(path):
+        try:
+            if not path.exists() or not path.stat().st_size:
+                return False
+            if path.suffix == ".zip":
+                with zipfile.ZipFile(path) as archive:
+                    return "manifest.json" in archive.namelist() and "telemetry.db" in archive.namelist() and archive.testzip() is None
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?immutable=1", uri=True)) as db:
+                return "app_meta" in tables(db) and db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        except (sqlite3.Error, OSError, zipfile.BadZipFile):
+            return False
+
+    def _rotate(self, target, pattern, keep, build):
+        with self._lock:
+            try:
+                created = not self._valid_backup(target)
+                if created:
+                    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                        stage = Path(tmp) / target.name
+                        build(stage)
+                        if not self._valid_backup(stage):
+                            raise ValueError("Backup validation failed")
+                        stage.replace(target)
+                copies = sorted(target.parent.glob(pattern), reverse=True)
+                for path in copies[:max(keep, 1)]:
+                    self._copy_off_machine(path)
+                for old in copies[max(keep, 1):]:
+                    old.unlink(missing_ok=True)
+                return str(target) if created else None
+            except Exception as exc:
+                logger.warning("Backup failed (%s). Will retry.", type(exc).__name__)
+                return None
 
     def maybe_daily_backup(self, keep_days: int = 30) -> Optional[str]:
         if is_turso_enabled():
             return None
         self.backups_daily_dir.mkdir(parents=True, exist_ok=True)
         target = self.backups_daily_dir / f"telemetry_{datetime.now(IST).strftime('%Y-%m-%d')}.db"
-        if target.exists():
-            return None
-        try:
-            online_sqlite_backup(self.db_path, target)
-            for old in sorted(self.backups_daily_dir.glob("telemetry_*.db"), reverse=True)[keep_days:]:
-                old.unlink(missing_ok=True)
-            self._copy_off_machine(target)
-            logger.info("Daily SQLite backup created: %s", target.name)
-            return str(target)
-        except Exception as exc:
-            logger.warning("Daily backup failed: %s", exc)
-            return None
+        return self._rotate(target, "telemetry_*.db", keep_days,
+                            lambda dest: online_sqlite_backup(self.db_path, dest))
 
     def maybe_weekly_zip_backup(self, keep_weeks: int = 12) -> Optional[str]:
         if is_turso_enabled():
@@ -593,24 +669,15 @@ class DatabaseManager:
         now = datetime.now(IST)
         y, w, _ = now.isocalendar()
         target = self.backups_weekly_dir / f"venue_full_{y}-W{w:02d}.zip"
-        if target.exists():
-            return None
-        try:
-            self.build_full_zip_backup(target)
-            for old in sorted(self.backups_weekly_dir.glob("venue_full_*.zip"), reverse=True)[keep_weeks:]:
-                old.unlink(missing_ok=True)
-            self._copy_off_machine(target)
-            logger.info("Weekly full ZIP backup created: %s", target.name)
-            return str(target)
-        except Exception as exc:
-            logger.warning("Weekly ZIP backup failed: %s", exc)
-            return None
+        return self._rotate(target, "venue_full_*.zip", keep_weeks, self.build_full_zip_backup)
 
     def build_full_zip_backup(self, dest_zip: Path) -> Path:
         dest_zip.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with self._lock, tempfile.TemporaryDirectory() as tmpdir:
             tmp_db = Path(tmpdir) / "telemetry.db"
             online_sqlite_backup(self.db_path, tmp_db)
+            with closing(sqlite3.connect(tmp_db)) as snapshot:
+                check_files(snapshot, self.data_dir)
             checksums: Dict[str, str] = {"telemetry.db": _sha256_file(tmp_db)}
             with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.write(tmp_db, arcname="telemetry.db")
@@ -618,7 +685,7 @@ class DatabaseManager:
                     if not folder.exists():
                         continue
                     for fp in folder.iterdir():
-                        if fp.is_file():
+                        if fp.is_file() and not fp.is_symlink():
                             arc = f"{prefix}/{fp.name}"
                             zf.write(fp, arcname=arc)
                             checksums[arc] = _sha256_file(fp)
@@ -630,6 +697,10 @@ class DatabaseManager:
                     "sha256": checksums,
                 }
                 zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+            with zipfile.ZipFile(dest_zip) as archive:
+                sizes = [item.file_size for item in archive.infolist()]
+                if max(sizes) > 200 * 1024**2 or sum(sizes) > 500 * 1024**2 or dest_zip.stat().st_size > 510 * 1024**2:
+                    raise ValueError("Backup exceeds ZIP limits. Use the full JSON export.")
         return dest_zip
 
     def verify_and_restore_zip(self, zip_path: Path, require_manifest: bool = True) -> Dict[str, Any]:
@@ -687,52 +758,64 @@ class DatabaseManager:
             finally:
                 chk_conn.close()
 
-            # Back up current live DB safely first and restore under shared DB lock
-            self.backups_premig_dir.mkdir(parents=True, exist_ok=True)
-            ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S")
+            if not manifest_p.exists() or manifest.get("app") != "Venue HX8 Hub" or not (
+                    0 < int(manifest.get("schema_version", 0)) <= SCHEMA_VERSION):
+                raise ValueError("Incompatible backup manifest")
+            with closing(sqlite3.connect(restored_db)) as check_db:
+                if not {"telemetry_snapshots", "refuel_events"} <= tables(check_db):
+                    raise ValueError("Missing required Venue tables")
+            preflight(restored_db)
+
+            # Migrate and rebuild away from live data. Put the files inside
+            # the SQLite image so one transactional backup publishes both.
+            from telemetry_store import TelemetryStore
+            from fuelio_store import FuelioStore
+            staged_store = TelemetryStore(restored_db, recovery=True)
+            FuelioStore(restored_db)
+            staged = DatabaseManager(restored_db)
+            with staged.connect() as db:
+                check_files(db, extract_dir, embed=True)
+            staged_store.rebuild_journeys()
+            ts = datetime.now(IST).strftime("%Y%m%d_%H%M%S_%f")
             safety = self.backups_premig_dir / f"telemetry_before_restore_{ts}.db"
             with self._lock:
                 online_sqlite_backup(self.db_path, safety)
-                online_sqlite_backup(restored_db, self.db_path)
-                for folder_name, target_dir in (("uploads", self.uploads_dir), ("documents", self.documents_dir)):
-                    src_f = extract_dir / folder_name
-                    if not src_f.exists():
-                        continue
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                    for fp in src_f.iterdir():
-                        if fp.is_file():
-                            tmp_dst = target_dir / f".{fp.name}.tmp"
-                            shutil.copy2(fp, tmp_dst)
-                            tmp_dst.replace(target_dir / fp.name)
-                self.run_integrity_and_migrations()
+                publish(restored_db, self.db_path)
             logger.info("Backup restored successfully; safety backup at %s", safety.name)
             return {"ok": True, "safety_backup": safety.name}
 
     def export_full_backup_json(self) -> Dict[str, Any]:
-        """Lossless export of all tables (except file_blobs, which export via /api/export/blobs)."""
-        tables_data: Dict[str, Dict[str, Any]] = {}
-        row_counts: Dict[str, int] = {}
+        """Capture metadata and records in one transaction. Files are addressed by digest."""
+        tables_data, row_counts = {}, {}
+        catalog = ("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL "
+                   "AND name NOT LIKE 'sqlite_%' ORDER BY type DESC,name")
         with self._lock, self.connect() as conn:
-            objs = conn.execute(
-                "SELECT type, name, sql FROM sqlite_master "
-                "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
-                "ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
-            ).fetchall()
-            ddl = [{"type": o["type"], "name": o["name"], "sql": o["sql"]} for o in objs]
-            rev_row = conn.execute("SELECT value FROM app_meta WHERE key = 'db_schema_rev'").fetchone() if any(o["type"] == "table" and o["name"] == "app_meta" for o in objs) else None
-            schema_rev = str(rev_row["value"]).strip('"') if rev_row and rev_row["value"] is not None else str(self.schema_version)
-            for o in objs:
-                if o["type"] != "table":
-                    continue
-                tbl = o["name"]
-                if tbl == "file_blobs":
-                    blob_cnt = int(conn.execute('SELECT COUNT(*) FROM "file_blobs"').fetchone()[0])
-                    row_counts[tbl] = blob_cnt
-                    continue
-                rows = conn.execute(f'SELECT * FROM "{tbl}"').fetchall()
-                cols = list(rows[0].keys()) if rows else [
-                    r["name"] for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
-                ]
+            remote = hasattr(conn, "execute_batch")
+            if not remote:
+                conn.execute("BEGIN")
+            ddl = [dict(row) for row in conn.execute(catalog).fetchall()]
+            names = [o["name"] for o in ddl if o["type"] == "table" and o["name"] != "file_blobs"]
+            queries = [catalog, "SELECT name,seq FROM sqlite_sequence",
+                       "SELECT filename,kind,mime_type,original_name,size_bytes,sha256,created_at "
+                       "FROM file_blobs ORDER BY filename"]
+            queries += ['SELECT * FROM "' + t.replace('"', '""') + '"' for t in names]
+            if remote:
+                results = conn.execute_batch([(q, ()) for q in queries])
+                def cursors():
+                    for result in results:
+                        cursor = conn.cursor()
+                        cursor._populate(result)
+                        yield cursor
+                batch = cursors()
+            else:
+                batch = (conn.execute(q) for q in queries)
+            if [dict(row) for row in next(batch).fetchall()] != ddl:
+                raise ValueError("Schema changed during backup. Retry.")
+            sequences = {r[0]: r[1] for r in next(batch).fetchall()}
+            inventory = [dict(r) for r in next(batch).fetchall()]
+            for tbl, cursor in zip(names, batch):
+                cols = [d[0] for d in cursor.description]
+                rows = cursor.fetchall()
                 serial_rows = []
                 for r in rows:
                     vals = []
@@ -746,9 +829,31 @@ class DatabaseManager:
                     serial_rows.append(vals)
                 tables_data[tbl] = {"columns": cols, "rows": serial_rows}
                 row_counts[tbl] = len(serial_rows)
-        canonical = json.dumps(tables_data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        digest = hashlib.sha256(canonical).hexdigest()
-        return {
+            indexed = {item["filename"]: item for item in inventory}
+            for table, kind, folder in (("documents", "document", self.documents_dir),
+                                        ("attachments", "upload", self.uploads_dir)):
+                group = tables_data.get(table)
+                if not group:
+                    continue
+                for row in group["rows"]:
+                    record = dict(zip(group["columns"], row))
+                    name = record.get("filename")
+                    if not name or name in indexed:
+                        continue
+                    path = folder / name
+                    if remote or Path(name).name != name or not path.is_file() or path.is_symlink():
+                        raise ValueError("Missing attachment")
+                    indexed[name] = dict(filename=name, kind=kind, original_name=record.get("original_name"),
+                                         mime_type=record.get("mime_type"), size_bytes=path.stat().st_size,
+                                         sha256=_sha256_file(path), created_at=record.get("created_at", ""))
+            inventory = sorted(indexed.values(), key=lambda item: item["filename"])
+            row_counts["file_blobs"] = len(inventory)
+        meta = tables_data.get("app_meta", {})
+        schema_rev = next((str(r[1]).strip('"') for r in meta.get("rows", []) if r[0] == "db_schema_rev"),
+                          str(self.schema_version))
+        payload = {
+            "files": inventory,
+            "sequences": sequences,
             "format": "venue-hx8-full-backup-v1",
             "app": "Venue HX8 Hub",
             "app_version": APP_VERSION,
@@ -756,16 +861,66 @@ class DatabaseManager:
             "schema_rev": schema_rev,
             "created_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
             "storage": "turso" if is_turso_enabled() else "sqlite",
-            "sha256_tables": digest,
+            "sha256_tables": digest_json(tables_data),
             "row_counts": row_counts,
             "ddl": ddl,
             "tables": tables_data,
         }
 
+        payload["manifest_sha256"] = digest_json(payload)
+        return payload
+
+    def stream_backup(self, payload):
+        """A missing or changed file aborts the stream before the JSON closing delimiter."""
+        import base64
+        yield b'{"backup":'
+        buffer = bytearray()
+        for part in json.JSONEncoder(ensure_ascii=False).iterencode(payload):
+            buffer.extend(part.encode())
+            if len(buffer) >= 65536:
+                yield bytes(buffer)
+                buffer.clear()
+        yield bytes(buffer)
+        yield b',"items":['
+        chunk = 192 * 1024  # multiple of three for concatenated base64
+        for index, item in enumerate(payload["files"]):
+            name, size = item["filename"], item["size_bytes"]
+            if index:
+                yield b','
+            yield json.dumps(item).encode()[:-1] + b',"data_b64":"'
+            digest = hashlib.sha256()
+            with self.connect() as conn:
+                for offset in range(0, size, chunk):
+                    row = conn.execute("SELECT substr(data,?,?) FROM file_blobs WHERE filename=? AND sha256=?",
+                                       (offset + 1, chunk, name, item["sha256"])).fetchone()
+                    if row:
+                        data = bytes(row[0])
+                    elif not is_turso_enabled() and Path(name).name == name:
+                        folder = self.documents_dir if item["kind"] == "document" else self.uploads_dir
+                        with (folder / name).open("rb") as fh:
+                            fh.seek(offset)
+                            data = fh.read(chunk)
+                    else:
+                        raise ValueError("File changed during backup")
+                    if len(data) != min(size - offset, chunk):
+                        raise ValueError("File size changed during backup")
+                    digest.update(data)
+                    yield base64.b64encode(data)
+            if digest.hexdigest() != item["sha256"]:
+                raise ValueError("File digest changed during backup")
+            yield b'"}'
+        yield b']}'
+
+    def _verified_at(self):
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM app_meta WHERE key='backup_verified_at'").fetchone()
+            return row[0] if row else None
+
     def get_backup_summary(self) -> Dict[str, Any]:
         if is_turso_enabled():
             return {
                 "storage": "turso",
+                "verified_at": self._verified_at(),
                 "daily_count": 0,
                 "latest_daily": None,
                 "weekly_count": 0,

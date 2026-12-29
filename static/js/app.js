@@ -13,6 +13,7 @@ import { renderGuidePage, wireGuideEvents } from "./guide.js";
 let currentRoutePoints = [];
 let currentTripSnaps = [];
 let demoMode = false;
+let lastRealDashboard = null;
 let sessionGeneration = 0;
 let pollRequest = null;
 function changeMode(demo) {
@@ -136,6 +137,7 @@ function applyPrivacyMaskToDom() {
 }
 
 function enterDemoMode() {
+if (!demoMode && state.data) lastRealDashboard = state.data;
   if (dashboardAbort) dashboardAbort.abort();
   dashboardSeq += 1;
   changeMode(true);
@@ -150,7 +152,16 @@ function exitDemoMode() {
   changeMode(false);
   $("demoRibbon")?.classList.add("hidden");
   hideBanner();
-  fetchDashboard();
+  state.calcSeeded = false;
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("demo")) {
+      url.searchParams.delete("demo");
+      window.history.replaceState({}, "", url.pathname + (url.search || "") + url.hash);
+    }
+  } catch {}
+  if (lastRealDashboard) { applyDashboard(lastRealDashboard, true, false); }
+  fetchDashboard(true);
 }
 
 function switchTab(tab) {
@@ -889,17 +900,17 @@ function renderSmart() {
       : g.sample_status === "tie"
         ? '<span class="badge badge-accent">Tie (±3%)</span>'
         : g.sample_status === "insufficient"
-          ? '<span class="badge">Need ≥2</span>'
+          ? `<span class="badge" title="Needs ≥2 measured full-tank cycles (measured: ${g.cycles_measured || 0})">Need ≥2 cycles</span>`
           : "";
     return `
     <tr>
       <td class="font-semibold text-primary">
-        <span class="flex items-center gap-2 whitespace-nowrap">${esc(g.fuel_type)}${tag}</span>
+        <span class="flex items-center gap-1.5 whitespace-nowrap">${esc(g.fuel_type)}${tag}</span>
       </td>
       <td class="num whitespace-nowrap">${g.fills} (${fmtVol(g.total_liters, 1)})</td>
-      <td class="num">${fmtPricePerVol(g.avg_price_l)}</td>
-      <td class="num text-ok font-medium">${fmtEcon(g.avg_kml)}</td>
-      <td class="num font-semibold text-primary">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
+      <td class="num whitespace-nowrap">${fmtPricePerVol(g.avg_price_l)}</td>
+      <td class="num text-ok font-medium whitespace-nowrap">${fmtEcon(g.avg_kml)}</td>
+      <td class="num font-semibold text-primary whitespace-nowrap">${g.cost_per_km ? fmtCostPerDist(g.cost_per_km) : "—"}</td>
     </tr>`;
   }).join("") : `<tr><td colspan="5" class="text-center text-muted py-5">Log fill-ups with fuel grade to compare real ₹/km.</td></tr>`;
 
@@ -1604,6 +1615,14 @@ function renderReports() {
   ].map(([l, v]) => `<div class="rounded-xl p-3" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.10)"><div class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">${esc(l)}</div><div class="text-base font-semibold text-white tabular-nums mt-0.5">${esc(v)}</div></div>`).join("");
   const bk = state.data.backups || {};
   $("backupStatusSummary").textContent = bk.storage === "turso" ? `Schema v${bk.schema_version} · Storage: Turso Cloud (${bk.integrity})` : `Schema v${bk.schema_version} · Integrity: ${bk.integrity} · DB: ${(bk.db_size_bytes / 1024).toFixed(1)} KB · Daily: ${bk.daily_count} · Weekly ZIP: ${bk.weekly_count}`;
+  if (bk.storage === "turso") {
+    const verified = Date.parse(bk.verified_at);
+    const late = !Number.isFinite(verified) || Date.now() - verified > 8 * 86400000;
+    $("backupStatusSummary").textContent += Number.isFinite(verified)
+      ? ` · Last verified restore and archive ${new Date(verified).toLocaleString()}${late ? " · Overdue" : ""}`
+      : " · No verified restore recorded";
+    $("backupStatusSummary").classList.toggle("text-amber-500", late);
+  }
   runMultiCalc();
   $("eventsTimeline").innerHTML = (state.data.events || []).map((ev) => `
     <div class="card-subtle px-3 py-2">
@@ -1739,60 +1758,98 @@ function openRefuelModal(row = null, isDraft = false) {
   setTimeout(() => $("refuelCost")?.focus(), 40);
 }
 
-async function openTrash() {
+let trashOrigin, trashGeneration = 0, trashBusy = false;
+
+function closeTrash() {
+  trashGeneration++;
+  $("trashModal").classList.add("hidden");
+  trashOrigin?.focus();
+}
+
+async function openTrash(offset = 0) {
   if (demoMode) return showToast("Exit Demo Mode to inspect Trash.", "info");
-  let j;
-  try {
-    const r = await fetch("/api/trash");
-    if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-    if (!r.ok) { showToast(`Could not load Trash (HTTP ${r.status}).`, "warning"); return; }
-    j = await r.json();
-  } catch {
-    showToast("Network error while loading Trash.", "danger");
-    return;
+  const modal = $("trashModal"), list = $("trashList"), more = $("trashMore");
+  if (modal.classList.contains("hidden")) {
+    trashOrigin = document.activeElement === $("drawerTrashBtn") || !document.activeElement.offsetWidth
+      ? $("mobileMoreBtn") : document.activeElement;
+    list.replaceChildren();
+    more.classList.add("hidden");
+    $("trashCount").textContent = "Loading…";
+    modal.classList.remove("hidden");
+    $("closeTrashBtn").focus();
   }
-  $("trashList").innerHTML = (j.items || []).length ? j.items.map((it) => `
-    <div class="card-subtle px-3 py-2.5 flex justify-between items-center gap-2">
-      <div class="min-w-0"><div class="font-medium text-primary truncate">${esc(it.label)}</div><div class="text-[11px] text-muted tabular-nums">${esc(it.table)} · deleted ${esc(it.deleted_at)}</div></div>
-      <div class="flex items-center gap-1 shrink-0">
-        <button type="button" data-restore="${esc(it.table)}:${it.id}" class="btn btn-ok btn-sm">Restore</button>
-        <button type="button" data-purge="${esc(it.table)}:${it.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Purge</button>
-      </div>
-    </div>`).join("") : '<div class="text-muted text-center py-8">Trash is empty.</div>';
-  $("trashList").querySelectorAll("[data-restore]").forEach((b) => b.onclick = async () => {
-    if (b.disabled) return;
-    b.disabled = true;
-    const [table, id] = b.dataset.restore.split(":");
-    try {
-      const rr = await fetch("/api/trash/restore", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table, id: Number(id) }) });
-      if (rr.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-      const rj = await rr.json().catch(() => ({}));
-      if (rr.ok && rj.dashboard) { applyDashboard(rj.dashboard); openTrash(); showToast("Item restored.", "success"); }
-      else showToast(rj.error || `Restore failed (HTTP ${rr.status}).`, "warning");
-    } catch {
-      showToast("Network error while restoring item.", "danger");
-    } finally {
-      b.disabled = false;
+  const generation = ++trashGeneration;
+  more.disabled = true;
+  try {
+    const response = await fetch(`/api/trash?offset=${offset}`);
+    if (response.status === 401) return location.assign("/login");
+    if (!response.ok) throw new Error();
+    const page = await response.json();
+    if (generation !== trashGeneration) return;
+    if (!offset) list.replaceChildren();
+    const seen = new Set(Array.from(list.querySelectorAll("[data-restore]"), b => b.dataset.restore));
+    let first;
+    for (const item of page.items) {
+      const key = `${item.table}:${item.id}`;
+      if (seen.has(key)) continue;
+      const row = document.createElement("div");
+      row.className = "card-subtle px-3 py-2.5 space-y-2";
+      const identity = `${item.table.replaceAll("_", " ")} #${item.id}`;
+      row.innerHTML = `<div class="font-medium text-primary" style="overflow-wrap:anywhere">${esc(item.label)}</div>
+        <div class="text-muted">${esc(identity)} · Deleted ${esc(item.deleted_at)}</div>
+        <div class="flex gap-2"><button type="button" class="btn btn-ok" style="min-height:44px" data-restore="${esc(key)}">Restore</button>
+        <button type="button" class="btn btn-ghost-danger" style="min-height:44px" data-purge="${esc(key)}">Purge</button></div>`;
+      list.append(row);
+      first ||= row;
+      for (const button of row.querySelectorAll("button")) {
+        const purge = button.hasAttribute("data-purge");
+        button.setAttribute("aria-label", `${button.textContent} ${item.label} · ${identity}`);
+        button.onclick = async () => {
+          if (trashBusy) return;
+          if (purge && !confirm(`Permanently delete “${item.label}” (${identity})? This cannot be undone.`)) return;
+          trashBusy = true;
+          more.disabled = true;
+          const current = trashGeneration;
+          list.querySelectorAll("button").forEach(b => b.disabled = true);
+          try {
+            const r = await fetch(purge ? "/api/trash/purge" : "/api/trash/restore", {
+              method:"POST", headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({table:item.table, id:item.id})
+            });
+            if (r.status === 401) return location.assign("/login");
+            const data = await r.json();
+            if (!r.ok) throw new Error(data.error || "Change failed");
+            if (data.dashboard) applyDashboard(data.dashboard);
+            else fetchDashboard();
+            showToast(purge ? "Item permanently deleted." : "Item restored.", "success");
+          } catch {
+            showToast("Could not confirm the change. Check Trash before retrying.", "warning");
+          } finally {
+            trashBusy = false;
+            if (current === trashGeneration) {
+              $("closeTrashBtn").focus();
+              await openTrash();
+            }
+          }
+        };
+      }
     }
-  });
-  $("trashList").querySelectorAll("[data-purge]").forEach((b) => b.onclick = async () => {
-    if (!confirm("Permanently delete this item? This cannot be undone.")) return;
-    if (b.disabled) return;
-    b.disabled = true;
-    const [table, id] = b.dataset.purge.split(":");
-    try {
-      const rr = await fetch("/api/trash/purge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ table, id: Number(id) }) });
-      if (rr.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-      const err = await rr.json().catch(() => ({}));
-      if (rr.ok) { fetchDashboard(); openTrash(); showToast("Item permanently deleted.", "info"); }
-      else showToast(err.error || "Purge failed.", "danger");
-    } catch {
-      showToast("Network error while purging item.", "danger");
-    } finally {
-      b.disabled = false;
-    }
-  });
-  $("trashModal").classList.remove("hidden");
+    if (!page.total) list.textContent = "Trash is empty.";
+    $("trashCount").textContent = `· ${list.querySelectorAll("[data-restore]").length} of ${page.total}`;
+    more.textContent = "Load more";
+    more.classList.toggle("hidden", !page.truncated);
+    more.onclick = () => openTrash(offset + 100);
+    if (offset && first) first.querySelector("button").focus();
+  } catch {
+    if (generation !== trashGeneration) return;
+    list.replaceChildren();
+    $("trashCount").textContent = "Unavailable";
+    more.classList.remove("hidden");
+    more.textContent = "Retry";
+    more.onclick = () => openTrash();
+  } finally {
+    if (generation === trashGeneration) more.disabled = false;
+  }
 }
 
 function openCmd() {
@@ -1812,7 +1869,7 @@ async function runCmdSearch(q) {
     { label: "Add Fill-Up", act: () => openRefuelModal(null) },
     { label: "Open Car Life Timeline", act: () => switchTab("timeline") },
     { label: "Open Digital Glovebox", act: () => switchTab("vault") },
-    ...($("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : ["json","blobs"].map(type => ({label:"Download "+type.toUpperCase(),act:()=>location.assign("/api/export/"+type)}))),
+    ...($("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : [{label:"Download full JSON with files",act:()=>location.assign("/api/export/json")}]),
   ];
   let html = "";
   if (q.trim() && !demoMode) {
@@ -1853,7 +1910,7 @@ function applyDashboard(payload, fromRead = false, sample = false) {
   if (!demoMode && payload.active_vehicle_id != null) state.vehicleId = String(payload.active_vehicle_id);
   if (state.data?.feature_flags?.external_location !== payload.feature_flags?.external_location) clearLocationMaps();
   document.documentElement.classList.toggle("location-private", isPrivacyMode());
-  state.data = payload;
+  state.data = payload; if (!sample) lastRealDashboard = payload;
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
     link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
   });
@@ -2935,6 +2992,7 @@ function wireEvents() {
       const r = await fetch("/api/backup/restore", { method: "POST", body: fd });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (r.ok && j.reload) return location.reload();
       if (r.ok && j.dashboard) { $("restoreZipFile").value = ""; applyDashboard(j.dashboard); showToast(`Restored! Safety backup: ${j.safety_backup}`, "success"); }
       else showToast(j.error || `Restore failed (HTTP ${r.status}).`, "danger");
     } catch {
@@ -2942,8 +3000,8 @@ function wireEvents() {
     } finally { btn.disabled = false; }
   };
 
-  $("openTrashBtn").onclick = openTrash;
-  $("closeTrashBtn").onclick = () => $("trashModal").classList.add("hidden");
+  $("openTrashBtn").onclick = () => openTrash();
+  $("closeTrashBtn").onclick = closeTrash;
   $("openCmdBtn").onclick = openCmd;
   $("openCmdBtnTop").onclick = openCmd;
   $("closeCmdBtn").onclick = () => $("cmdModal").classList.add("hidden");
@@ -2995,6 +3053,16 @@ function wireEvents() {
         e.preventDefault();
         const cancel = $("wakeConfirmCancelBtn"), proceed = $("wakeConfirmProceedBtn");
         (document.activeElement === cancel && !proceed.disabled ? proceed : cancel).focus();
+      }
+      return;
+    }
+    if (!$("trashModal").classList.contains("hidden")) {
+      if (e.key === "Escape") closeTrash();
+      if (e.key === "Tab") {
+        const buttons = [...$("trashModal").querySelectorAll("button:enabled")].filter(b => b.offsetWidth);
+        const index = buttons.indexOf(document.activeElement);
+        e.preventDefault();
+        buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
       }
       return;
     }

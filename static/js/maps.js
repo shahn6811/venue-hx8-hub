@@ -4,20 +4,40 @@ import { icon } from "./icons.js";
 
 const maps = {};
 const layers = {};
+const observers = {};
+const lastViews = {};
 let playbackTimer = null;
 let playbackMarker = null;
 
 let routeVersion = 0;
 export const onlineMaps = () => !isPrivacyMode() && state.data?.feature_flags?.external_location === true;
+function refitMap(key) {
+  const map = maps[key];
+  if (!map) return;
+  const el = map.getContainer();
+  if (!el || el.offsetWidth === 0 || el.offsetHeight === 0) return;
+  map.invalidateSize({ animate: false });
+  const v = lastViews[key];
+  if (v?.bounds?.length >= 2) {
+    map.fitBounds(v.bounds, v.options || { padding: [25, 25], maxZoom: 14, animate: false });
+  } else if (v?.center) {
+    map.setView(v.center, v.zoom ?? 13, { animate: false });
+  }
+}
 export function clearLocationMaps() {
   routeVersion++;
   stopPlayback();
   playbackMarker = null;
+  for (const key of Object.keys(observers)) {
+    observers[key].disconnect();
+    delete observers[key];
+  }
   for (const key of Object.keys(maps)) {
     const el = maps[key].getContainer();
     maps[key].remove();
     delete maps[key];
     delete layers[key];
+    delete lastViews[key];
     el.textContent = isPrivacyMode() ? "Location hidden in privacy mode" : "";
   }
 }
@@ -38,12 +58,33 @@ export function ensureMap(key, elId) {
     }).addTo(maps[key]);
     else maps[key].attributionControl.addAttribution("Local view · online maps off");
     layers[key] = L.layerGroup().addTo(maps[key]);
+    if (typeof ResizeObserver !== "undefined") {
+      let wasHidden = el.offsetWidth === 0 || el.offsetHeight === 0;
+      const ro = new ResizeObserver(() => {
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        if (w === 0 || h === 0) {
+          wasHidden = true;
+          return;
+        }
+        if (wasHidden) {
+          wasHidden = false;
+          refitMap(key);
+        } else {
+          maps[key]?.invalidateSize({ animate: false });
+        }
+      });
+      ro.observe(el);
+      observers[key] = ro;
+    }
   }
   return maps[key];
 }
 
 export function invalidateMap(key) {
-  if (maps[key]) setTimeout(() => maps[key]?.invalidateSize(), 120);
+  if (!maps[key]) return;
+  requestAnimationFrame(() => refitMap(key));
+  setTimeout(() => refitMap(key), 180);
 }
 
 export function stopPlayback() {
@@ -100,8 +141,14 @@ export function renderOverviewMap(points) {
   const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "Unknown source";
   L.circleMarker([last.lat, last.lon], { radius: 6.5, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
     .bindPopup(isPrivacyMode() ? "Last GPS (masked)" : `${source} GPS: ${esc(last.location_time)}`).addTo(layer);
-  if (lls.length >= 2) map.fitBounds(lls, { padding: [22, 22], maxZoom: 15 });
-  else map.setView([last.lat, last.lon], 13);
+  if (lls.length >= 2) {
+    lastViews.overview = { bounds: lls, options: { padding: [22, 22], maxZoom: 15, animate: false } };
+    map.fitBounds(lls, lastViews.overview.options);
+  } else {
+    lastViews.overview = { center: [last.lat, last.lon], zoom: 13 };
+    map.setView([last.lat, last.lon], 13, { animate: false });
+  }
+  invalidateMap("overview");
   if (metaEl) metaEl.textContent = isPrivacyMode() ? "GPS masked" : `${source} · ${relativeAge(last.location_time)}`;
 }
 
@@ -150,7 +197,9 @@ export function renderFuelMap(refuels) {
       .bindPopup(isPrivacyMode() ? "<strong>Fuel Station (masked)</strong>" : `<strong>${esc(r.station || r.event_time)}</strong><br/>₹${r.effective_cost_inr ?? r.cost_inr} · ${r.liters_actual} L · ₹${r.price_per_l}/L`)
       .addTo(layer);
   });
-  map.fitBounds(lls, { padding: [30, 30], maxZoom: 14 });
+  lastViews.fuel = { bounds: lls, options: { padding: [30, 30], maxZoom: 14, animate: false } };
+  map.fitBounds(lls, lastViews.fuel.options);
+  invalidateMap("fuel");
 }
 
 export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoords = []) {
@@ -188,8 +237,14 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
     L.circleMarker(c, { radius: 6, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
       .bindPopup(isPrivacyMode() ? "Vehicle Location (masked)" : `Vehicle GPS · ${esc(relativeAge(latest.location_time || latest.vehicle_time))}`).addTo(layer);
   }
-  if (lls.length >= 2) map.fitBounds(lls, { padding: [25, 25], maxZoom: 14 });
-  else if (lls.length === 1) map.setView(lls[0], 13);
+  if (lls.length >= 2) {
+    lastViews.stations = { bounds: lls, options: { padding: [25, 25], maxZoom: 14, animate: false } };
+    map.fitBounds(lls, lastViews.stations.options);
+  } else if (lls.length === 1) {
+    lastViews.stations = { center: lls[0], zoom: 13 };
+    map.setView(lls[0], 13, { animate: false });
+  }
+  invalidateMap("stations");
 }
 
 export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {

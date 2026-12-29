@@ -9,6 +9,6 @@ def test_backup_controls(cloud):
         html=render_template('index.html',cloud_storage=cloud)
     for target in ['/api/backup/zip','/api/export/db','restoreZipBtn','restoreZipFile']:
         assert (target in html) != cloud
-    assert ('/api/export/blobs' in html)==cloud
+    assert '/api/export/blobs' not in html and 'Full JSON with files' in html
     assert '/api/export/json' in html
     assert all(x in html for x in ['tagValue','tagSnippet','fastagCopyUrlBtn'])
