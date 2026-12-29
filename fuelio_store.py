@@ -1310,8 +1310,8 @@ class FuelioStore:
                         vehicle_id=?, event_time=?, odometer_km=?, fuel_before_pct=?, fuel_after_pct=?,
                         added_pct=?, liters_actual=?, cost_inr=?, price_per_l=?, discount=?,
                         full_tank=?, missed_prev=?, fuel_type=?, lat=?, lon=?, city=?,
-                        station=?, notes=?, weather_temp_c=?, weather_desc=?, status='confirmed'
-                    WHERE id=? AND deleted_at IS NULL
+                        station=?, notes=?, weather_temp_c=?, weather_desc=?, status='confirmed', edit_revision=edit_revision+1
+                    WHERE id=? AND deleted_at IS NULL AND edit_revision=COALESCE(?,edit_revision)
                     """,
                     (
                         eff_vid, event_time, odo, eff_fb, eff_fa,
@@ -1321,12 +1321,12 @@ class FuelioStore:
                         round(price, 2) if price is not None else None,
                         round(discount, 2),
                         full_tank, missed_prev, f_type, lat, lon, city,
-                        station, notes, w_temp, w_desc, refuel_id,
+                        station, notes, w_temp, w_desc, refuel_id, payload.get("edit_revision"),
                     ),
                     attachment=attachment, target_id=refuel_id,
                 )
                 if not cur.rowcount:
-                    raise LookupError("Refuel record not found.")
+                    raise sqlite3.IntegrityError("Stale refuel revision")
                 rid = refuel_id
             else:
                 eff_vid = vid if vid is not None else 1
@@ -1404,14 +1404,17 @@ class FuelioStore:
                 raise ValueError("Invalid category_id.")
             if cost_id is not None:
                 eff_vid = vid if vid is not None else (existing["vehicle_id"] or 1)
-                conn.execute(
+                cur = write_once(conn, operation,
                     """
                     UPDATE costs SET vehicle_id=?, title=?, event_time=?, odometer_km=?, category_id=?,
-                        amount=?, is_income=?, notes=?, repeat_odo=?, repeat_months=?, remind_odo=?, remind_date=?
-                    WHERE id=? AND deleted_at IS NULL
+                        amount=?, is_income=?, notes=?, repeat_odo=?, repeat_months=?, remind_odo=?, remind_date=?, edit_revision=edit_revision+1
+                    WHERE id=? AND deleted_at IS NULL AND edit_revision=COALESCE(?,edit_revision)
                     """,
-                    (eff_vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, cost_id),
+                    (eff_vid, title, event_time, odo, cat_id, round(amount, 2), is_income, notes, rep_odo, rep_mo, rem_odo, rem_date, cost_id, payload.get("edit_revision")),
+                    target_id=cost_id,
                 )
+                if not cur.rowcount:
+                    raise sqlite3.IntegrityError("Stale cost revision")
                 cid = cost_id
             else:
                 eff_vid = vid if vid is not None else 1

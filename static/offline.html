@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Venue Hub · Device access</title>
+<style>
+:root{color-scheme:dark;font:16px/1.55 system-ui;background:#090b10;color:#eef2ff}
+main{margin:8vh auto;padding:1.5rem;max-width:28rem;background:#151925;border:1px solid #323950;border-radius:22px}
+h1{line-height:1.2;margin:.7rem 0}small{color:#a5b4fc;letter-spacing:.1em}p{color:#c8d1e2;overflow-wrap:anywhere}
+button,input,a{display:block;box-sizing:border-box;width:100%;padding:.85rem;border-radius:12px;margin:.7rem 0;font:inherit}
+button,a{background:#4f46e5;border:none;color:white;text-align:center}input{background:#090b10;border:1px solid #485573}
+[hidden]{display:none} #details{white-space:pre-wrap;overflow-wrap:anywhere}
+</style></head>
+<body><main><small>VENUE HX8 HUB</small><h1 id="heading">Dashboard locked</h1>
+<p role="status" id="status">Reconnect to verify your session and sync pending changes.</p>
+<p id="age"></p><button id="retry">Reconnect</button>
+<form id="unlock" hidden><label>Offline passphrase<input required type="password" autocomplete="off" id="pass"></label>
+<button>Open saved copy</button></form>
+<section id="details"></section><button hidden id="lock">Lock saved copy</button>
+<button hidden id="remove">Remove saved copy</button>
+</main><script type="module" src="/static/js/offline-page.js"></script></body></html>

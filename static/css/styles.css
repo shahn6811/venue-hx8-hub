@@ -2801,3 +2801,18 @@ a[href="/phone-gps"][hidden] {display:none !important}
     scroll-behavior: auto !important;
   }
 }
+
+/* Offline controls */
+#offlineBadge { min-height:44px; min-width:44px; max-width:132px; white-space:normal; cursor:pointer; }
+#updateHub:not([hidden]) { position:fixed; right:1rem; bottom:6rem; z-index:150; }
+#updateHub[hidden], #pwaInstallBtn[hidden], [data-demo="true"] :is(#packTools,#backupTools,[data-gen-rpt],a[href^="/api/"],#offlineBadge,#installHelp) {display:none!important}
+dialog.offline-review { margin:auto; width:min(92vw,440px); max-height:85dvh; overflow:auto; color:var(--text); overflow-wrap:anywhere; }
+dialog.offline-review::backdrop {background:rgb(0 0 0 / 55%)}
+.offline-review button {min-height:44px;margin:6px 6px 0 0}
+.offline-review section {border-top:1px solid var(--border); padding:.9rem 0}
+.offline-review label,.offline-review p {display:block;margin:.5rem 0;font-size:.875rem}
+.offline-review h2 {font-weight:700;font-size:1.1rem}
+@media(max-width:600px){
+ .cmd-left:has(#offlineBadge:not(.hidden)) :is(#activityBadge,#headerVehicleTitle){display:none}
+ #offlineBadge {font-size:11px;max-width:96px}
+}

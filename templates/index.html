@@ -6,6 +6,16 @@
   <meta name="theme-color" content="#090b10" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <script>
+    window.addEventListener("beforeinstallprompt", event => {
+      event.preventDefault();
+      window.venueInstallPrompt = event;
+    });
+    if (localStorage.getItem("hub-logout-pending")) {
+      document.documentElement.style.display = "none";
+      location.replace("/static/offline.html");
+    }
+  </script>
   <title>Venue HX8 Hub — Vehicle Telemetry &amp; Ownership OS</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/fonts.css') }}" />
   <link rel="manifest" href="/manifest.webmanifest" />
@@ -128,7 +138,7 @@
           <h1 id="headerVehicleTitle" class="text-[14.5px] sm:text-[15px] font-semibold text-primary tracking-tight whitespace-nowrap truncate">Hyundai Venue</h1>
           <select id="vehicleSelect" class="vehicle-select" aria-label="Select vehicle"></select>
           <span id="activityBadge" class="badge"><span id="activityDot" class="w-1.5 h-1.5 rounded-full bg-slate-400"></span><span id="activityText">Connecting</span></span>
-          <button type="button" id="offlineBadge" class="hidden badge badge-warn">Offline</button>
+          <button type="button" id="offlineBadge" aria-live="polite" aria-label="Offline changes" class="hidden badge badge-warn">Offline</button>
 
           <!-- Compact Freshness Pill -->
           <div class="relative hide-md">
@@ -1098,8 +1108,19 @@
                     <p class="text-[11px] text-muted">RC, insurance, PUC, warranty &amp; bills</p>
                   </div>
                 </div>
-                <span class="badge badge-ok">Auto-cached offline</span>
+                <span class="badge">Online by default</span>
               </div>
+              <details id="packTools" class="card-subtle p-3 text-xs">
+                <summary>Protected offline copy</summary>
+                <p class="my-2">On a private device, save documents, parking note and emergency card for 24 hours. Changes or sign-out invalidate the copy when detected. A disconnected device may retain earlier files until expiry.</p>
+                <form id="savePack" class="space-y-2">
+                  <label>Separate offline passphrase (12+ characters)<input name="pass" type="password" minlength="12" autocomplete="new-password" required class="app-input"></label>
+                  <button class="btn btn-primary" type="submit">Save on this device</button>
+                  <button class="btn" type="button" id="forgetPack">Remove copy</button>
+                  <a class="btn" href="/static/offline.html">Open offline screen</a>
+                  <p role="status" id="packStatus"></p>
+                </form>
+              </details>
               <div id="documentsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs"></div>
             </div>
             <div class="card p-5 space-y-3 order-2 xl:order-1">
@@ -1409,7 +1430,7 @@
 
             <div data-flag="parking_note" class="card p-5 space-y-3">
               <div class="flex justify-between items-center">
-                <h3 class="text-sm font-semibold text-primary">Offline Parking Pillar &amp; Timer</h3>
+                <h3 class="text-sm font-semibold text-primary">Parking Pillar &amp; Timer</h3>
                 <span id="parkTimerMeta" class="badge tabular-nums">No active meter timer</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -1426,7 +1447,7 @@
             </div>
 
             <div data-flag="emergency_card" class="card p-5 space-y-3 lg:col-span-2">
-              <h3 class="text-sm font-semibold text-primary">Offline Glovebox &amp; Emergency Card</h3>
+              <h3 class="text-sm font-semibold text-primary">Glovebox &amp; Emergency Card</h3>
               <form id="emergencyCardForm" class="grid grid-cols-2 gap-2 text-xs">
                 <input id="emRsaPhone" placeholder="Hyundai RSA (1800-11-4645)" class="app-input" />
                 <input id="emBloodGroup" placeholder="Blood Group (e.g. O+)" class="app-input" />
@@ -2040,7 +2061,7 @@
         <div class="col-span-2 settings-toggle-row"><label for="setTrackWork" class="flex items-center gap-2 cursor-pointer text-primary"><input id="setTrackWork" type="checkbox" /><span>Track business mileage</span></label><button id="unitToggleBtn" type="button" class="btn btn-sm tabular-nums">Units: km</button></div>
         <div class="col-span-2 settings-toggle-row"><label for="setQuietHours" class="flex items-center gap-2 cursor-pointer text-primary"><input id="setQuietHours" type="checkbox" checked /><span>Alert quiet hours (22:00–07:00)</span></label><button id="testNotifyBtn" type="button" class="btn btn-sm">Send Test Alert</button></div>
         <div class="col-span-2 flex flex-wrap items-center gap-2 text-[11px]"><span id="setNotifyStatus" class="badge" title="Set NOTIFY_WEBHOOK_URL or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID">Push alerts: checking…</span><span id="setBackupCopyStatus" class="badge" title="Set BACKUP_COPY_DIR to a cloud-synced folder">Off-machine backup: checking…</span></div>
-        <div class="settings-sticky-foot"><div class="flex flex-wrap items-center gap-2"><button id="signOutBtn" type="button" class="hidden btn btn-sm btn-ghost-danger">Sign Out / Lock</button><button id="revokeAllBtn" type="button" class="hidden btn btn-sm btn-ghost-danger" title="Sign out this browser and revoke all mobile/tablet tokens">Revoke All Devices</button></div><button type="submit" class="btn btn-primary ml-auto">Save Settings</button></div>
+        <div class="settings-sticky-foot"><div class="flex flex-wrap items-center gap-2"><button type="button" class="btn" id="installHelp">Install app / Help</button><button id="signOutBtn" type="button" class="hidden btn btn-sm btn-ghost-danger">Sign Out / Lock</button><button id="revokeAllBtn" type="button" class="hidden btn btn-sm btn-ghost-danger" title="Sign out this browser and revoke all mobile/tablet tokens">Revoke All Devices</button></div><button type="submit" class="btn btn-primary ml-auto">Save Settings</button></div>
       </form>
     </div>
   </div>
@@ -2048,6 +2069,13 @@
   <!-- Non-blocking Toast Container -->
   <div id="toastContainer" aria-live="polite" aria-atomic="true"></div>
 
+  <button type="button" class="btn btn-primary" id="updateHub" hidden>Update ready · Reload</button>
+  <dialog id="installDialog" class="card offline-review p-5">
+    <h2>Install Venue Hub</h2>
+    <p>On iPhone or iPad, open in Safari, choose Share and then Add to Home Screen.</p>
+    <p>On Android or desktop, open the browser menu and choose Install app or Add to Home screen. If unavailable, check HTTPS and your browser settings.</p>
+    <form method="dialog"><button class="btn">Close</button></form>
+  </dialog>
   <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
 <dialog id="homePreview" class="home-preview-dialog">
   <form method="dialog" class="space-y-3">

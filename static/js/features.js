@@ -1,24 +1,6 @@
 import { isPrivacyMode } from "./demo-mode.js";
 import { $, esc, fmtDist, fmtEcon, fmtINR, fmtSpeed, state } from "./core.js";
 
-const PARK_KEY = "venue_parking_note_offline";
-const EM_KEY = "venue_emergency_card_offline";
-
-function readLocalJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocalJson(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {}
-}
-
 export function applyFeatureFlags(flags) {
   if (!flags || typeof flags !== "object") return;
   const tabMap = {
@@ -144,7 +126,7 @@ export function renderHomeSmartStrip(data) {
       </div>`);
   }
 
-  const pNote = data.demo_mode ? data.parking_note : (data.parking_note || readLocalJson(PARK_KEY, null));
+  const pNote = data.parking_note || {};
   if (flags.parking_note !== false && pNote && (pNote.pillar || pNote.note || pNote.timer_ends_at)) {
     const timerTxt = pNote.timer_ends_at ? ` · ${formatTimerLeft(pNote.timer_ends_at)}` : "";
     const spotLabel = priv ? "Hidden in Privacy Mode" : esc(pNote.pillar || "Saved");
@@ -236,11 +218,6 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   renderHomeSmartStrip(data);
   renderSmartExtras(data);
 
-  // Sync offline localStorage mirrors
- if (!data.demo_mode) {
-   if (data.parking_note) writeLocalJson(PARK_KEY, data.parking_note);
-    if (data.emergency_card) writeLocalJson(EM_KEY, data.emergency_card);
- }
   // Feature Flags toggle grid
   const reg = data.feature_registry || [];
   const flagHost = $("featureFlagsList");
@@ -315,7 +292,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   }
 
   // Parking note form
-  const pn = data.demo_mode ? data.parking_note : (data.parking_note || readLocalJson(PARK_KEY, null));
+  const pn = data.parking_note || {};
   if (pn && $("parkPillarInput") && document.activeElement !== $("parkPillarInput") && document.activeElement !== $("parkNoteInput")) {
     $("parkPillarInput").value = pn.pillar || "";
     $("parkNoteInput").value = pn.note || "";
@@ -325,7 +302,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   }
 
   // Emergency Card form
-  const em = data.emergency_card || readLocalJson(EM_KEY, {});
+  const em = data.emergency_card || {};
   const mapEm = {
     emRsaPhone: "rsa_phone",
     emInsurerName: "insurer_name",
@@ -448,9 +425,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
-        writeLocalJson(PARK_KEY, j.parking_note || body);
         onApplyDashboard(j.dashboard);
-        showToast(timerMin > 0 ? `Parking spot saved with ${timerMin / 60}h timer.` : "Parking spot saved (offline-safe).", "success");
+        showToast(timerMin > 0 ? `Parking spot saved with ${timerMin / 60}h timer.` : "Parking spot saved.", "success");
       } else {
         showToast(j.error || `Could not save parking note (HTTP ${r.status}).`, "danger");
       }
@@ -472,7 +448,6 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
-        localStorage.removeItem(PARK_KEY);
         if ($("parkPillarInput")) $("parkPillarInput").value = "";
         if ($("parkNoteInput")) $("parkNoteInput").value = "";
         onApplyDashboard(j.dashboard);
@@ -672,9 +647,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
-        writeLocalJson(EM_KEY, j.emergency_card || body);
         onApplyDashboard(j.dashboard);
-        showToast("Emergency Card saved (cached offline).", "success");
+        showToast("Emergency Card saved.", "success");
       } else {
         showToast(j.error || `Save failed (HTTP ${r.status}).`, "danger");
       }
@@ -720,6 +694,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   // Report Center PDF launcher
   document.querySelectorAll("[data-gen-rpt]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (state.data?.demo_mode) return;
       const kind = btn.dataset.genRpt;
       const start = $("rptStart")?.value || "";
       const end = $("rptEnd")?.value || "";

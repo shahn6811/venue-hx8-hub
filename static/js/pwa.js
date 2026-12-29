@@ -1,99 +1,138 @@
-import { flushQueue, getQueueStats, reviewQueue } from "./offline-queue.js";
-import { isPrivacyMode } from "./demo-mode.js";
-import { showBanner } from "./core.js";
+import {flushQueue, getQueueStats, reviewQueue, setQueueContext} from "./offline-queue.js";
+import {isPrivacyMode} from "./demo-mode.js";
+import {showBanner, state} from "./core.js";
+import {watchSession, pendingLogout} from "./session-lock.js";
+import {savePack, forgetPack} from "./offline-pack.js";
+export {signOut} from "./session-lock.js";
+export {forgetPack,checkPack} from "./offline-pack.js";
 
-let deferredPrompt = null;
-let lastAuthExpired = false;
+function installUI() {
+  const help = document.getElementById("installHelp");
+  const button = document.getElementById("pwaInstallBtn");
+  let prompt = window.venueInstallPrompt;
+  function installed() {
+    button.hidden = true;
+    help.textContent = "Installed on this device";
+  }
+  window.addEventListener("beforeinstallprompt", event => {
+    event.preventDefault();
+    prompt = event;
+    button.classList.remove("hidden");
+  });
+  if (prompt) button.classList.remove("hidden");
+  window.addEventListener("appinstalled", installed);
+  if (matchMedia("(display-mode: standalone)").matches || navigator.standalone) installed();
+  help.onclick = button.onclick = async () => {
+    if (prompt) {
+      const offer = prompt;
+      prompt = window.venueInstallPrompt = null;
+      try {
+        await offer.prompt();
+        if ((await offer.userChoice).outcome === "accepted") return installed();
+      } catch {}
+    }
+    document.getElementById("installDialog").showModal();
+  };
+  if (!("serviceWorker" in navigator)) {
+    showBanner("Offline startup unavailable. Use HTTPS in a supported browser.", "warning");
+    return;
+  }
+  const update = document.getElementById("updateHub");
+  navigator.serviceWorker.register("/sw.js", {scope:"/",updateViaCache:"none"}).then(reg=>{
+    const ready = () => {
+      if (!reg.waiting || !navigator.serviceWorker.controller) return;
+      update.hidden = false;
+      update.onclick = () => {
+        if (!navigator.onLine || !confirm("Reload the app? Unsubmitted form entries will be lost. Queued changes are kept.")) return;
+        navigator.serviceWorker.addEventListener("controllerchange",()=>location.reload(),{once:true});
+        reg.waiting?.postMessage({type:"ACTIVATE_UPDATE"});
+      };
+    };
+    const watch = () => reg.installing?.addEventListener("statechange",ready);
+    reg.addEventListener("updatefound",watch);
+    watch();
+    ready();
+  }).catch(()=>showBanner("Offline setup failed. Reconnect and reload to retry.", "warning"));
+}
 
 export function initPWA(onSyncComplete) {
-  if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js", { scope: "/" }).then((reg) => {
-        reg.addEventListener("updatefound", () => {
-          const worker = reg.installing;
-          if (!worker) return;
-          worker.addEventListener("statechange", () => {
-            if (worker.state === "installed" && navigator.serviceWorker.controller) {
-              showBanner("App update ready — reload to use the latest version.", "info");
-            }
-          });
-        });
-      }).catch(() => {});
-    });
-  }
-
-  const installBtn = document.getElementById("pwaInstallBtn");
-  window.addEventListener("beforeinstallprompt", (e) => {
-    e.preventDefault();
-    deferredPrompt = e;
-    if (installBtn) installBtn.classList.remove("hidden");
+  watchSession();
+  if (pendingLogout()) return;
+  installUI();
+  window.addEventListener("venue-refresh-dashboard",()=>onSyncComplete());
+  navigator.serviceWorker?.addEventListener("message", event => {
+    if (event.data?.type === "PACK_REVOKED") void forgetPack();
   });
-
-  if (installBtn) {
-    installBtn.addEventListener("click", async () => {
-      if (!deferredPrompt) return;
-      deferredPrompt.prompt();
-      await deferredPrompt.userChoice;
-      deferredPrompt = null;
-      installBtn.classList.add("hidden");
-    });
-  }
-
-  const offBadge = document.getElementById("offlineBadge");
-  offBadge?.addEventListener("click", () => {
-    if (lastAuthExpired) {
-      window.location.href = "/login";
+  const form = document.getElementById("savePack");
+  const message = document.getElementById("packStatus");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const pass = form.elements.pass;
+    if (isPrivacyMode() || !navigator.onLine) {
+      message.textContent = "Connect and leave privacy mode to save a copy.";
+      pass.value = "";
       return;
     }
-    reviewQueue(isPrivacyMode()).catch(() => showBanner("Cannot access the offline queue.", "warning"));
-  });
-
-  async function updateNet() {
+    const button = form.querySelector("button");
+    button.disabled = true;
+    message.textContent = "Protecting this device copy…";
     try {
-      const stats = await getQueueStats();
-      if (!offBadge) return;
-      if (!navigator.onLine) {
-        lastAuthExpired = false;
-        offBadge.classList.remove("hidden");
-        offBadge.textContent = stats.total > 0 ? `Offline • ${stats.total} queued` : "Offline mode";
-      } else if (stats.pending > 0) {
-        offBadge.classList.remove("hidden");
-        offBadge.textContent = `Syncing ${stats.pending}…`;
-        const res = await flushQueue((n) => {
-          showBanner(`Synced ${n} offline change(s)!`, "success");
-          if (onSyncComplete) onSyncComplete();
-        });
-        if (res?.rejected > 0) {
-          showBanner(`${res.rejected} change(s) need review. Open the pending badge.`, "warning");
+      await savePack(state.data,pass.value,()=>state.data);
+      message.textContent = "Copy saved for 24 hours. Open the offline screen to unlock.";
+    } catch { message.textContent = "Copy unavailable. Verify access, storage and connection."; }
+    finally { pass.value = ""; button.disabled = false; }
+  };
+  document.getElementById("forgetPack").onclick = async () => {
+    await forgetPack();
+    message.textContent = "Device copy removed.";
+  };
+
+  const badge = document.getElementById("offlineBadge");
+  let timer, busy = false, dirty = false, auth = false;
+  badge.onclick = () => {
+    if (auth) return location.assign("/login");
+    reviewQueue(isPrivacyMode()).catch(()=>showBanner("Cannot access device storage.", "warning"));
+  };
+  async function update() {
+    if (busy) { dirty = true; return; }
+    if (pendingLogout()) return;
+    busy = true;
+    clearTimeout(timer);
+    try {
+      let stats = await getQueueStats();
+      if (navigator.onLine && stats.pending && !auth) {
+        badge.classList.remove("hidden");
+        badge.textContent = "Syncing " + stats.pending;
+        const result = await flushQueue();
+        if (result.synced) {
+          showBanner(`Synced ${result.synced} change(s).`, "success");
+          onSyncComplete();
         }
-        if (res?.authExpired) {
-          lastAuthExpired = true;
-          const after = await getQueueStats();
-          offBadge.textContent = `${after.total} pending (sign in)`;
-          return;
-        }
-        lastAuthExpired = false;
-        const after = await getQueueStats();
-        if (after.total === 0) offBadge.classList.add("hidden");
-        else if (after.retrying > 0) offBadge.textContent = `${after.total} pending · Retrying`;
-        else offBadge.textContent = `${after.total} pending · Review`;
-      } else if (stats.total > 0) {
-        lastAuthExpired = false;
-        offBadge.classList.remove("hidden");
-        offBadge.textContent = stats.retrying > 0 && stats.rejected === 0
-          ? `${stats.total} pending · Retrying`
-          : `${stats.total} pending · Review`;
-      } else {
-        lastAuthExpired = false;
-        offBadge.classList.add("hidden");
+        if (result.authExpired) auth = true;
+        stats = await getQueueStats();
+      }
+      badge.classList.toggle("hidden", navigator.onLine && !stats.total && !auth);
+      badge.textContent = auth ? "Sign in" : !navigator.onLine ? (stats.total ? `Offline · ${stats.total}` : "Offline") :
+        stats.rejected ? `Review · ${stats.total}` : `Pending · ${stats.total}`;
+      if (!auth && navigator.onLine) {
+        if (stats.pending) timer = setTimeout(update, 500);
+        else if (Number.isFinite(stats.next)) timer = setTimeout(update, Math.max(100,stats.next-Date.now()));
       }
     } catch {
-      showBanner("Cannot sync offline queue right now.", "warning");
+      badge.classList.remove("hidden");
+      badge.textContent = "Storage error";
+      showBanner("Unable to verify changes on this device. Check storage before retrying.", "warning");
+    } finally {
+      busy = false;
+      if (dirty) { dirty = false; void update(); }
     }
   }
-
-  window.addEventListener("online", updateNet);
-  window.addEventListener("offline", updateNet);
-  window.addEventListener("venue-queue-changed", updateNet);
-  updateNet();
+  for (const event of ["online","offline","venue-queue-changed","pageshow"]) window.addEventListener(event,update);
+  document.addEventListener("visibilitychange",()=>{ if (!document.hidden) void update(); });
+  window.addEventListener("venue-auth-required",()=>{
+    auth = true;
+    forgetPack();
+    void update();
+  });
+  update();
 }

@@ -327,7 +327,7 @@ class DatabaseManager:
             ("refuel_events", "idx_refuels_status", "CREATE INDEX IF NOT EXISTS idx_refuels_status ON refuel_events(status, deleted_at)"),
         ]
         rev_hash = hashlib.sha256(
-            (migrations_ddl + json.dumps(idx_statements) + json.dumps(sorted(SOFT_DELETE_TABLES))).encode("utf-8")
+            ("edit_revision_v1" + migrations_ddl + json.dumps(idx_statements) + json.dumps(sorted(SOFT_DELETE_TABLES))).encode("utf-8")
         ).hexdigest()[:8]
         target_rev = f"{SCHEMA_VERSION}.{rev_hash}"
         with self._lock:
@@ -384,6 +384,9 @@ class DatabaseManager:
                 _ensure_column(conn, "refuel_events", "range_after_km", "INTEGER")
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='refuel_events'").fetchone():
                     conn.execute("UPDATE refuel_events SET status = 'confirmed' WHERE status IS NULL")
+
+                for table in ("costs", "refuel_events"):
+                    _ensure_column(conn, table, "edit_revision", "INTEGER NOT NULL DEFAULT 0")
 
                 # Additional performance indexes (idempotent)
                 for tbl, _, ddl in idx_statements:
@@ -549,7 +552,8 @@ class DatabaseManager:
         if table not in SOFT_DELETE_TABLES:
             raise ValueError("Invalid table.")
         with self._lock, self.connect() as conn:
-            cur = conn.execute(f"UPDATE {table} SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
+            bump = ", edit_revision=edit_revision+1" if table in ("costs", "refuel_events") else ""
+            cur = conn.execute(f"UPDATE {table} SET deleted_at = NULL{bump} WHERE id = ? AND deleted_at IS NOT NULL", (item_id,))
             return cur.rowcount > 0
 
     def purge_trash_item(self, table: str, item_id: int) -> bool:

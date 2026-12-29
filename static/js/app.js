@@ -1,7 +1,7 @@
 import { $, debounce, esc, fmtCostPerDist, fmtDist, fmtDur, fmtEcon, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, hideBanner, monthLabel, parseIstMs, relativeAge, showBanner, state, statusTile } from "./core.js";
 import { cycleTheme, getChartPalette, initTheme, onThemeChange } from "./theme.js";
-import { initPWA } from "./pwa.js";
-import { smartWrite, confirmQueueRemoval, setQueueDemoMode } from "./offline-queue.js";
+import { initPWA, signOut, forgetPack, checkPack } from "./pwa.js";
+import { confirmQueueRemoval, clearQueue, smartWrite, uploadOnce, setQueueContext, closeQueue, setQueueDemoMode } from "./offline-queue.js";
 import { destroyChart, renderBarChart, renderDonutChart, renderLineChart } from "./charts.js";
 import { onlineMaps, clearLocationMaps, formatPlaybackLabel, invalidateMap, renderFuelMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
 import { loadAndRenderTimeline } from "./timeline.js";
@@ -15,7 +15,7 @@ let currentRouteMetaPts = [];
 let currentTripSnaps = [];
 let currentTripDetail = null;
 let demoMode = false;
-let lastRealDashboard = null;
+
 let sessionGeneration = 0;
 let pollRequest = null;
 function changeMode(demo) {
@@ -74,7 +74,7 @@ function wakeBlocked() {
   return !state.data || demoMode || !navigator.onLine || Boolean(pollRequest) ||
     wakeUncertain || state.forceCooldown > 0;
 }
-const cachedDocUrls = new Set();
+
 
 const RING_CIRC = 2 * Math.PI * 7.5;       // poll progress ring r=7.5
 const BATT_CIRC = 2 * Math.PI * 25;        // 12V battery arc r=25
@@ -140,31 +140,29 @@ function applyPrivacyMaskToDom() {
 }
 
 function enterDemoMode() {
-if (!demoMode && state.data) lastRealDashboard = state.data;
-  if (dashboardAbort) dashboardAbort.abort();
-  dashboardSeq += 1;
+  if (demoMode) return;
+  if (!navigator.onLine) return showToast("Reconnect before starting a buyer session.", "warning");
+  // Start a clean document so no owner form, chart or late callback can survive.
   changeMode(true);
-  document.querySelectorAll('a[href="/phone-gps"]').forEach(link => link.hidden = true);
-  $("demoRibbon")?.classList.remove("hidden");
-  $("onboardingModal")?.classList.add("hidden");
-  applyDashboard(buildDemoDashboard(), false, true);
-  showToast("Buyer Demo Mode active — exploring sample vehicle data.", "info");
+  dashboardAbort?.abort();
+  location.replace("/?demo=1");
 }
 
 function exitDemoMode() {
-  changeMode(false);
-  $("demoRibbon")?.classList.add("hidden");
-  hideBanner();
-  state.calcSeeded = false;
-  try {
-    const url = new URL(window.location.href);
-    if (url.searchParams.has("demo")) {
-      url.searchParams.delete("demo");
-      window.history.replaceState({}, "", url.pathname + (url.search || "") + url.hash);
-    }
-  } catch {}
-  if (lastRealDashboard) { applyDashboard(lastRealDashboard, true, false); }
-  fetchDashboard(true);
+  if (!navigator.onLine) return showToast("Reconnect to leave the sample dashboard.", "warning");
+  location.replace("/");
+}
+
+function bootDemo() {
+  changeMode(true);
+  $("demoRibbon").classList.remove("hidden");
+  $("onboardingModal").classList.add("hidden");
+  document.querySelectorAll('a[href^="/api/"], [data-gen-rpt], #backupTools, #offlineBadge, #savePack').forEach(el => {
+    el.hidden = true;
+    el.style.display = "none";
+    el.removeAttribute("href");
+  });
+  applyDashboard(buildDemoDashboard(), false, true);
 }
 
 function switchTab(tab) {
@@ -1403,6 +1401,7 @@ function renderCosts() {
     const c = f.costs.find((x) => x.id === Number(b.dataset.editCost));
     if (!c) return;
     $("costEditId").value = c.id;
+    $("costEditId").dataset.revision = c.edit_revision ?? 0;
     if ($("costFormTitle")) $("costFormTitle").textContent = `Edit Cost #${c.id}`;
     if ($("costSubmitBtn")) $("costSubmitBtn").textContent = "Update Entry";
     $("costTitle").value = c.title || "";
@@ -1867,9 +1866,7 @@ function renderVault() {
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
         if (docObj?.filename) {
-          const url = `/api/documents/file/${docObj.filename}`;
-          cachedDocUrls.delete(url);
-          navigator.serviceWorker?.controller?.postMessage({ type: "EVICT_DOC", url });
+          forgetPack();
         }
         if ($("docEditId")?.value === String(b.dataset.delDoc)) resetDocForm();
         applyDashboard(j.dashboard);
@@ -2105,6 +2102,7 @@ function renderReports() {
 }
 
 async function loadSnapshotsPage() {
+  const generation = sessionGeneration;
   if (demoMode) {
     const items = state.data?.snapshots || [];
     $("snapPageMeta").textContent = `${items.length} sample readings (Demo Mode)`;
@@ -2128,6 +2126,7 @@ async function loadSnapshotsPage() {
   const r = await fetch(`/api/snapshots?limit=40&offset=${state.snapOffset}&q=${encodeURIComponent(q)}`);
   if (!r.ok) return;
   const p = await r.json();
+  if (demoMode || generation !== sessionGeneration) return;
   $("snapPageMeta").textContent = p.total ? `${Math.min(p.total, p.offset + 1)}–${Math.min(p.total, p.offset + p.items.length)} of ${p.total}` : "0 readings";
   $("snapPrevBtn").disabled = p.offset <= 0;
   $("snapNextBtn").disabled = p.offset + p.limit >= p.total;
@@ -2194,6 +2193,7 @@ function renderRefuelAttachments(row, isDraft) {
 function openRefuelModal(row = null, isDraft = false) {
   $("refuelForm").reset();
   $("refuelEditId").value = row ? row.id : "";
+  $("refuelEditId").dataset.revision = row?.edit_revision ?? 0;
   $("refuelIsDraft").value = isDraft ? "1" : "0";
   $("refuelFormTitle").textContent = isDraft ? "Confirm Detected Fill-Up" : (row ? `Edit Fill-Up #${row.id}` : "Quick Fill-Up");
   const vehicles = state.data?.fuelio?.vehicles || [];
@@ -2221,7 +2221,7 @@ function openRefuelModal(row = null, isDraft = false) {
   const isBluelinkVeh = state.data?.smart?.is_bluelink_vehicle !== false;
   const priv = isPrivacyMode();
   const savedType = localStorage.getItem("venue_last_fuel_type") || "95 E20";
-  const savedStation = localStorage.getItem("venue_last_station") || "";
+  const savedStation = "";
   $("refuelOdo").value = row ? (row.odometer_km ?? "") : (isBluelinkVeh ? (state.data.latest?.odometer_km ?? "") : "");
   $("refuelTime").value = row ? row.event_time : new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
   $("refuelLiters").value = isDraft ? "" : (row?.liters_actual ?? "");
@@ -2369,7 +2369,7 @@ async function runCmdSearch(q) {
     { label: "Add Fill-Up", act: () => openRefuelModal(null) },
     { label: "Open Car Life Timeline", act: () => switchTab("timeline") },
     { label: "Open Digital Glovebox", act: () => switchTab("vault") },
-    ...($("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : [{label:"Download full JSON with files",act:()=>location.assign("/api/export/json")}]),
+    ...(demoMode ? [] : $("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : [{label:"Download full JSON with files",act:()=>location.assign("/api/export/json")}]),
   ];
   let html = "";
   if (q.trim() && !demoMode) {
@@ -2410,8 +2410,13 @@ function applyDashboard(payload, fromRead = false, sample = false) {
   if (!demoMode && payload.active_vehicle_id != null) state.vehicleId = String(payload.active_vehicle_id);
   if (state.data?.feature_flags?.external_location !== payload.feature_flags?.external_location) clearLocationMaps();
   document.documentElement.classList.toggle("location-private", isPrivacyMode());
-  state.data = payload; if (!sample) lastRealDashboard = payload;
+  state.data = payload;
   $("homeEmptyRetry")?.classList.add("hidden");
+  if (!sample) {
+    setQueueContext(payload.app_meta?.offline_scope);
+    localStorage.setItem("hub-last-sync", String(Date.now()));
+    checkPack(payload);
+  }
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
     link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
   });
@@ -2425,10 +2430,6 @@ function applyDashboard(payload, fromRead = false, sample = false) {
   if (state.activeTab === "smart") renderSmart();
   if (state.activeTab === "timeline") refreshTimeline();
   applyPrivacyMaskToDom();
-  if (!demoMode && navigator.onLine && navigator.serviceWorker?.controller) {
-    const docUrls = (payload.documents || []).filter((doc) => doc.filename).map((doc) => `/api/documents/file/${doc.filename}`);
-    if (docUrls.length) navigator.serviceWorker.controller.postMessage({ type: "PREFETCH_DOCS", urls: docUrls });
-  }
   if (!demoMode && !(payload.fuelio?.vehicles || []).length && !localStorage.getItem("venue_onboarded")) {
     $("onboardingModal")?.classList.remove("hidden");
   }
@@ -2451,6 +2452,7 @@ async function fetchDashboard(userInitiated = false, periodic = false) {
   try {
     const r = await fetch(`/api/dashboard?${qs.toString()}`, { signal: dashboardAbort.signal });
     if (r.status === 401 && !demoMode) {
+      forgetPack();
       window.location.href = "/login";
       return;
     }
@@ -2542,6 +2544,7 @@ async function triggerPoll(force = false, refreshMaint = false) {
   try {
     const r = await fetch("/api/poll", { signal: controller.signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force, refresh_maintenance: refreshMaint }) });
     if (r.status === 401 && !demoMode) {
+      forgetPack();
       window.location.href = "/login";
       return;
     }
@@ -2658,28 +2661,7 @@ function wireEvents() {
   $("drawerWakeBtn")?.addEventListener("click", () => requestWakeConfirm(false));
   $("drawerSetupBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); $("onboardingModal")?.classList.remove("hidden"); });
   $("drawerTrashBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); openTrash(); });
-  const doSignOut = async () => {
-    try {
-      if (!await confirmQueueRemoval()) return;
-    } catch {
-      showToast("Could not check unsynced changes. Try again before signing out.", "warning");
-      return;
-    }
-    try {
-      localStorage.setItem('hub-signout', String(Date.now()));
-      localStorage.removeItem("venue_emergency_card_offline");
-      localStorage.removeItem("venue_parking_note_offline");
-      localStorage.removeItem("venue_last_station");
-      navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_ALL_CACHES" });
-      if (window.caches) {
-        const ks = await caches.keys();
-        await Promise.all(ks.map((k) => caches.delete(k)));
-      }
-      await fetch("/logout", { method: "POST", headers: { Accept: "application/json" } });
-    } catch {} finally {
-      window.location.href = "/login";
-    }
-  };
+  const doSignOut = () => signOut().catch(() => showToast("Unable to lock this device. Close all tabs.", "danger"));
   $("signOutBtn")?.addEventListener("click", doSignOut);
   $("drawerSignOutBtn")?.addEventListener("click", doSignOut);
   $("revokeAllBtn")?.addEventListener("click", async () => {
@@ -2692,18 +2674,14 @@ function wireEvents() {
       return;
     }
     try {
+      const response = await fetch("/api/auth/revoke-all", {method:"POST",redirect:"error"});
+      if (!response.ok) throw Error();
       localStorage.setItem("hub-signout", String(Date.now()));
-      localStorage.removeItem("venue_emergency_card_offline");
-      localStorage.removeItem("venue_parking_note_offline");
-      localStorage.removeItem("venue_last_station");
-      navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_ALL_CACHES" });
-      if (window.caches) {
-        const ks = await caches.keys();
-        await Promise.all(ks.map((k) => caches.delete(k)));
-      }
-      await fetch("/api/auth/revoke-all", { method: "POST", headers: { Accept: "application/json" } });
-    } catch {} finally {
-      window.location.href = "/login";
+      localStorage.removeItem("hub-last-sync");
+      await Promise.allSettled([forgetPack(),clearQueue()]);
+      location.replace("/login");
+    } catch {
+      showToast("Could not confirm revocation. Check your connection and try again.", "danger");
     }
   });
 
@@ -2738,6 +2716,8 @@ function wireEvents() {
   const togglePrivacy = () => {
     const next = !isPrivacyMode();
     setPrivacyMode(next);
+    closeQueue();
+    if (next) forgetPack();
     $("homePreview").close();
     clearLocationMaps();
     currentRoutePoints = [];
@@ -2763,6 +2743,7 @@ function wireEvents() {
   };
   window.addEventListener("storage", event => {
     if (event.key === "venue_privacy") {
+      closeQueue();
       $("homePreview").close();
       clearLocationMaps();
       currentRoutePoints = [];
@@ -2807,6 +2788,11 @@ function wireEvents() {
     return savePollingSettings({ auto_poll_enabled: next }, next ? "Automatic sync enabled." : "Automatic sync paused.");
   };
   $("vehicleSelect").onchange = (e) => {
+    if (!navigator.onLine) {
+      e.target.value = state.vehicleId;
+      return showToast("Reconnect to switch vehicles.", "info");
+    }
+    setQueueContext("");
     state.vehicleId = e.target.value;
     state.calcSeeded = false;
     clearSelectedTrip();
@@ -2954,7 +2940,8 @@ function wireEvents() {
     try {
       const res = await smartWrite("/api/geofences", "POST", { name: $("gfName").value.trim(), lat: Number(lat), lon: Number(lon), radius_m: 250 }, showToast);
       if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Saved place added.", "success"); $("geofenceForm").reset(); }
-      else if (!res.ok && !res.queued) { showToast(res.json?.error || `Failed to save place (HTTP ${res.status}).`, "warning"); }
+      else if (res.queued) $("geofenceForm").reset();
+      else if (!res.ok) { showToast(res.json?.error || `Failed to save place (HTTP ${res.status}).`, "warning"); }
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -3117,7 +3104,8 @@ function wireEvents() {
       const isDraft = $("refuelIsDraft").value === "1";
       const existingRow = (id && !isDraft) ? (state.data?.fuelio?.refuels || []).find((x) => String(x.id) === String(id)) : null;
       const body = {
-        vehicle_id: existingRow?.vehicle_id || state.vehicleId || 1,
+        vehicle_id: existingRow?.vehicle_id || state.vehicleId,
+        ...(id ? {edit_revision:Number($("refuelEditId").dataset.revision)} : {}),
         odometer_km: $("refuelOdo").value, event_time: $("refuelTime").value, liters_actual: litVal,
         fuel_type: $("refuelType").value, price_per_l: priceVal, cost_inr: costVal,
         discount: $("refuelDiscount").value, full_tank: $("refuelFull").checked ? 1 : 0,
@@ -3139,11 +3127,8 @@ function wireEvents() {
         const fd = new FormData();
         Object.entries(body).forEach(([k, v]) => { if (v !== null && v !== undefined) fd.append(k, String(v)); });
         fd.append("file", file);
-        const r = await fetch(url, { method, body: fd, headers: {
-          "Idempotency-Key": globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`
-        } });
-        if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-        const j = await r.json().catch(() => ({}));
+        const r = await uploadOnce(url, method, fd);
+        const j = r.json;
         ok = r.ok; dash = j.dashboard; errMsg = j.error || `Save failed (HTTP ${r.status}).`;
       } else {
         const res = await smartWrite(url, method, body, showToast);
@@ -3153,7 +3138,7 @@ function wireEvents() {
       }
       if (ok) {
         localStorage.setItem("venue_last_fuel_type", $("refuelType").value || "95 E20");
-        if ($("refuelStation").value.trim()) localStorage.setItem("venue_last_station", $("refuelStation").value.trim());
+
         $("refuelModal").classList.add("hidden");
         if (dash) { applyDashboard(dash); showToast(isDraft ? "Detected fill-up confirmed!" : "Fill-up saved.", "success"); }
       } else {
@@ -3161,7 +3146,7 @@ function wireEvents() {
       }
     } catch {
       const hasFile = Boolean($("refuelPhotoInput").files[0]);
-      showToast(hasFile ? "Receipt photo uploads require an internet connection — remove the photo to queue this fill-up offline." : "Network error while saving fill-up.", hasFile ? "warning" : "danger");
+      showToast(hasFile ? "Upload unconfirmed. Retry with the same photo and details." : "Network error while saving fill-up.", hasFile ? "warning" : "danger");
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -3222,7 +3207,8 @@ function wireEvents() {
         id ? `/api/costs/${id}` : "/api/costs",
         id ? "PATCH" : "POST",
         {
-          vehicle_id: existing?.vehicle_id || state.vehicleId || 1,
+          vehicle_id: existing?.vehicle_id || state.vehicleId,
+          ...(id ? {edit_revision:Number($("costEditId").dataset.revision)} : {}),
           title: $("costTitle").value.trim(),
           category_id: Number($("costCategory").value),
           is_income: $("costIsIncome").value === "1",
@@ -3407,7 +3393,7 @@ function wireEvents() {
     const costRaw = $("tripCost").value.trim();
     const numOrNull = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
     const payload = {
-      vehicle_id: state.vehicleId || 1,
+      vehicle_id: state.vehicleId,
       title: $("tripTitle").value.trim(),
       start_name: $("tripStartName").value,
       end_name: $("tripEndName").value,
@@ -3534,19 +3520,13 @@ function wireEvents() {
     if (btn) btn.disabled = true;
     try {
       const fd = new FormData();
-      fd.append("vehicle_id", String(state.vehicleId || 1));
+      fd.append("vehicle_id", String(state.vehicleId));
       fd.append("title", $("docTitle").value.trim()); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
       fd.append("issue_date", $("docIssue").value); fd.append("expiry_date", $("docExpiry").value); fd.append("notes", $("docNotes").value);
       if ($("docFile").files[0]) fd.append("file", $("docFile").files[0]);
-      const r = await fetch("/api/documents", {
-        method: "POST",
-        body: fd,
-        headers: {
-          "Idempotency-Key": globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`,
-        },
-      });
-      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-      const j = await r.json().catch(() => ({}));
+      const r = await uploadOnce("/api/documents", "POST", fd);
+      const j = r.json;
+      if (r.ok && !j.dashboard) { resetDocForm(); void fetchDashboard(); return; }
       if (r.ok && j.dashboard) { resetDocForm(); applyDashboard(j.dashboard); showToast("Document saved to Glovebox.", "success"); }
       else showToast(j.error || `Upload failed (HTTP ${r.status}).`, "danger");
     } catch { showToast("Document upload failed — check connection.", "danger"); }
@@ -3561,7 +3541,7 @@ function wireEvents() {
     const isBluelinkVeh = state.data?.smart?.is_bluelink_vehicle !== false;
     try {
       const res = await smartWrite("/api/tyres", "POST", {
-        vehicle_id: state.vehicleId || 1,
+        vehicle_id: state.vehicleId,
         event_type: $("tyreEventType").value,
         event_time: fromLocalInputVal($("tyreTime")?.value),
         odometer_km: $("tyreOdo").value !== "" ? $("tyreOdo").value : (isBluelinkVeh ? (state.data?.latest?.odometer_km ?? null) : null),
@@ -3608,7 +3588,7 @@ function wireEvents() {
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const res = await smartWrite("/api/reminders", "POST", { vehicle_id: state.vehicleId || 1, title: $("remTitle").value.trim(), category: $("remCategory").value, due_odo_km: $("remDueOdo").value !== "" ? $("remDueOdo").value : null, due_date: $("remDueDate").value || null, repeat_km: $("remRepKm").value || 0, repeat_months: $("remRepMo").value || 0, notes: $("remNotes").value }, showToast);
+      const res = await smartWrite("/api/reminders", "POST", { vehicle_id: state.vehicleId, title: $("remTitle").value.trim(), category: $("remCategory").value, due_odo_km: $("remDueOdo").value !== "" ? $("remDueOdo").value : null, due_date: $("remDueDate").value || null, repeat_km: $("remRepKm").value || 0, repeat_months: $("remRepMo").value || 0, notes: $("remNotes").value }, showToast);
       if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not create reminder.", "danger"); return; }
       $("reminderForm").reset();
       if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Reminder created.", "success"); }
@@ -3778,24 +3758,19 @@ function wireEvents() {
 
 // Boot
 initTheme();
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.addEventListener("message", (event) => {
-    if (event.data?.type === "DOCS_CACHED" && Array.isArray(event.data.urls)) {
-      event.data.urls.forEach((u) => cachedDocUrls.add(u));
-      if (state.data) renderVault();
-    }
-  });
-}
 onThemeChange(() => { if (state.data) { renderOverview(); if (state.activeTab === "smart") renderSmart(); if (state.activeTab === "costs") renderCosts(); if (state.activeTab === "fuel" && state.activeFuelSub === "charts") renderFuelCharts(); } });
 wireEvents();
 wireFeaturesEvents(applyDashboard, showToast);
 wireGuideEvents(() => state.data);
-initPWA(fetchDashboard);
+
 const initParams = new URLSearchParams(window.location.search);
 const initTab = initParams.get("tab");
+if (initParams.get("demo") === "1") bootDemo();
+else {
+  initPWA(fetchDashboard);
+  void fetchDashboard();
+}
 if (initTab) switchTab(initTab);
-if (initParams.get("demo") === "1") enterDemoMode();
-else fetchDashboard();
 window.addEventListener("offline", () => { dashboardSyncError(true); updateCountdowns(); });
 window.addEventListener("online", () => { updateCountdowns(); void fetchDashboard(); });
 setInterval(() => fetchDashboard(false, true), 20000);

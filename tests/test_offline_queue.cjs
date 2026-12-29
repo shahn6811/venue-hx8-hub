@@ -54,7 +54,11 @@ function makeTx() {
       return r;
     },
     count() { return makeReq(() => rows.length); },
-    getAll() { return makeReq(() => rows.map((x) => ({ ...x }))); },
+    getAll() {
+      const req = makeReq(() => structuredClone(rows));
+      queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.()));
+      return req;
+    },
   };
   tx.objectStore = () => store;
   return tx;
@@ -101,33 +105,56 @@ globalThis.Event = class Event { constructor(t) { this.type = t; } };
   assert.equal(rows.length, 0);
   q.setQueueDemoMode(false);
 
-  // 3. HTTP 400 / 500 are NOT queued offline; HTTP 503 IS queued offline
-  globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: "bad" }) });
-  const r400 = await q.smartWrite("/api/geofences", "POST", { name: "X" });
-  assert.equal(r400.ok, false);
-  assert.equal(r400.queued, undefined);
-  assert.equal(rows.length, 0);
-
-  globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: "boom" }) });
-  const r500 = await q.smartWrite("/api/geofences", "POST", { name: "X" });
-  assert.equal(r500.status, 500);
-  assert.equal(rows.length, 0);
-
-  globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
-  const r503 = await q.smartWrite("/api/costs", "POST", { title: "Wash", amount: 200 });
-  assert.equal(r503.queued, true);
-  assert.equal(rows.length, 1);
-
-  // 4. flushQueue on 429 records backoff metadata and stops retrying
-  globalThis.fetch = async () => ({ ok: false, status: 429 });
-  const flushRes = await q.flushQueue();
-  assert.equal(flushRes.retrying, 1);
+  globalThis.localStorage = {getItem: () => null};
+  q.setQueueContext("fixture");
+  const response = (status, key, body = {}) => new Response(JSON.stringify(body), {
+    status, headers: {"Content-Type":"application/json", "X-Venue-Receipt":key}
+  });
+  let sent = [];
+  globalThis.fetch = async (_, options) => {
+    sent.push(options.headers["Idempotency-Key"]);
+    return response(500, sent.at(-1));
+  };
+  const body = {vehicle_id:1, title:"Wash", amount:200};
+  const failed = await q.smartWrite("/api/costs","POST",body);
+  assert.equal(failed.queued, true);
   assert.equal(rows[0].attempts, 1);
-  assert.equal(rows[0].lastStatus, 429);
-  assert.ok(rows[0].nextRetryAt > Date.now());
+  assert.equal(rows[0].lastStatus, 500);
+  await q.smartWrite("/api/costs","POST",body);
+  assert.equal(rows.length, 1);
+  assert.equal(sent.length, 1);
+  rows[0].nextRetryAt = 0;
+  globalThis.fetch = async () => new Response("<html>Login</html>",{status:200});
+  assert.equal((await q.flushQueue()).retrying, 1);
+  rows[0].nextRetryAt = 0;
+  globalThis.fetch = async (_, options) => {
+    sent.push(options.headers["Idempotency-Key"]);
+    return response(201, sent.at(-1),{cost:{id:7}});
+  };
+  assert.equal((await q.flushQueue()).synced, 1);
+  assert.equal(sent[0],sent[1]);
+  assert.equal(rows.length, 0);
 
-  const stats = await q.getQueueStats();
-  assert.deepEqual(stats, { total: 1, pending: 0, rejected: 0, retrying: 1 });
-
-  console.log("offline-queue tests passed");
+  for (const amount of [10,20]) await q.enqueueWrite("/api/costs/1","PATCH",{amount});
+  const order = [];
+  globalThis.fetch = async (_, options) => {
+    order.push(JSON.parse(options.body).amount);
+    return response(order.length === 1 ? 503 : 200,options.headers["Idempotency-Key"],{cost:{id:1}});
+  };
+  await q.flushQueue();
+  await q.flushQueue();
+  assert.deepEqual(order,[10]);
+  rows[0].nextRetryAt = 0;
+  await q.flushQueue();
+  assert.deepEqual(order,[10,10,20]);
+  await q.enqueueWrite("/api/costs","POST",body);
+  q.setQueueContext("different");
+  assert.equal((await q.flushQueue()).synced,0);
+  assert.equal((await q.getQueueStats()).rejected,1);
+  q.setQueueContext("fixture");
+  globalThis.fetch = async () => response(429,"");
+  assert.equal((await q.flushQueue()).retrying,1);
+  assert.equal(rows[0].lastStatus,429);
+  await q.clearQueue();
+  console.log("Offline queue tests passed");
 })();
