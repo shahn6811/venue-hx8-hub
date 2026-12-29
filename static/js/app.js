@@ -2014,6 +2014,7 @@ function applyDashboard(payload, fromRead = false, sample = false) {
   const passOn = Boolean(payload.app_meta?.passcode_enabled) && !demoMode;
   $("drawerSignOutBtn")?.classList.toggle("hidden", !passOn);
   $("signOutBtn")?.classList.toggle("hidden", !passOn);
+  $("revokeAllBtn")?.classList.toggle("hidden", !passOn);
 }
 
 async function fetchDashboard(userInitiated = false, periodic = false) {
@@ -2100,7 +2101,9 @@ function openSettingsModal() {
     bs.textContent = meta.backup_copy_configured ? "Off-machine backup: Active" : "Off-machine backup: Off (env unset)";
     bs.className = `badge ${meta.backup_copy_configured ? "badge-ok" : ""}`;
   }
-  $("signOutBtn")?.classList.toggle("hidden", !meta.passcode_enabled);
+  const canSignOut = Boolean(meta.passcode_enabled) && !demoMode;
+  $("signOutBtn")?.classList.toggle("hidden", !canSignOut);
+  $("revokeAllBtn")?.classList.toggle("hidden", !canSignOut);
   $("settingsModal").classList.remove("hidden");
 }
 
@@ -2242,6 +2245,30 @@ function wireEvents() {
   };
   $("signOutBtn")?.addEventListener("click", doSignOut);
   $("drawerSignOutBtn")?.addEventListener("click", doSignOut);
+  $("revokeAllBtn")?.addEventListener("click", async () => {
+    if (demoMode) return;
+    if (!confirm("Sign out this browser and revoke all mobile/tablet tokens? Every device will need to sign in again.")) return;
+    try {
+      if (!await confirmQueueRemoval()) return;
+    } catch {
+      showToast("Could not check unsynced changes. Try again before revoking.", "warning");
+      return;
+    }
+    try {
+      localStorage.setItem("hub-signout", String(Date.now()));
+      localStorage.removeItem("venue_emergency_card_offline");
+      localStorage.removeItem("venue_parking_note_offline");
+      localStorage.removeItem("venue_last_station");
+      navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_ALL_CACHES" });
+      if (window.caches) {
+        const ks = await caches.keys();
+        await Promise.all(ks.map((k) => caches.delete(k)));
+      }
+      await fetch("/api/auth/revoke-all", { method: "POST", headers: { Accept: "application/json" } });
+    } catch {} finally {
+      window.location.href = "/login";
+    }
+  });
 
   // Wake confirmation modal
   $("wakeConfirmCancelBtn").addEventListener("click", closeWake);
