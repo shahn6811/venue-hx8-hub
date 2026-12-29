@@ -26,9 +26,15 @@ def _wire_temp_app(tmp_path, monkeypatch):
 def test_f09_partial_trip_patch_preserves_metrics_and_deleted_trip_hidden(tmp_path, monkeypatch):
     _, client = _wire_temp_app(tmp_path, monkeypatch)
 
-    # Validation rejects bad start_time / out-of-range coords
+    # Validation rejects bad start_time / out-of-range coords / inverted time window
     assert client.post("/api/trips", json={"title": "Bad", "start_time": "nope", "distance_km": 10}).status_code == 400
     assert client.post("/api/trips", json={"title": "Bad", "start_lat": 120.0, "distance_km": 10}).status_code == 400
+    assert client.post("/api/trips", json={
+        "title": "Inverted",
+        "start_time": "2026-12-20 10:00:00",
+        "end_time": "2026-12-20 09:00:00",
+        "distance_km": 10,
+    }).status_code == 400
 
     # Create full manual trip
     r1 = client.post("/api/trips", json={
@@ -65,6 +71,20 @@ def test_f09_partial_trip_patch_preserves_metrics_and_deleted_trip_hidden(tmp_pa
     assert up["end_name"] == "Baner"
     assert up["start_time"] == "2026-12-20 06:00:00"
     assert up["end_time"] == "2026-12-20 09:00:00"
+
+    # Inverted end_time rejected on PATCH too
+    assert client.patch(f"/api/journeys/{tid}", json={
+        "source": "manual",
+        "start_time": "2026-12-20 10:00:00",
+        "end_time": "2026-12-20 08:00:00",
+    }).status_code == 400
+
+    # Invalid source allowlist rejected on detail / compare / export / route
+    assert client.get(f"/api/journeys/{tid}?source=bogus").status_code == 400
+    assert client.get(f"/api/journeys/{tid}/export.json?source=bogus").status_code == 400
+    assert client.get(f"/api/journeys/{tid}/route?source=bogus").status_code == 400
+    assert client.get(f"/api/journeys/{tid}/export.gpx?source=manual").status_code == 400
+    assert client.get(f"/api/trips/compare?a=bogus:{tid}&b=manual:{tid}").status_code == 400
 
     # Unicode digit compare ID rejected
     assert client.get(f"/api/trips/compare?a=manual:٣&b=manual:{tid}").status_code == 400

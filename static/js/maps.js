@@ -154,10 +154,13 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
           "position:absolute;inset:0;z-index:500;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1.25rem;background:rgba(9,11,16,0.78);backdrop-filter:blur(4px);color:#f3f5f8;border-radius:10px;pointer-events:none;";
         el.appendChild(notice);
       }
+      const noGpsDesc = source === "bluelink"
+        ? "Hyundai India CCU pushed odometer telemetry without GPS for this trip. Only recorded vehicle positions are shown."
+        : "No start/end coordinates were entered for this manual or imported trip.";
       notice.innerHTML =
         `<div style="margin-bottom:8px;opacity:0.85">${icon("pin", 22)}</div>` +
         '<div style="font-size:13px;font-weight:600">No GPS Breadcrumbs Recorded</div>' +
-        '<div style="font-size:11.5px;opacity:0.78;max-width:260px;margin-top:4px;line-height:1.45">Hyundai India CCU pushed odometer telemetry without GPS for this trip. Only recorded vehicle positions are shown.</div>';
+        `<div style="font-size:11.5px;opacity:0.78;max-width:260px;margin-top:4px;line-height:1.45">${noGpsDesc}</div>`;
     }
     setTimeout(() => map.invalidateSize(), 120);
     return [];
@@ -204,6 +207,17 @@ export function setPlaybackIndex(routePoints, idx) {
   playbackMarker.setLatLng(routePoints[i]);
 }
 
+export function formatPlaybackLabel(routePoints, idx, snaps) {
+  if (!routePoints || !routePoints.length) return "—";
+  const pct = idx / Math.max(1, routePoints.length - 1);
+  const sIdx = snaps && snaps.length ? Math.min(snaps.length - 1, Math.round(pct * (snaps.length - 1))) : -1;
+  if (sIdx >= 0) {
+    const s = snaps[sIdx];
+    return `${String(s.vehicle_time || "").slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
+  }
+  return `Point ${idx + 1} / ${routePoints.length}`;
+}
+
 export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps) {
   if (playbackTimer) {
     stopPlayback();
@@ -223,13 +237,6 @@ export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps) {
     }
     sliderEl.value = idx;
     setPlaybackIndex(routePoints, idx);
-    const pct = idx / Math.max(1, routePoints.length - 1);
-    const sIdx = snaps.length ? Math.min(snaps.length - 1, Math.round(pct * (snaps.length - 1))) : -1;
-    if (sIdx >= 0) {
-      const s = snaps[sIdx];
-      labelEl.textContent = `${String(s.vehicle_time || "").slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
-    } else {
-      labelEl.textContent = `Point ${idx + 1} / ${routePoints.length}`;
-    }
+    labelEl.textContent = formatPlaybackLabel(routePoints, idx, snaps);
   }, 80);
 }
