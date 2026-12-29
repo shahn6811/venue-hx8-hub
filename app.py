@@ -1434,7 +1434,9 @@ def api_document_create():
         f = request.files.get("file")
         if f and f.filename:
             orig = secure_filename(f.filename)
-            ext = Path(orig).suffix.lower() or ".pdf"
+            ext = Path(orig).suffix.lower()
+            if not ext:
+                return jsonify({"error": "File must include an extension (.pdf, .png, .jpg, .webp, .gif, .heic)."}), 400
             if ext not in ALLOWED_UPLOAD_EXT:
                 return jsonify({"error": f"File type {ext} not allowed."}), 400
             try:
@@ -1475,6 +1477,18 @@ def api_document_create():
 @app.get("/api/documents/file/<path:filename>")
 def api_serve_document(filename: str):
     return _serve_safe_file(db_mgr.documents_dir, filename, kind="document")
+
+
+@app.patch("/api/documents/<int:doc_id>")
+def api_document_update(doc_id: int):
+    body = _json_dict()
+    try:
+        doc = vault.save_document(body, doc_id=doc_id)
+        return jsonify({"document": doc, "dashboard": _build_dashboard()})
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.delete("/api/documents/<int:doc_id>")

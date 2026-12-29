@@ -71,29 +71,45 @@ class CarSuperAppStore:
             raise ValueError("expiry_date cannot be earlier than issue_date.")
 
     def save_document(self, payload: Dict[str, Any], doc_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
-        self.validate_document_payload(payload)
-        title = str(payload.get("title") or "").strip()
-        issue_date = (payload.get("issue_date") or "").strip()[:10] or None
-        expiry_date = (payload.get("expiry_date") or "").strip()[:10] or None
         with self._lock, self.db.connect() as conn:
             if doc_id is not None:
-                cur = conn.execute(
+                existing = conn.execute(
+                    "SELECT * FROM documents WHERE id=? AND deleted_at IS NULL",
+                    (doc_id,),
+                ).fetchone()
+                if not existing:
+                    raise LookupError("Document not found.")
+                merged = {
+                    "title": existing["title"] if "title" not in payload else payload.get("title"),
+                    "doc_type": existing["doc_type"] if "doc_type" not in payload else (payload.get("doc_type") or "Other"),
+                    "doc_number": existing["doc_number"] if "doc_number" not in payload else payload.get("doc_number"),
+                    "issue_date": existing["issue_date"] if "issue_date" not in payload else payload.get("issue_date"),
+                    "expiry_date": existing["expiry_date"] if "expiry_date" not in payload else payload.get("expiry_date"),
+                    "notes": existing["notes"] if "notes" not in payload else payload.get("notes"),
+                }
+                self.validate_document_payload(merged)
+                title = str(merged["title"] or "").strip()
+                issue_date = (str(merged["issue_date"] or "").strip()[:10]) or None
+                expiry_date = (str(merged["expiry_date"] or "").strip()[:10]) or None
+                conn.execute(
                     """
                     UPDATE documents SET title=?, doc_type=?, doc_number=?, issue_date=?, expiry_date=?, notes=?
                     WHERE id=? AND deleted_at IS NULL
                     """,
                     (
-                        title, payload.get("doc_type") or "Other",
-                        (payload.get("doc_number") or "").strip() or None,
+                        title, merged["doc_type"] or "Other",
+                        (str(merged["doc_number"] or "").strip()) or None,
                         issue_date, expiry_date,
-                        (payload.get("notes") or "").strip() or None,
+                        (str(merged["notes"] or "").strip()) or None,
                         doc_id,
                     ),
                 )
-                if cur.rowcount == 0:
-                    raise LookupError("Document not found.")
                 did = doc_id
             else:
+                self.validate_document_payload(payload)
+                title = str(payload.get("title") or "").strip()
+                issue_date = (payload.get("issue_date") or "").strip()[:10] or None
+                expiry_date = (payload.get("expiry_date") or "").strip()[:10] or None
                 cur = write_once(conn, operation,
                     """
                     INSERT INTO documents (vehicle_id, title, doc_type, doc_number, issue_date, expiry_date, filename, original_name, mime_type, notes, created_at)
