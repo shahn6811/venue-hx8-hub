@@ -59,10 +59,16 @@ class CarSuperAppStore:
         title = str(payload.get("title") or "").strip()
         if not title:
             raise ValueError("Document title is required.")
+        parsed = {}
         for dk in ("issue_date", "expiry_date"):
             raw = (payload.get(dk) or "").strip()
-            if raw and _parse_dt(f"{raw[:10]} 00:00:00") is None:
-                raise ValueError(f"{dk} must be a valid YYYY-MM-DD date.")
+            if raw:
+                dt = _parse_dt(f"{raw[:10]} 00:00:00")
+                if dt is None:
+                    raise ValueError(f"{dk} must be a valid YYYY-MM-DD date.")
+                parsed[dk] = dt.date()
+        if "issue_date" in parsed and "expiry_date" in parsed and parsed["expiry_date"] < parsed["issue_date"]:
+            raise ValueError("expiry_date cannot be earlier than issue_date.")
 
     def save_document(self, payload: Dict[str, Any], doc_id: Optional[int] = None, *, operation=None) -> Dict[str, Any]:
         self.validate_document_payload(payload)
