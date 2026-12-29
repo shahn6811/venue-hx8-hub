@@ -66,10 +66,14 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, v
 
   container.innerHTML = data.groups.map((g) => `
     <div class="space-y-2.5">
-      <div class="micro-label px-1 sticky top-[58px] py-1" style="background:var(--bg);z-index:5">${esc(fmtGroupHeading(g.group, groupBy))}</div>
+      <div class="tl-group-hdr">
+        <span class="micro-label">${esc(fmtGroupHeading(g.group, groupBy))}</span>
+        <span class="tl-group-count">${g.items.length} event${g.items.length === 1 ? "" : "s"}</span>
+      </div>
       <div class="tl-group">
         ${g.items.map((it) => {
           const isTrip = it.kind === "trip" && it.ref;
+          const safeKind = KIND_ICONS[it.kind] ? it.kind : "dwell";
           const badgeCls = it.badge === "recovered" || it.badge === "expiring_soon"
             ? "badge-warn"
             : it.badge === "expired" || it.severity === "danger"
@@ -89,18 +93,21 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, v
           const timeLbl = it.kind === "document" ? "expiry" : String(it.timestamp || "").slice(11, 16) || String(it.timestamp || "").slice(0, 10);
           return `
             <div class="tl-item">
-              <span class="tl-dot ${esc(it.kind)}"></span>
-              <div class="card card-hover px-4 py-3 text-xs ${isTrip ? "cursor-pointer" : ""}" ${isTrip ? `role="button" tabindex="0" data-tl-trip-id="${it.ref.id}" data-tl-trip-src="${esc(it.ref.source)}"` : ""}>
+              <span class="tl-dot ${safeKind}" aria-hidden="true"></span>
+              <div class="tl-event-card text-xs ${isTrip ? "is-clickable" : ""}" ${isTrip ? `role="button" tabindex="0" data-tl-trip-id="${it.ref.id}" data-tl-trip-src="${esc(it.ref.source)}"` : ""}>
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-center gap-2 min-w-0">
-                    <span class="text-muted">${icon(KIND_ICONS[it.kind] || "clock", 14)}</span>
+                    <span class="tl-kind-chip ${safeKind}" aria-hidden="true">${icon(KIND_ICONS[safeKind] || "clock", 13)}</span>
                     <strong class="text-primary font-semibold truncate">${esc(maskText(String(it.title || "").replace(/\bFuelio\b/gi, "CSV")))}</strong>
                     ${it.badge ? `<span class="badge ${badgeCls}">${esc(it.badge)}</span>` : ""}
                   </div>
-                  <span class="text-[11px] text-muted tabular-nums">${esc(timeLbl)}</span>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span class="text-[11px] text-muted tabular-nums">${esc(timeLbl)}</span>
+                    ${isTrip ? `<span class="text-[11px] font-semibold text-accent">Route →</span>` : ""}
+                  </div>
                 </div>
-                ${it.subtitle ? `<div class="text-secondary mt-1 truncate">${esc((it.kind === "fuel" ? maskStation(it.subtitle) : maskText(it.subtitle)).replace(/\bFuelio\b/gi, "CSV"))}</div>` : ""}
-                ${chips.length ? `<div class="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[11px] text-muted tabular-nums">${chips.map((c) => `<span>${esc(c)}</span>`).join("")}</div>` : ""}
+                ${it.subtitle ? `<div class="text-secondary mt-1.5 truncate">${esc((it.kind === "fuel" ? maskStation(it.subtitle) : maskText(it.subtitle)).replace(/\bFuelio\b/gi, "CSV"))}</div>` : ""}
+                ${chips.length ? `<div class="tl-chips-row">${chips.map((c) => `<span class="tl-chip">${esc(c)}</span>`).join("")}</div>` : ""}
               </div>
             </div>`;
         }).join("")}

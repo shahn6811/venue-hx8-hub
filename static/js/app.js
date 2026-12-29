@@ -2319,7 +2319,17 @@ function wireEvents() {
   $("snapPrevBtn").onclick = () => { state.snapOffset = Math.max(0, state.snapOffset - 40); loadSnapshotsPage(); };
   $("snapNextBtn").onclick = () => { state.snapOffset += 40; loadSnapshotsPage(); };
 
-  $("tlKindSelect").onchange = (e) => { state.timelineKind = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
+  const syncTlLegend = (val) => {
+    document.querySelectorAll("[data-tl-kind]").forEach((p) => p.classList.toggle("is-active", p.dataset.tlKind === val));
+  };
+  $("tlKindSelect").onchange = (e) => { state.timelineKind = e.target.value; state.timelineOffset = 0; syncTlLegend(e.target.value); refreshTimeline(); };
+  document.querySelectorAll("[data-tl-kind]").forEach((p) => p.onclick = () => {
+    $("tlKindSelect").value = p.dataset.tlKind;
+    state.timelineKind = p.dataset.tlKind;
+    state.timelineOffset = 0;
+    syncTlLegend(p.dataset.tlKind);
+    refreshTimeline();
+  });
   $("tlGroupSelect").onchange = (e) => { state.timelineGroup = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
   $("tlSearchInput").oninput = debounce(() => { state.timelineOffset = 0; refreshTimeline(); }, 200);
   $("tlPrevBtn").onclick = () => { state.timelineOffset = Math.max(0, state.timelineOffset - 50); refreshTimeline(); };

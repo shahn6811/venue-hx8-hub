@@ -465,29 +465,46 @@
 
         <!-- ==================== TAB: CAR LIFE TIMELINE ==================== -->
         <section id="tab-timeline" class="hidden space-y-4">
-          <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="text-base font-semibold text-primary">Car Life Timeline</h2>
-              <p class="text-xs text-muted mt-0.5">Drives, parked dwell &amp; 12V drain, refuels, costs, tyres, documents &amp; alerts</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="search-wrap" style="width:200px">
-                <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                <input id="tlSearchInput" type="text" placeholder="Search events…" class="app-input" />
-                <span class="kbd-hint">/</span>
+          <div class="tl-hero-card">
+            <div class="tl-hero-top">
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="tl-icon-badge" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                </span>
+                <div class="min-w-0">
+                  <h2 class="text-base font-semibold text-primary">Car Life Timeline</h2>
+                  <p class="text-xs text-muted mt-0.5">Drives, parked dwell &amp; 12V drain, refuels, costs, tyres, documents &amp; alerts</p>
+                </div>
               </div>
-              <select id="tlKindSelect" class="app-input" style="width:auto">
-                <option value="all">All Events</option><option value="trip">Drives</option><option value="dwell">Parked Dwell</option>
-                <option value="fuel">Refuels</option><option value="cost">Costs</option><option value="tyre">Tyres</option>
-                <option value="document">Docs</option><option value="alert">Alerts</option>
-              </select>
-              <select id="tlGroupSelect" class="app-input" style="width:auto">
-                <option value="day">By Day</option><option value="week">By Week</option><option value="month">By Month</option><option value="year">By Year</option>
-              </select>
+              <div class="tl-toolbar">
+                <div class="search-wrap tl-search-box">
+                  <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                  <input id="tlSearchInput" type="text" placeholder="Search events…" class="app-input" />
+                  <span class="kbd-hint">/</span>
+                </div>
+                <select id="tlKindSelect" aria-label="Filter event kind" class="app-input" style="width:auto">
+                  <option value="all">All Events</option><option value="trip">Drives</option><option value="dwell">Parked Dwell</option>
+                  <option value="fuel">Refuels</option><option value="cost">Costs</option><option value="tyre">Tyres</option>
+                  <option value="document">Docs</option><option value="alert">Alerts</option>
+                </select>
+                <select id="tlGroupSelect" aria-label="Group timeline by" class="app-input" style="width:auto">
+                  <option value="day">By Day</option><option value="week">By Week</option><option value="month">By Month</option><option value="year">By Year</option>
+                </select>
+              </div>
+            </div>
+            <div class="tl-legend" id="tlLegendPills" role="group" aria-label="Quick event filters">
+              <button type="button" class="tl-legend-pill is-active" data-tl-kind="all">All</button>
+              <button type="button" class="tl-legend-pill" data-tl-kind="trip"><span class="tl-legend-dot" style="background:var(--accent)"></span>Drives</button>
+              <button type="button" class="tl-legend-pill" data-tl-kind="fuel"><span class="tl-legend-dot" style="background:var(--ok)"></span>Fuel</button>
+              <button type="button" class="tl-legend-pill" data-tl-kind="cost"><span class="tl-legend-dot" style="background:var(--warn)"></span>Costs</button>
+              <button type="button" class="tl-legend-pill" data-tl-kind="dwell"><span class="tl-legend-dot" style="background:var(--muted)"></span>Dwell</button>
+              <button type="button" class="tl-legend-pill" data-tl-kind="tyre"><span class="tl-legend-dot" style="background:var(--text-2)"></span>Tyres</button>
+              <button type="button" class="tl-legend-pill" data-tl-kind="document"><span class="tl-legend-dot" style="background:var(--accent)"></span>Docs</button>
+              <button type="button" class="tl-legend-pill" data-tl-kind="alert"><span class="tl-legend-dot" style="background:var(--danger)"></span>Alerts</button>
             </div>
           </div>
           <div id="timelineContainer" class="space-y-4"></div>
-          <div class="card px-4 py-2.5 flex items-center justify-between text-xs">
+          <div class="tl-pager">
             <span id="timelineMeta" class="text-muted tabular-nums">—</span>
             <div class="flex gap-2">
               <button id="tlPrevBtn" type="button" class="btn btn-sm">← Prev</button>
