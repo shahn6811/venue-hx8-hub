@@ -1972,6 +1972,105 @@ section[id^="tab-"]:not(.hidden) {
   .tl-legend-pill { flex-shrink: 0; }
 }
 
+/* Phase U6 — Smart Insights & Analytics */
+.smart-hero-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  transition: transform 180ms var(--ease-out), border-color 180ms var(--ease-out), box-shadow 220ms var(--ease-out);
+}
+.smart-hero-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.9;
+}
+.smart-hero-card > * { position: relative; z-index: 1; }
+@media (hover: hover) {
+  .smart-hero-card:hover { transform: translateY(-1.5px); }
+}
+.smart-hero-card.is-emerald::before {
+  background: radial-gradient(ellipse 72% 72% at 10% 0%, rgba(16, 185, 129, 0.13), transparent 68%);
+}
+.smart-hero-card.is-indigo::before {
+  background: radial-gradient(ellipse 72% 72% at 90% 0%, rgba(99, 102, 241, 0.13), transparent 68%);
+}
+.smart-hero-card.is-amber::before {
+  background: radial-gradient(ellipse 72% 72% at 90% 100%, rgba(245, 158, 11, 0.12), transparent 68%);
+}
+[data-theme="light"] .smart-hero-card.is-emerald::before {
+  background: radial-gradient(ellipse 72% 72% at 10% 0%, rgba(5, 150, 105, 0.07), transparent 68%);
+}
+[data-theme="light"] .smart-hero-card.is-indigo::before {
+  background: radial-gradient(ellipse 72% 72% at 90% 0%, rgba(79, 70, 229, 0.07), transparent 68%);
+}
+[data-theme="light"] .smart-hero-card.is-amber::before {
+  background: radial-gradient(ellipse 72% 72% at 90% 100%, rgba(217, 119, 6, 0.06), transparent 68%);
+}
+.smart-score-ring {
+  filter: drop-shadow(0 0 6px rgba(99, 102, 241, 0.34));
+}
+.smart-score-ring[data-state="ok"] {
+  filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.35));
+}
+.smart-score-ring[data-state="warn"] {
+  filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.36));
+}
+.smart-score-ring[data-state="none"] {
+  filter: none;
+}
+.smart-rank-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  transition: border-color 140ms var(--ease-out);
+}
+.smart-rank-row.is-top {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+}
+.smart-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.smart-accordion > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.smart-accordion > summary::-webkit-details-marker { display: none; }
+.smart-accordion > summary::after {
+  content: "▾";
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: auto;
+  flex-shrink: 0;
+  transition: transform 150ms var(--ease-out);
+}
+.smart-accordion[open] > summary::after { transform: rotate(180deg); }
+.smart-head-row {
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 /* Mobile Floating Frosted-Glass Dock */
 .mobile-bottom-nav {
   display: none;

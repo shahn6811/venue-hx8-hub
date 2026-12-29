@@ -515,14 +515,14 @@
 
         <!-- ==================== TAB: SMART INSIGHTS ==================== -->
         <section id="tab-smart" class="hidden space-y-4">
-          <div id="mergeSuggestBanner" class="hidden card p-4 flex flex-wrap items-center justify-between gap-3 text-xs" style="border-color:var(--border-accent);background:var(--accent-soft)">
+          <div id="mergeSuggestBanner" class="hidden fuel-draft-banner p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <span id="mergeSuggestText" class="text-primary font-medium"></span>
             <button id="applyQuickMergeBtn" type="button" class="btn btn-primary btn-sm">Merge Quick Stops (≤ 6m)</button>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             <!-- Dual-Bar Real vs Hyundai MID Range -->
-            <div class="card p-5 space-y-3">
+            <div class="card card-hover smart-hero-card is-emerald p-5 space-y-3">
               <div class="flex items-center justify-between gap-2">
                 <div class="micro-label">Real vs MID Range</div>
                 <span id="smRangeGapBadge" class="badge tabular-nums">—</span>
@@ -537,7 +537,7 @@
               <div id="smMidDteSub" class="hidden">—</div>
             </div>
 
-            <div class="card p-5 flex flex-col justify-between gap-2">
+            <div class="card card-hover smart-hero-card is-indigo p-5 flex flex-col justify-between gap-2">
               <div class="micro-label">Next Refuel Predictor</div>
               <div>
                 <div id="smRefuelDays" class="hero-num text-[28px] text-primary">—</div>
@@ -545,7 +545,7 @@
               </div>
             </div>
 
-            <div class="card p-5 flex flex-col justify-between gap-2">
+            <div class="card card-hover smart-hero-card is-indigo p-5 flex flex-col justify-between gap-2">
               <div class="micro-label">Find My Venue / Parking</div>
               <div>
                 <div id="smParkState" class="text-lg font-semibold text-primary">—</div>
@@ -557,7 +557,7 @@
               </div>
             </div>
 
-            <div class="card p-5 flex flex-col justify-between gap-2">
+            <div class="card card-hover smart-hero-card is-emerald p-5 flex flex-col justify-between gap-2">
               <div class="micro-label">12V Battery Safety</div>
               <div>
                 <div id="smDrainRisk" class="text-base font-semibold text-ok">—</div>
@@ -568,7 +568,7 @@
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div class="card p-5 space-y-3">
+            <div class="card smart-hero-card is-amber p-5 space-y-3">
               <div class="flex justify-between items-center">
                 <h3 class="text-sm font-semibold text-primary">Monthly Budget</h3>
                 <span id="smBudgetPct" class="badge badge-accent tabular-nums">—</span>
@@ -584,7 +584,7 @@
               </div>
             </div>
 
-            <div id="smWorkCard" class="hidden card p-5 flex flex-col justify-between gap-2">
+            <div id="smWorkCard" class="hidden card smart-hero-card is-emerald p-5 flex flex-col justify-between gap-2">
               <h3 class="text-sm font-semibold text-primary">Work Mileage Deduction</h3>
               <div>
                 <div id="smWorkVal" class="hero-num text-[28px] text-ok">₹0</div>
@@ -592,16 +592,16 @@
               </div>
             </div>
 
-            <div class="card p-5 flex items-center justify-between gap-4">
+            <div class="card smart-hero-card is-indigo p-5 flex items-center justify-between gap-4">
               <div class="min-w-0">
                 <h3 class="text-sm font-semibold text-primary">Efficiency Drift &amp; Score</h3>
                 <div id="smDriftVal" class="kpi-num text-xl text-primary mt-2">—</div>
                 <div id="smDriftSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
               </div>
               <div class="relative w-16 h-16 shrink-0 flex items-center justify-center">
-                <svg class="w-16 h-16" viewBox="0 0 64 64" aria-hidden="true">
+                <svg class="w-16 h-16 smart-score-ring" data-state="none" viewBox="0 0 64 64" aria-hidden="true">
                   <circle cx="32" cy="32" r="26" fill="none" stroke="var(--ring-track)" stroke-width="5.5" />
-                  <circle id="smScoreRing" cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="163.36" stroke-dashoffset="163.36" />
+                  <circle id="smScoreRing" cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="163.36" stroke-dashoffset="163.36" style="transition:stroke-dashoffset 420ms cubic-bezier(0.16,1,0.3,1)" />
                 </svg>
                 <span id="smScoreVal" class="absolute text-sm font-bold text-primary tabular-nums">—</span>
               </div>
@@ -610,7 +610,10 @@
 
           <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <div class="card overflow-hidden">
-              <div class="p-4 border-b" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Fuel Grade Comparison (91 vs 95 vs E20)</h3></div>
+              <div class="smart-head-row">
+                <h3 class="text-sm font-semibold text-primary">Fuel Grade Comparison</h3>
+                <span class="text-[11px] text-muted">91 vs 95 vs E20</span>
+              </div>
               <div class="overflow-x-auto">
                 <table class="data-table data-table-compact">
                   <thead><tr><th>Grade</th><th class="num">Fills</th><th id="smGradePriceCol" class="num">Avg ₹/L</th><th id="smGradeEconCol" class="num">Avg km/L</th><th id="smGradeCostCol" class="num">Actual ₹/km</th></tr></thead>
@@ -618,10 +621,16 @@
                 </table>
               </div>
             </div>
-            <div class="card p-5 space-y-3"><h3 class="text-sm font-semibold text-primary">Best-Value Petrol Stations</h3><div id="smStationRank" class="space-y-2 max-h-60 overflow-y-auto text-xs"></div></div>
+            <div class="card p-5 space-y-3">
+              <div class="fuel-chart-head">
+                <h3 class="text-sm font-semibold text-primary">Best-Value Petrol Stations</h3>
+                <span class="text-[11px] text-muted">Ranked by last price</span>
+              </div>
+              <div id="smStationRank" class="space-y-2 max-h-60 overflow-y-auto text-xs"></div>
+            </div>
           </div>
 
-          <details class="card overflow-hidden">
+          <details class="card smart-accordion overflow-hidden">
             <summary class="p-4 text-sm font-semibold text-primary cursor-pointer select-none">Driving Patterns (Hour &amp; Weekday Heatmaps)</summary>
             <div class="p-4 pt-0 grid grid-cols-1 lg:grid-cols-2 gap-4 border-t" style="border-color:var(--border)">
               <div class="pt-3 space-y-2.5"><div class="flex justify-between items-center"><h3 class="text-xs font-semibold text-muted uppercase">By Hour</h3><span id="smPeakHour" class="badge tabular-nums"></span></div><div class="h-[200px] relative"><canvas id="smHourChart"></canvas></div></div>
@@ -630,20 +639,29 @@
           </details>
 
           <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            <div class="card p-5 space-y-3"><h3 class="text-sm font-semibold text-primary">Predicted Service Dates</h3><div id="smServiceForecasts" class="space-y-2 max-h-64 overflow-y-auto text-xs"></div></div>
             <div class="card p-5 space-y-3">
-              <h3 class="text-sm font-semibold text-primary">Geofences / Saved Places</h3>
+              <div class="fuel-chart-head">
+                <h3 class="text-sm font-semibold text-primary">Predicted Service Dates</h3>
+                <span class="text-[11px] text-muted">At current drive rate</span>
+              </div>
+              <div id="smServiceForecasts" class="space-y-2 max-h-64 overflow-y-auto text-xs"></div>
+            </div>
+            <div class="card p-5 space-y-3">
+              <div class="fuel-chart-head">
+                <h3 class="text-sm font-semibold text-primary">Geofences / Saved Places</h3>
+                <span class="text-[11px] text-muted">Named parking labels</span>
+              </div>
               <div id="smGeofenceList" class="space-y-2 text-xs"></div>
               <form id="geofenceForm" class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t text-xs" style="border-color:var(--border)">
-                <input id="gfName" required placeholder="Home / Office" class="app-input" />
-                <input id="gfLat" type="number" step="any" placeholder="Lat (auto)" class="app-input" />
-                <input id="gfLon" type="number" step="any" placeholder="Lon (auto)" class="app-input" />
+                <input id="gfName" required aria-label="Place name" placeholder="Home / Office" class="app-input" />
+                <input id="gfLat" type="number" step="any" aria-label="Latitude" placeholder="Lat (auto)" class="app-input tabular-nums" />
+                <input id="gfLon" type="number" step="any" aria-label="Longitude" placeholder="Lon (auto)" class="app-input tabular-nums" />
                 <button type="submit" class="btn btn-primary">+ Save</button>
               </form>
             </div>
           </div>
 
-          <details class="card overflow-hidden">
+          <details class="card smart-accordion overflow-hidden">
             <summary class="p-4 flex flex-wrap justify-between items-center gap-2 cursor-pointer select-none">
               <span class="text-sm font-semibold text-primary">Data Truth Matrix &amp; Sensor Limits</span>
               <span id="smLagBadge" class="badge badge-warn tabular-nums"></span>

@@ -895,8 +895,10 @@ function renderSmart() {
   const sRing = $("smScoreRing");
   if (sRing) {
     const sp = score != null ? Math.max(0, Math.min(100, score)) : 0;
+    const scoreState = score == null ? "none" : sp >= 80 ? "ok" : sp >= 60 ? "accent" : "warn";
     sRing.setAttribute("stroke-dashoffset", String((SCORE_CIRC * (1 - sp / 100)).toFixed(2)));
-    sRing.setAttribute("stroke", sp >= 80 ? "var(--ok)" : sp >= 60 ? "var(--accent)" : "var(--warn)");
+    sRing.setAttribute("stroke", scoreState === "ok" ? "var(--ok)" : scoreState === "accent" ? "var(--accent)" : scoreState === "warn" ? "var(--warn)" : "var(--ring-track)");
+    if (sRing.parentElement) sRing.parentElement.dataset.state = scoreState;
   }
 
   if ($("smGradePriceCol")) $("smGradePriceCol").textContent = state.unit === "imperial" ? "Avg ₹/gal" : "Avg ₹/L";
@@ -925,25 +927,25 @@ function renderSmart() {
 
   const rank = sm.station_ranking || [];
   $("smStationRank").innerHTML = rank.length ? rank.map((s, i) => `
-    <div class="card-subtle px-3 py-2 flex items-center justify-between gap-2">
+    <div class="smart-rank-row ${i === 0 ? "is-top" : ""}">
       <div class="flex items-center gap-2 min-w-0">
-        <span class="badge tabular-nums">#${i + 1}</span>
+        <span class="badge ${i === 0 ? "badge-ok" : ""} tabular-nums">#${i + 1}</span>
         <span class="truncate font-medium text-primary">${esc(maskStation(s.name))}</span>
         ${i === 0 ? '<span class="badge badge-ok">Best value</span>' : ""}
       </div>
-      <span class="font-semibold tabular-nums text-ok">${fmtPricePerVol(s.last_price_l)}</span>
+      <span class="font-semibold tabular-nums text-ok shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No priced stations logged yet.</div>';
 
   const svcs = sm.service_forecasts || [];
   $("smServiceForecasts").innerHTML = svcs.length ? svcs.map((m) => `
-    <div class="card-subtle px-3 py-2 flex justify-between gap-2">
-      <div><div class="font-medium text-primary">${esc(m.item_name)}</div><div class="text-[11px] text-muted tabular-nums">${fmtDist(m.remaining_km, 0)} remaining</div></div>
-      <div class="text-right tabular-nums"><div class="text-primary font-semibold">${esc(m.est_due_date || "—")}</div><div class="text-[11px] text-muted">${m.est_days_left != null ? "~" + m.est_days_left + "d" : ""}</div></div>
+    <div class="smart-item-row">
+      <div class="min-w-0"><div class="font-medium text-primary truncate">${esc(m.item_name)}</div><div class="text-[11px] text-muted tabular-nums">${fmtDist(m.remaining_km, 0)} remaining</div></div>
+      <div class="text-right tabular-nums shrink-0"><div class="text-primary font-semibold">${esc(m.est_due_date || "—")}</div><div class="text-[11px] text-muted">${m.est_days_left != null ? "~" + m.est_days_left + "d" : ""}</div></div>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No active service schedules yet.</div>';
 
   const gfs = isPrivacyMode() ? [] : state.data.geofences || [];
   $("smGeofenceList").innerHTML = gfs.length
-    ? gfs.map((g) => `<div class="card-subtle px-3 py-2 flex justify-between items-center"><span class="text-primary font-medium">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button></div>`).join("")
+    ? gfs.map((g) => `<div class="smart-item-row"><span class="text-primary font-medium truncate">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button></div>`).join("")
     : '<div class="text-muted py-2">No saved places yet.</div>';
   $("smGeofenceList").querySelectorAll("[data-del-gf]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit saved places.", "info");
@@ -975,10 +977,11 @@ function renderSmart() {
     </tr>`).join("");
 
   if (sm.heatmap) {
+    const pal = getChartPalette();
     $("smPeakHour").textContent = sm.heatmap.peak_hour != null ? `Peak ${String(sm.heatmap.peak_hour).padStart(2, "0")}:00` : "";
     $("smPeakDay").textContent = sm.heatmap.peak_day ? `Peak ${sm.heatmap.peak_day}` : "";
-    renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: "rgba(99,102,241,0.78)", borderRadius: 4 }]);
-    renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: "rgba(16,185,129,0.78)", borderRadius: 5 }]);
+    renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: pal.accent, borderRadius: 4 }], false, false, { y: " trips" });
+    renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: pal.ok, borderRadius: 5 }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
   }
 }
 
