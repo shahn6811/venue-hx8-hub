@@ -1497,6 +1497,8 @@ class FuelioStore:
         if due_date is not None and _parse_dt(f"{due_date[:10]} 00:00:00") is None:
             raise ValueError("due_date must be a valid YYYY-MM-DD date.")
         due_date = due_date[:10] if due_date else None
+        if due_odo is None and due_date is None:
+            raise ValueError("Provide at least due_odo_km or due_date.")
         with self._lock, self._connect() as conn:
             if reminder_id is not None:
                 cur = conn.execute(
@@ -1570,15 +1572,24 @@ class FuelioStore:
         name = str(payload.get("name") or "").strip()
         if not name:
             raise ValueError("Vehicle name required.")
-        tank_l = _opt_nonneg(payload, "tank_capacity_l")
-        tank_l = tank_l if (tank_l is not None and tank_l > 0) else 45.0
+        tank_raw = _opt_nonneg(payload, "tank_capacity_l")
+        if tank_raw is not None:
+            if tank_raw <= 0 or tank_raw > 200:
+                raise ValueError("tank_capacity_l must be greater than 0 and <= 200.")
+            tank_l = tank_raw
+        else:
+            tank_l = 45.0
+        yr_raw = payload.get("year")
+        year = int(yr_raw) if yr_raw not in (None, "") else 2026
+        if not (1950 <= year <= 2100):
+            raise ValueError("year must be between 1950 and 2100.")
         with self._lock, self._connect() as conn:
             if vehicle_id is not None:
                 cur = conn.execute(
                     "UPDATE vehicles SET name=?, make=?, model=?, year=?, plate=?, tank_capacity_l=?, fuel_type_default=?, insurance=?, description=? WHERE id=?",
                     (
                         name, payload.get("make") or "Hyundai", payload.get("model") or "",
-                        int(payload.get("year") or 2026), payload.get("plate") or "",
+                        year, payload.get("plate") or "",
                         tank_l, payload.get("fuel_type_default") or "Petrol",
                         payload.get("insurance") or "", payload.get("description") or "", vehicle_id,
                     ),
@@ -1591,7 +1602,7 @@ class FuelioStore:
                     "INSERT INTO vehicles (name, make, model, year, plate, tank_capacity_l, fuel_type_default, insurance, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                     (
                         name, payload.get("make") or "Hyundai", payload.get("model") or "",
-                        int(payload.get("year") or 2026), payload.get("plate") or "",
+                        year, payload.get("plate") or "",
                         tank_l, payload.get("fuel_type_default") or "Petrol",
                         payload.get("insurance") or "", payload.get("description") or "",
                     ),

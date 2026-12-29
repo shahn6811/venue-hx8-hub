@@ -45,10 +45,16 @@ def test_f13_obd_bounds_secret_strip_and_reminder_maintenance_validation(tmp_pat
     # Maintenance rejects negative last_service_km
     assert client.patch("/api/maintenance", json={"item_name": "Engine Oil", "last_service_km": -10}).status_code == 400
 
-    # Reminder rejects bad due_date; valid create + delete works
+    # Reminder rejects bad due_date and missing due trigger; valid create + delete works
     assert client.post("/api/reminders", json={"title": "Service", "due_date": "99-99-9999"}).status_code == 400
+    assert client.post("/api/reminders", json={"title": "Triggerless"}).status_code == 400
     r_rem = client.post("/api/reminders", json={"title": "Oil Change", "category": "Service", "due_date": "2027-05-01"})
     assert r_rem.status_code == 201
     rid = r_rem.get_json()["reminder"]["id"]
     assert client.delete(f"/api/reminders/{rid}").status_code == 200
     assert client.delete(f"/api/reminders/{rid}").status_code == 404
+
+    # Vehicle rejects explicit tank_capacity_l <= 0 and absurd year
+    assert client.post("/api/vehicles", json={"name": "BadTank", "tank_capacity_l": 0}).status_code == 400
+    assert client.post("/api/vehicles", json={"name": "BadYear", "year": 1200}).status_code == 400
+    assert client.post("/api/vehicles", json={"name": "SecondCar", "year": 2025, "tank_capacity_l": 50}).status_code == 201
