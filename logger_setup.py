@@ -30,7 +30,7 @@ _SECRET_ENV_NAMES = (
 )
 _REDACT_PATTERNS = [
     re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b"),
-    re.compile(r"((?:password|passwd|token|access_token|refresh_token|authorization|bearer|cookie|pin)\s*[:=]\s*['\"]?)([^'\",\s}]+)", re.IGNORECASE),
+    re.compile(r"((?:password|passwd|token|access_token|refresh_token|authorization|bearer|cookie|pin|x-fastag-key|fastag_key|api_key|passcode|secret)\s*[:=]\s*['\"]?)([^'\",\s}]+)", re.IGNORECASE),
 ]
 
 

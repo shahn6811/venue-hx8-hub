@@ -514,7 +514,11 @@ def _optimize_response(resp: Response) -> Response:
             "frame-ancestors 'none'; base-uri 'self'"
         )
 
-    if request.path.startswith("/api/tracking") or request.path in ("/api/poll", "/api/dashboard", "/api/summary"):
+    if (
+        request.path.startswith("/api/tracking")
+        or request.path.startswith("/api/auth/")
+        or request.path in ("/api/poll", "/api/dashboard", "/api/summary", "/api/webhooks/fastag/rotate-key")
+    ):
         resp.headers["Cache-Control"] = "private, no-store"
     if request.path.startswith("/static/vendor/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=86400")
@@ -597,6 +601,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         "version": APP_VERSION,
         "schema_version": db_mgr.schema_version,
         "passcode_enabled": bool(os.environ.get("VENUE_PASSCODE", "").strip()),
+        "secret_key_configured": bool(os.environ.get("FLASK_SECRET_KEY", "").strip()),
         "single_bluelink_vehicle": True,
         "notifier_configured": bool(notifier_configured()),
         "backup_copy_configured": bool(os.environ.get("BACKUP_COPY_DIR", "").strip()),

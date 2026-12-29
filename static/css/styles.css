@@ -1073,6 +1073,10 @@ a[href="/phone-gps"][hidden] {display:none !important}
 .location-private :is(#refuelLat, #refuelLon, #gfLat, #gfLon, #osmResultsBox, #routePlanResult,
   #findOnRouteBtn, #findNearbyStationsBtn, #fetchWeatherBtn, #geofenceForm, #smGeofenceList,
   #journeyExportLinks, #playbackBar) { display:none !important }
+.location-private :is(#emPolicyNo, #emIcePhone, #emInsurerPhone, #emRsaPhone, #emTowingPhone, #vehPlate, #refuelStation):not(:focus) {
+  filter: blur(5px);
+  transition: filter 150ms ease;
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

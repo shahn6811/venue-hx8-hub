@@ -97,3 +97,43 @@ def test_f01_lockout_sets_retry_after_header(monkeypatch):
     assert blocked_next.status_code == 429
     assert int(blocked_next.headers.get("Retry-After") or "0") > 0
     _reset_limits()
+
+
+def test_p2_log_redaction_nostore_headers_and_secret_flag(monkeypatch):
+    import logging
+    from logger_setup import _SecretRedactionFilter
+
+    # P2-02: extended redaction filter strips fastag/api/passcode/secret values
+    filt = _SecretRedactionFilter()
+    rec = logging.LogRecord(
+        "venue_hub", logging.INFO, "", 1,
+        "x-fastag-key: fk123 fastag_key=fk456 api_key=ak789 passcode=pc000 secret=sc111",
+        (), None,
+    )
+    assert filt.filter(rec)
+    for leak in ("fk123", "fk456", "ak789", "pc000", "sc111"):
+        assert leak not in rec.getMessage()
+
+    # P2-03 & P2-04: no-store cache headers on auth/key-rotate routes + secret_key_configured flag
+    monkeypatch.setenv("VENUE_PASSCODE", "CacheTest123")
+    monkeypatch.delenv("FLASK_SECRET_KEY", raising=False)
+    _reset_limits()
+    client = hub_app.app.test_client()
+    r_login = client.post("/api/auth/login", json={"passcode": "CacheTest123"})
+    assert r_login.status_code == 200
+    assert r_login.headers.get("Cache-Control") == "private, no-store"
+    tok_hdr = {"Authorization": f"Bearer {r_login.get_json()['token']}"}
+
+    r_sig = client.post("/api/auth/signed-url", json={"path": "/api/documents/file/x.pdf"}, headers=tok_hdr)
+    assert r_sig.headers.get("Cache-Control") == "private, no-store"
+
+    r_rot = client.post("/api/webhooks/fastag/rotate-key", headers=tok_hdr)
+    assert r_rot.headers.get("Cache-Control") == "private, no-store"
+
+    r_dash = client.get("/api/dashboard", headers=tok_hdr)
+    assert r_dash.status_code == 200
+    assert r_dash.get_json()["app_meta"]["secret_key_configured"] is False
+
+    r_out = client.post("/api/auth/logout", headers=tok_hdr)
+    assert r_out.headers.get("Cache-Control") == "private, no-store"
+    _reset_limits()
