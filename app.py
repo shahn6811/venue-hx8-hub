@@ -623,7 +623,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         payload,
         geofences=geofences,
         monthly_budget_inr=float(s.get("monthly_budget_inr") or 0.0),
-        reimburse_rate_per_km=float(s.get("reimburse_rate_per_km") or 12.0),
+        reimburse_rate_per_km=12.0 if s.get("reimburse_rate_per_km") is None else float(s["reimburse_rate_per_km"]),
     )
     payload["feature_flags"] = get_feature_flags(store.get_runtime_meta)
     payload["feature_registry"] = get_feature_registry_with_state(store.get_runtime_meta)
