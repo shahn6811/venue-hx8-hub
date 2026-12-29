@@ -460,7 +460,10 @@ function renderOverview() {
     }
 
     $("kpiFuel").textContent = fp !== null ? `${fp}%` : "—";
-    if ($("kpiFuelLitersTag")) $("kpiFuelLitersTag").textContent = an.fuel_remaining_l_est != null ? `~${fmtVol(an.fuel_remaining_l_est, 1)}` : "—";
+    if ($("kpiFuelLitersTag")) {
+      $("kpiFuelLitersTag").textContent = an.fuel_remaining_l_est != null ? `~${fmtVol(an.fuel_remaining_l_est, 1)}` : "—";
+      $("kpiFuelLitersTag").className = `badge tabular-nums ${fp === null ? "" : fp <= 15 ? "badge-danger" : fp <= 28 ? "badge-warn" : "badge-ok"}`.trim();
+    }
     if ($("kpiMidDteMini")) $("kpiMidDteMini").textContent = fmtDist(latest.range_km, 0);
     const realDte = sm.range_comparison?.real_world_dte_km;
     if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = realDte != null ? fmtDist(realDte, 0) : "—";
@@ -469,7 +472,7 @@ function renderOverview() {
       if (realDte != null && latest.range_km != null) {
         const diff = Math.round(realDte - latest.range_km);
         deltaPill.textContent = `${diff > 0 ? "+" : ""}${fmtDist(diff, 0)}`;
-        deltaPill.className = `badge tabular-nums text-[10px] py-0 px-1.5 ${diff < -40 ? "badge-warn" : diff >= 0 ? "badge-ok" : ""}`;
+        deltaPill.className = `badge tabular-nums range-delta-pill ${diff < -40 ? "badge-warn" : diff >= 0 ? "badge-ok" : ""}`.trim();
       } else {
         deltaPill.classList.add("hidden");
       }
@@ -503,7 +506,9 @@ function renderOverview() {
     if (arc) {
       const pct = batt !== null && batt !== undefined ? Math.max(0, Math.min(100, batt)) : 0;
       arc.setAttribute("stroke-dashoffset", String((BATT_CIRC * (1 - pct / 100)).toFixed(2)));
-      arc.setAttribute("stroke", batt !== null && batt !== undefined && batt <= warnLvl ? "var(--danger)" : batt !== null && batt !== undefined && batt <= warnLvl + 10 ? "var(--warn)" : "var(--ok)");
+      const battState = batt === null || batt === undefined ? "none" : batt <= warnLvl ? "danger" : batt <= warnLvl + 10 ? "warn" : "ok";
+      arc.setAttribute("stroke", battState === "danger" ? "var(--danger)" : battState === "warn" ? "var(--warn)" : battState === "ok" ? "var(--ok)" : "var(--ring-track)");
+      if (arc.parentElement) arc.parentElement.dataset.state = battState;
     }
 
     // State-aware Home Card C: Security + Location when Parked/Sleeping vs Speed + Cabin when Driving/Idle
@@ -585,7 +590,10 @@ function renderOverview() {
     $("kpiOdo").textContent = "—";
     $("kpiOdoSub").textContent = "Awaiting first telemetry poll";
     $("kpiFuel").textContent = "—";
-    if ($("kpiFuelLitersTag")) $("kpiFuelLitersTag").textContent = "—";
+    if ($("kpiFuelLitersTag")) {
+      $("kpiFuelLitersTag").textContent = "—";
+      $("kpiFuelLitersTag").className = "badge tabular-nums";
+    }
     if ($("kpiMidDteMini")) $("kpiMidDteMini").textContent = "—";
     if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = "—";
     $("kpiFuelSub").textContent = "No Bluelink tank reading yet";
@@ -599,6 +607,7 @@ function renderOverview() {
     if (arc) {
       arc.setAttribute("stroke-dashoffset", String(BATT_CIRC.toFixed(2)));
       arc.setAttribute("stroke", "var(--ring-track)");
+      if (arc.parentElement) arc.parentElement.dataset.state = "none";
     }
     if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Security";
     $("kpiSpeed").textContent = "—";

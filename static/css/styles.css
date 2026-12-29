@@ -728,29 +728,153 @@ section[id^="tab-"]:not(.hidden) {
 .badge-danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
 .badge-accent { background: var(--accent-soft); color: var(--accent-text); border-color: var(--border-accent); }
 
-/* Segmented Tank Gauge */
+/* Segmented Tank Gauge with 15% Reserve Notch */
+.tank-gauge-wrap {
+  position: relative;
+  padding-top: 2px;
+}
 .tank-segments {
   display: grid;
   grid-template-columns: repeat(10, 1fr);
   gap: 4px;
   width: 100%;
-  height: 10px;
+  height: 14px;
 }
 .tank-seg {
-  border-radius: 3px;
+  border-radius: 5px;
   background: var(--surface-3);
   overflow: hidden;
   position: relative;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 .tank-seg > span {
   position: absolute;
   inset: 0 auto 0 0;
-  background: var(--ok);
-  border-radius: 3px;
-  transition: width 320ms var(--ease-out);
+  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
+  border-radius: 5px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 10px rgba(16, 185, 129, 0.28);
+  transition: width 420ms var(--ease-out);
 }
-.tank-seg.warn > span { background: var(--warn); }
-.tank-seg.danger > span { background: var(--danger); }
+.tank-seg.warn > span {
+  background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 10px rgba(245, 158, 11, 0.30);
+}
+.tank-seg.danger > span {
+  background: linear-gradient(180deg, #fb7185 0%, #dc2626 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 12px rgba(239, 68, 68, 0.36);
+}
+.tank-reserve-notch {
+  position: absolute;
+  left: 15%;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--warn);
+  box-shadow: 0 0 0 1px var(--surface-1);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Phase U1 — Overview Cockpit Hero Polish */
+.quick-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 767px) {
+  .quick-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .quick-strip::-webkit-scrollbar { display: none; }
+  .quick-strip > * { flex-shrink: 0; }
+}
+.hero-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px;
+  transition: transform 180ms var(--ease-out), border-color 180ms var(--ease-out), box-shadow 220ms var(--ease-out);
+}
+.hero-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.9;
+}
+.hero-card > * { position: relative; z-index: 1; }
+@media (hover: hover) {
+  .hero-card:hover { transform: translateY(-1.5px); }
+}
+.hero-fuel::before {
+  background: radial-gradient(ellipse 68% 72% at 12% 0%, rgba(16, 185, 129, 0.14), transparent 68%);
+}
+.hero-odo::before {
+  background: radial-gradient(ellipse 68% 72% at 88% 100%, rgba(99, 102, 241, 0.14), transparent 68%);
+}
+.hero-batt::before {
+  background: radial-gradient(ellipse 75% 75% at 92% 10%, rgba(16, 185, 129, 0.12), transparent 65%);
+}
+[data-theme="light"] .hero-fuel::before {
+  background: radial-gradient(ellipse 70% 70% at 12% 0%, rgba(5, 150, 105, 0.08), transparent 68%);
+}
+[data-theme="light"] .hero-odo::before {
+  background: radial-gradient(ellipse 70% 70% at 88% 100%, rgba(79, 70, 229, 0.08), transparent 68%);
+}
+[data-theme="light"] .hero-batt::before {
+  background: radial-gradient(ellipse 75% 75% at 92% 10%, rgba(5, 150, 105, 0.07), transparent 65%);
+}
+.hero-fuel-num {
+  font-size: 44px;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.hero-batt-arc {
+  filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.32));
+}
+.hero-batt-arc[data-state="warn"] {
+  filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.35));
+}
+.hero-batt-arc[data-state="danger"] {
+  filter: drop-shadow(0 0 7px rgba(239, 68, 68, 0.42));
+}
+.hero-batt-arc[data-state="none"] {
+  filter: none;
+}
+.ctx-tile {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  min-width: 0;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), transform 110ms var(--ease-out);
+}
+.ctx-tile:active { transform: scale(0.98); }
+.ctx-loc-val {
+  font-size: 11.5px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.range-delta-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+.yir-stat-divider {
+  padding-left: 20px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+}
+@media (max-width: 767px) {
+  .yir-stat-divider { padding-left: 0; border-left: 0; }
+  .hero-fuel-num { font-size: 38px; }
+}
 
 /* Budget Track with Projected Tick Marker */
 .budget-track {

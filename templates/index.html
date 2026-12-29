@@ -231,10 +231,19 @@
         <!-- ==================== TAB: HOME (BENTO AUTOMOTIVE COCKPIT) ==================== -->
         <section id="tab-overview" class="space-y-4">
           <!-- 2-Tap Real-World Quick Action Strip -->
-          <div class="flex flex-wrap items-center gap-2 no-print">
-            <button id="quickAddFuelBtn" type="button" class="btn btn-primary btn-sm">+ Log Fill-Up</button>
-            <button type="button" class="btn btn-sm" data-goto="vault">Glovebox (RC / INS / PUC)</button>
-            <button type="button" class="btn btn-sm" data-goto-el="vault:tyreForm">Tyre PSI</button>
+          <div class="quick-strip no-print">
+            <button id="quickAddFuelBtn" type="button" class="btn btn-primary btn-sm">
+              <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>Log Fill-Up</span>
+            </button>
+            <button type="button" class="btn btn-sm" data-goto="vault">
+              <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+              <span>Glovebox</span>
+            </button>
+            <button type="button" class="btn btn-sm" data-goto-el="vault:tyreForm">
+              <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2"/></svg>
+              <span>Tyre PSI</span>
+            </button>
             <a class="btn btn-sm" hidden href="/phone-gps">Hybrid GPS</a>
             <a id="quickParkMapsBtn" href="#" target="_blank" rel="noopener noreferrer" class="hidden btn btn-sm">Vehicle location →</a>
           </div>
@@ -252,19 +261,19 @@
           <!-- Tier 1: Purposeful 3-Column Bento Hero Telemetry -->
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <!-- Hero Card A: Fuel & Real Range (5 cols) -->
-            <div class="card card-hover p-5 lg:col-span-5 flex flex-col justify-between gap-4">
+            <div class="card card-hover hero-card hero-fuel p-5 lg:col-span-5 flex flex-col justify-between gap-4">
               <div class="flex items-start justify-between gap-3">
                 <div>
                   <div class="micro-label">Fuel &amp; Real Range</div>
                   <div class="flex items-baseline gap-2.5 mt-1.5">
-                    <div id="kpiFuel" class="hero-num text-[38px] text-primary">—</div>
+                    <div id="kpiFuel" class="hero-fuel-num text-primary">—</div>
                     <span id="kpiFuelLitersTag" class="badge tabular-nums">—</span>
                   </div>
                 </div>
                 <div class="text-right shrink-0">
                   <div class="flex items-center justify-end gap-1.5">
                     <div class="micro-label">MID vs Real</div>
-                    <span id="kpiRangeDeltaPill" class="hidden badge tabular-nums text-[10px] py-0 px-1.5"></span>
+                    <span id="kpiRangeDeltaPill" class="hidden badge tabular-nums range-delta-pill"></span>
                   </div>
                   <div class="flex flex-col items-end 2xl:flex-row 2xl:items-center gap-0.5 2xl:gap-2 mt-1.5 tabular-nums text-xs">
                     <span class="text-muted whitespace-nowrap">MID <strong id="kpiMidDteMini" class="text-secondary">—</strong></span>
@@ -275,17 +284,20 @@
               </div>
 
               <div class="space-y-2">
-                <div id="kpiTankSegments" class="tank-segments" aria-hidden="true">
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
-                  <div class="tank-seg"><span style="width:0%"></span></div>
+                <div class="tank-gauge-wrap" title="Amber notch marks 15% reserve buffer">
+                  <div id="kpiTankSegments" class="tank-segments" aria-hidden="true">
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                    <div class="tank-seg"><span style="width:0%"></span></div>
+                  </div>
+                  <span class="tank-reserve-notch" aria-hidden="true"></span>
                 </div>
                 <div id="kpiFuelBar" class="hidden" style="width:0%"></div>
                 <div id="kpiFuelSub" class="text-xs text-muted tabular-nums">—</div>
@@ -293,7 +305,7 @@
             </div>
 
             <!-- Hero Card B: Odometer & Efficiency (4 cols) -->
-            <div class="card card-hover p-5 lg:col-span-4 flex flex-col justify-between gap-4">
+            <div class="card card-hover hero-card hero-odo p-5 lg:col-span-4 flex flex-col justify-between gap-4">
               <div>
                 <div class="micro-label">Odometer</div>
                 <div id="kpiOdo" class="hero-num text-[32px] text-primary mt-1.5">—</div>
@@ -309,28 +321,28 @@
             </div>
 
             <!-- Hero Card C: 12V Battery Arc & Compact Contextual State (3 cols) -->
-            <div class="card card-hover p-5 lg:col-span-3 flex flex-col justify-between gap-3">
+            <div class="card card-hover hero-card hero-batt p-5 lg:col-span-3 flex flex-col justify-between gap-3">
               <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
                   <div class="micro-label">12V Battery</div>
                   <div id="kpiBattery" class="hero-num text-[30px] text-primary mt-1">—</div>
                   <div id="kpiBatterySub" class="text-[11.5px] text-muted mt-0.5 tabular-nums">—</div>
                 </div>
-                <svg class="w-16 h-16 shrink-0" viewBox="0 0 64 64" aria-hidden="true">
+                <svg class="w-16 h-16 shrink-0 hero-batt-arc" data-state="none" viewBox="0 0 64 64" aria-hidden="true">
                   <circle cx="32" cy="32" r="25" fill="none" stroke="var(--ring-track)" stroke-width="5.5" />
-                  <circle id="kpiBatteryArc" cx="32" cy="32" r="25" fill="none" stroke="var(--ok)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="157.08" stroke-dashoffset="157.08" style="transition:stroke-dashoffset 320ms cubic-bezier(0.16,1,0.3,1)" />
-                  <circle cx="32" cy="57" r="1.8" fill="var(--warn)" />
+                  <circle id="kpiBatteryArc" cx="32" cy="32" r="25" fill="none" stroke="var(--ok)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="157.08" stroke-dashoffset="157.08" style="transition:stroke-dashoffset 420ms cubic-bezier(0.16,1,0.3,1)" />
+                  <circle cx="32" cy="57" r="2" fill="var(--warn)" />
                 </svg>
               </div>
               <div class="grid grid-cols-2 gap-2 pt-2.5 border-t" style="border-color:var(--border)">
-                <div class="card-subtle px-2.5 py-1.5">
+                <div class="ctx-tile">
                   <div id="kpiCtx1Label" class="text-[10px] uppercase tracking-wider text-muted font-semibold">Security</div>
                   <div id="kpiSpeed" class="text-xs font-semibold text-primary tabular-nums mt-0.5">—</div>
-                  <div id="kpiSpeedSub" class="text-[10px] text-muted truncate">—</div>
+                  <div id="kpiSpeedSub" class="text-[10px] text-muted leading-tight mt-0.5">—</div>
                 </div>
-                <div id="kpiLocationTile" class="card-subtle px-2.5 py-1.5 transition">
+                <div id="kpiLocationTile" class="ctx-tile">
                   <div id="kpiCtx2Label" class="text-[10px] uppercase tracking-wider text-muted font-semibold">Location</div>
-                  <div id="kpiDust" class="text-[11.5px] font-semibold text-primary tabular-nums mt-0.5 leading-snug break-words">—</div>
+                  <div id="kpiDust" class="font-semibold text-primary tabular-nums mt-0.5 ctx-loc-val">—</div>
                   <div id="kpiDustSub" class="text-[10px] text-muted leading-tight mt-0.5">—</div>
                 </div>
               </div>
@@ -349,11 +361,11 @@
                 <div class="text-[10px] uppercase tracking-wider text-slate-400">Fuel</div>
                 <div id="yirStatLiters" class="text-sm font-semibold text-white tabular-nums">—</div>
               </div>
-              <div class="text-left md:text-right">
+              <div class="text-left md:text-right yir-stat-divider">
                 <div class="text-[10px] uppercase tracking-wider text-slate-400">Spend</div>
                 <div id="yirStatSpend" class="text-sm font-semibold text-white tabular-nums">—</div>
               </div>
-              <div class="text-left md:text-right">
+              <div class="text-left md:text-right yir-stat-divider">
                 <div class="text-[10px] uppercase tracking-wider text-slate-400">Trips</div>
                 <div id="yirStatDist" class="text-sm font-semibold text-white tabular-nums">—</div>
               </div>
