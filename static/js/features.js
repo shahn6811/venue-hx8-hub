@@ -364,12 +364,11 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   });
 
   // Receipt / UPI Quick Text Parser inside Refuel Modal
-  $("parseReceiptBtn")?.addEventListener("click", async () => {
-    const txt = ($("receiptTextInput")?.value || "").trim();
+  const parseAndFillReceipt = async (rawText, triggerBtn) => {
+    const txt = (rawText || "").trim();
     if (!txt) return showToast("Paste a fuel receipt or UPI SMS first.", "warning");
-    const btn = $("parseReceiptBtn");
-    if (btn?.disabled) return;
-    if (btn) btn.disabled = true;
+    if (triggerBtn?.disabled) return;
+    if (triggerBtn) triggerBtn.disabled = true;
     try {
       const r = await fetch("/api/receipt/parse", {
         method: "POST",
@@ -381,17 +380,43 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (!r.ok || !j.parsed) return showToast(j.error || "Could not parse text.", "danger");
       const p = j.parsed;
       if (p.cost_inr != null) $("refuelCost").value = p.cost_inr;
-      if (p.liters_actual != null) $("refuelLiters").value = p.liters_actual;
+      if (p.liters_actual != null) {
+        $("refuelLiters").value = p.liters_actual;
+        $("refuelForm").dataset.manualLiters = "1";
+      } else if (p.cost_inr != null && p.price_per_l > 0) {
+        $("refuelLiters").value = (Number(p.cost_inr) / Number(p.price_per_l)).toFixed(2);
+        $("refuelForm").dataset.manualLiters = "";
+      }
       if (p.price_per_l != null) $("refuelPrice").value = p.price_per_l;
       if (p.station) $("refuelStation").value = p.station;
       if (p.fuel_type) $("refuelType").value = p.fuel_type;
       if (p.event_time) $("refuelTime").value = p.event_time.slice(0, 16);
-      $("refuelCost")?.dispatchEvent(new Event("input"));
+      window.__updateRefuelSmartUI?.();
       showToast(`Parsed ${j.fields_found} field(s) (${j.confidence} confidence). Review & save!`, "success");
     } catch {
       showToast("Network error while parsing receipt text.", "danger");
     } finally {
-      if (btn) btn.disabled = false;
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  };
+  $("parseReceiptBtn")?.addEventListener("click", () => void parseAndFillReceipt($("receiptTextInput")?.value, $("parseReceiptBtn")));
+  $("pasteSmsBtn")?.addEventListener("click", async () => {
+    const btn = $("pasteSmsBtn");
+    try {
+      const txt = navigator.clipboard?.readText ? (await navigator.clipboard.readText()).trim() : "";
+      if (!txt) {
+        const det = $("receiptTextInput")?.closest("details");
+        if (det) det.open = true;
+        $("receiptTextInput")?.focus();
+        return showToast("Clipboard empty — paste SMS text in the box.", "info");
+      }
+      if ($("receiptTextInput")) $("receiptTextInput").value = txt;
+      await parseAndFillReceipt(txt, btn);
+    } catch {
+      const det = $("receiptTextInput")?.closest("details");
+      if (det) det.open = true;
+      $("receiptTextInput")?.focus();
+      showToast("Clipboard blocked — paste SMS text in the box.", "info");
     }
   });
 

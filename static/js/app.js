@@ -2567,8 +2567,121 @@ function openRefuelModal(row = null, isDraft = false) {
   $("refuelUploadWrap").classList.remove("hidden");
   const liveEff = $("refuelLiveEff");
   if (liveEff) { liveEff.classList.add("hidden"); liveEff.textContent = ""; }
+  const hintsEl = $("refuelHints");
+  if (hintsEl) { hintsEl.classList.add("hidden"); hintsEl.replaceChildren(); }
+  // Smart Preset Pills (Repeat Last, Est. Full, and top recent amounts)
+  const presetWrap = $("refuelSmartPresets");
+  if (presetWrap) {
+    presetWrap.querySelectorAll("button").forEach((b) => b.remove());
+    const refuels = state.data?.fuelio?.refuels || [];
+    const last = refuels[0];
+    const lastPrice = Number(state.data?.fuelio?.stats?.last_fuel_price || last?.price_per_l || 0);
+    const activeVeh = vehicles.find((v) => String(v.id) === String(row?.vehicle_id || state.vehicleId || vehicles[0]?.id));
+    const tankCapL = Number(activeVeh?.tank_capacity_l ?? state.data?.settings?.tank_capacity_l ?? 45) || 45;
+    const makePill = (label, cls, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `qfill-pill ${cls || ""}`.trim();
+      b.textContent = label;
+      b.onclick = () => { onClick(); window.__updateRefuelSmartUI?.(); };
+      presetWrap.insertBefore(b, liveEff || null);
+    };
+    if (!row && last) {
+      makePill("Repeat Last", "text-accent", () => {
+        if (last.cost_inr != null) $("refuelCost").value = last.cost_inr;
+        if (last.liters_actual != null) $("refuelLiters").value = last.liters_actual;
+        if (last.price_per_l != null) $("refuelPrice").value = Number(last.price_per_l).toFixed(2);
+        if (last.fuel_type) $("refuelType").value = last.fuel_type;
+        if (last.station) $("refuelStation").value = last.station;
+        $("refuelFull").checked = last.full_tank !== 0;
+        $("refuelForm").dataset.manualLiters = "1";
+      });
+    }
+    const fuelPct = state.data?.latest?.fuel_pct_smoothed ?? state.data?.latest?.fuel_pct;
+    const estFullL = isDraft && row?.est_liters_from_pct != null
+      ? Number(row.est_liters_from_pct)
+      : (!row && isBluelinkVeh && fuelPct != null && fuelPct >= 0 && fuelPct < 98
+        ? Number((((100 - fuelPct) / 100) * tankCapL).toFixed(1))
+        : null);
+    if (estFullL != null && estFullL >= 1) {
+      makePill(`Est. Full (~${fmtVol(estFullL, 1)})`, "text-ok", () => {
+        const p = Number($("refuelPrice").value) || lastPrice;
+        $("refuelLiters").value = estFullL.toFixed(2);
+        $("refuelFull").checked = true;
+        $("refuelForm").dataset.manualLiters = "1";
+        if (p > 0) {
+          $("refuelPrice").value = p.toFixed(2);
+          $("refuelCost").value = (estFullL * p).toFixed(0);
+        }
+      });
+    }
+    const counts = new Map();
+    for (const r of refuels.slice(0, 12)) {
+      const c = Number(r.cost_inr || 0);
+      if (c >= 200 && c <= 20000) {
+        const rnd = Math.round(c / 100) * 100;
+        counts.set(rnd, (counts.get(rnd) || 0) + 1);
+      }
+    }
+    const topAmts = Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, 3).map(([a]) => a);
+    const presetList = topAmts.length >= 2 ? topAmts : [1000, 2000, 2500, 3000];
+    presetList.forEach((amt) => makePill(`₹${amt.toLocaleString("en-IN")}`, "", () => {
+      $("refuelCost").value = amt;
+      $("refuelForm").dataset.manualLiters = "";
+      const p = Number($("refuelPrice").value) || lastPrice;
+      if (p > 0) {
+        $("refuelPrice").value = p.toFixed(2);
+        $("refuelLiters").value = (amt / p).toFixed(2);
+      }
+    }));
+  }
+  // 1-tap Station Chips (top 3 fav/visited, masked in Privacy Mode)
+  const stWrap = $("refuelStationChips");
+  if (stWrap) {
+    stWrap.replaceChildren();
+    const seenSt = new Set();
+    const picks = [];
+    for (const f of state.data?.fuelio?.fav_stations || []) {
+      const k = String(f.name || "").trim().toLowerCase();
+      if (!k || seenSt.has(k)) continue;
+      seenSt.add(k);
+      picks.push({ name: f.name, price: f.last_price_l, fuelType: f.fuel_type });
+      if (picks.length >= 3) break;
+    }
+    if (picks.length < 3) {
+      for (const v of state.data?.fuelio?.visited_stations || []) {
+        const k = String(v.name || "").trim().toLowerCase();
+        if (!k || seenSt.has(k)) continue;
+        seenSt.add(k);
+        picks.push({ name: v.name, price: v.last_price_l, fuelType: v.fuel_types?.[0] });
+        if (picks.length >= 3) break;
+      }
+    }
+    stWrap.classList.toggle("hidden", picks.length === 0);
+    picks.forEach((sc) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "qfill-pill";
+      b.textContent = `${maskStation(sc.name)}${sc.price != null ? ` · ₹${Number(sc.price).toFixed(2)}` : ""}`;
+      b.onclick = () => {
+        $("refuelStation").value = sc.name;
+        if (sc.fuelType) $("refuelType").value = sc.fuelType;
+        if (sc.price != null && Number(sc.price) > 0) {
+          $("refuelPrice").value = Number(sc.price).toFixed(2);
+          const c = Number($("refuelCost").value);
+          if (c > 0 && !$("refuelForm").dataset.manualLiters) {
+            $("refuelLiters").value = (c / Number(sc.price)).toFixed(2);
+          }
+        }
+        window.__updateRefuelSmartUI?.();
+      };
+      stWrap.appendChild(b);
+    });
+  }
+  $("refuelForm").dataset.manualLiters = row && !isDraft ? "1" : "";
   renderRefuelAttachments(row, isDraft);
   $("refuelModal").classList.remove("hidden");
+  window.__updateRefuelSmartUI?.();
   setTimeout(() => $("refuelCost")?.focus(), 40);
 }
 
@@ -3350,12 +3463,62 @@ function wireEvents() {
   $("closeRefuelModalBtn").onclick = () => $("refuelModal").classList.add("hidden");
   const updateRefuelLiveEff = () => {
     const chip = $("refuelLiveEff");
-    if (!chip) return;
+    const hintsEl = $("refuelHints");
+    const footerEl = $("refuelFooterSummary");
     const odoVal = Number($("refuelOdo").value || 0);
     const lVal = Number($("refuelLiters").value || 0);
+    const cVal = Number($("refuelCost").value || 0);
+    const pVal = Number($("refuelPrice").value || 0) || (cVal > 0 && lVal > 0 ? cVal / lVal : 0);
+    const dVal = Math.max(0, Number($("refuelDiscount").value || 0));
     const full = Boolean($("refuelFull").checked);
     const missed = Boolean($("refuelMissed").checked);
     const editId = $("refuelEditId").value;
+    const stVal = ($("refuelStation").value || "").trim();
+    if (footerEl) {
+      footerEl.textContent = [
+        odoVal > 0 ? fmtDist(odoVal, 0) : "Enter odo",
+        stVal ? maskStation(stVal) : null,
+        pVal > 0 ? `₹${pVal.toFixed(2)}/L` : null,
+        full ? "Full" : "Partial",
+        "Tap to edit details",
+      ].filter(Boolean).join(" · ");
+    }
+    const hints = [];
+    const lastFill = (state.data?.fuelio?.refuels || [])[0];
+    const lastPrice = Number(state.data?.fuelio?.stats?.last_fuel_price || lastFill?.price_per_l || 0);
+    const vehicles = state.data?.fuelio?.vehicles || [];
+    const activeVeh = vehicles.find((v) => String(v.id) === String(state.vehicleId || vehicles[0]?.id));
+    const tankCapL = Number(activeVeh?.tank_capacity_l ?? state.data?.settings?.tank_capacity_l ?? 45) || 45;
+    if (pVal > 0 && lastPrice > 0) {
+      const diff = pVal - lastPrice;
+      if (Math.abs(diff) / lastPrice > 0.15) {
+        hints.push({ text: `Price ₹${pVal.toFixed(2)}/L looks off vs ₹${lastPrice.toFixed(2)}/L — check ₹ / L`, cls: "badge badge-warn" });
+      } else if (Math.abs(diff) >= 0.05) {
+        hints.push({ text: `₹${pVal.toFixed(2)}/L (${diff > 0 ? "+" : ""}₹${diff.toFixed(2)} vs last)`, cls: "badge badge-ok" });
+      }
+    }
+    if (dVal > 0 && cVal > dVal && lVal > 0) {
+      hints.push({ text: `Net ₹${((cVal - dVal) / lVal).toFixed(2)}/L after ₹${dVal.toFixed(0)} off`, cls: "badge badge-ok" });
+    }
+    if (lVal > tankCapL * 1.05) {
+      hints.push({ text: `Exceeds ${fmtVol(tankCapL, 0)} tank — check swapped fields`, cls: "badge badge-warn" });
+    }
+    if (!editId && odoVal > 0 && lastFill?.odometer_km != null) {
+      const prevOdo = Number(lastFill.odometer_km);
+      if (odoVal < prevOdo) hints.push({ text: `Odo below last fill (${fmtDist(prevOdo, 0)})`, cls: "badge badge-warn" });
+      else if (odoVal - prevOdo > 1500) hints.push({ text: `Large jump +${fmtDist(odoVal - prevOdo, 0)}`, cls: "badge badge-warn" });
+    }
+    if (hintsEl) {
+      hintsEl.replaceChildren();
+      hints.forEach((h) => {
+        const sp = document.createElement("span");
+        sp.className = `${h.cls} tabular-nums`;
+        sp.textContent = h.text;
+        hintsEl.appendChild(sp);
+      });
+      hintsEl.classList.toggle("hidden", hints.length === 0);
+    }
+    if (!chip) return;
     if (!full || missed || lVal <= 0 || odoVal <= 0) {
       chip.classList.add("hidden");
       return;
@@ -3382,31 +3545,39 @@ function wireEvents() {
       return;
     }
     const km = odoVal - Number(anchor.odometer_km);
-    chip.textContent = `Est. ${fmtEcon(km / totalL)} (+${fmtDist(km, 0)})`;
-    chip.className = "badge badge-ok ml-auto tabular-nums";
+    const estKml = km / totalL;
+    const unusual = estKml < 4 || estKml > 35;
+    chip.textContent = `${unusual ? "Check " : "Est. "}${fmtEcon(estKml)} (+${fmtDist(km, 0)})`;
+    chip.className = `badge ${unusual ? "badge-warn" : "badge-ok"} ml-auto tabular-nums`;
   };
-  document.querySelectorAll("[data-qfill]").forEach((btn) => btn.addEventListener("click", () => {
-    const amt = Number(btn.dataset.qfill || 0);
-    $("refuelCost").value = amt;
-    const p = Number($("refuelPrice").value) || Number(state.data?.fuelio?.stats?.last_fuel_price || 0);
-    if (p > 0) {
-      $("refuelPrice").value = p.toFixed(2);
-      $("refuelLiters").value = (amt / p).toFixed(2);
-    }
-    updateRefuelLiveEff();
-  }));
+  window.__updateRefuelSmartUI = updateRefuelLiveEff;
+  $("refuelFooterSummary")?.addEventListener("click", () => {
+    const det = $("refuelOdo")?.closest("details");
+    if (det) det.open = !det.open;
+  });
   $("refuelPrice").oninput = () => {
     const p = Number($("refuelPrice").value), l = Number($("refuelLiters").value), c = Number($("refuelCost").value);
-    if (p > 0 && c > 0) $("refuelLiters").value = (c / p).toFixed(2);
+    if (p > 0 && c > 0) { $("refuelLiters").value = (c / p).toFixed(2); $("refuelForm").dataset.manualLiters = ""; }
     else if (p > 0 && l > 0) $("refuelCost").value = (p * l).toFixed(2);
     updateRefuelLiveEff();
   };
-  $("refuelCost").oninput = $("refuelLiters").oninput = () => {
+  $("refuelCost").oninput = () => {
     const c = Number($("refuelCost").value), l = Number($("refuelLiters").value);
-    if (c > 0 && l > 0) $("refuelPrice").value = (c / l).toFixed(2);
+    const p = Number($("refuelPrice").value) || Number(state.data?.fuelio?.stats?.last_fuel_price || 0);
+    if (c > 0 && $("refuelForm").dataset.manualLiters && l > 0) $("refuelPrice").value = (c / l).toFixed(2);
+    else if (c > 0 && p > 0) { if (!$("refuelPrice").value) $("refuelPrice").value = p.toFixed(2); $("refuelLiters").value = (c / p).toFixed(2); }
+    else if (c > 0 && l > 0) $("refuelPrice").value = (c / l).toFixed(2);
     updateRefuelLiveEff();
   };
-  $("refuelOdo").oninput = $("refuelFull").onchange = $("refuelMissed").onchange = updateRefuelLiveEff;
+  $("refuelLiters").oninput = () => {
+    $("refuelForm").dataset.manualLiters = $("refuelLiters").value.trim() ? "1" : "";
+    const c = Number($("refuelCost").value), l = Number($("refuelLiters").value);
+    const p = Number($("refuelPrice").value) || Number(state.data?.fuelio?.stats?.last_fuel_price || 0);
+    if (c > 0 && l > 0) $("refuelPrice").value = (c / l).toFixed(2);
+    else if (l > 0 && p > 0) $("refuelCost").value = (l * p).toFixed(2);
+    updateRefuelLiveEff();
+  };
+  $("refuelOdo").oninput = $("refuelDiscount").oninput = $("refuelStation").oninput = $("refuelFull").onchange = $("refuelMissed").onchange = updateRefuelLiveEff;
   $("fetchWeatherBtn").onclick = async () => {
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     if (demoMode || pendingSelection || !navigator.onLine) return showToast("Connect to check weather.", "info");
