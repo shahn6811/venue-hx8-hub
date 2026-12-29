@@ -54,11 +54,15 @@ export function stopPlayback() {
 }
 
 export function renderOverviewMap(points) {
+  const metaEl = document.getElementById("miniMapMeta");
+  if (isPrivacyMode()) {
+    if (metaEl) metaEl.textContent = "GPS masked";
+    return;
+  }
   const map = ensureMap("overview", "overviewMap");
   if (!map) return;
   const layer = layers.overview;
   layer.clearLayers();
-  const metaEl = document.getElementById("miniMapMeta");
   if (!points || !points.length) {
     if (metaEl) metaEl.textContent = "Awaiting GPS";
     return;
