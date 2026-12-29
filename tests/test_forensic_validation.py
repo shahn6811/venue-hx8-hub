@@ -50,6 +50,6 @@ def test_repeat_intervals_clamped_non_negative(tmp_path):
     c = fs.save_cost({"title": "Service", "amount": 5000, "repeat_odo": -100, "repeat_months": -3})
     assert c["repeat_odo"] == 0
     assert c["repeat_months"] == 0
-    r = fs.save_reminder({"title": "PUC", "repeat_km": -50, "repeat_months": -6})
+    r = fs.save_reminder({"title": "PUC", "due_date": "2027-06-01", "repeat_km": -50, "repeat_months": -6})
     assert r["repeat_km"] == 0
     assert r["repeat_months"] == 0
