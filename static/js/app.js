@@ -11,7 +11,9 @@ import { renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./feature
 import { renderGuidePage, wireGuideEvents } from "./guide.js";
 
 let currentRoutePoints = [];
+let currentRouteMetaPts = [];
 let currentTripSnaps = [];
+let currentTripDetail = null;
 let demoMode = false;
 let lastRealDashboard = null;
 let sessionGeneration = 0;
@@ -1310,9 +1312,80 @@ function renderStations() {
   if (state.activeTab === "stations") renderStationsMap(f.visited_stations, f.fav_stations, state.data.latest);
 }
 
+function clearSelectedTrip() {
+  stopPlayback();
+  currentRoutePoints = [];
+  currentRouteMetaPts = [];
+  currentTripSnaps = [];
+  currentTripDetail = null;
+  state.selectedTrip = null;
+  $("journeyDetailPanel")?.classList.add("hidden");
+  $("journeyDetailLoading")?.classList.add("hidden");
+  $("playbackBar")?.classList.add("hidden");
+  $("journeyExportLinks")?.classList.add("hidden");
+  $("editTripBtn")?.classList.add("hidden");
+  $("deleteTripBtn")?.classList.add("hidden");
+  $("journeyDetailEmpty")?.classList.remove("hidden");
+}
+
+function toLocalInputVal(ts) {
+  if (!ts) return "";
+  return String(ts).trim().replace(" ", "T").slice(0, 16);
+}
+
+function fromLocalInputVal(val) {
+  const s = String(val || "").trim();
+  if (!s) return undefined;
+  return s.replace("T", " ").slice(0, 16) + ":00";
+}
+
+function openAddTripModal() {
+  $("tripEditId").value = "";
+  $("tripForm").reset();
+  $("tripModalTitle").textContent = "Add Manual Trip";
+  if ($("tripSubmitBtn")) $("tripSubmitBtn").textContent = "Save Trip";
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  $("tripStartTime").value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const det = $("tripForm").querySelector(".trip-coord-details");
+  if (det) det.open = false;
+  $("tripModal").classList.remove("hidden");
+}
+
+function openEditTripModal(j) {
+  if (!j || j.source === "bluelink") return;
+  $("tripEditId").value = String(j.id);
+  $("tripModalTitle").textContent = "Edit Trip";
+  if ($("tripSubmitBtn")) $("tripSubmitBtn").textContent = "Update Trip";
+  $("tripTitle").value = j.title || j.label || "";
+  $("tripStartName").value = j.start_name || "";
+  $("tripEndName").value = j.end_name || "";
+  $("tripStartTime").value = toLocalInputVal(j.start_time);
+  $("tripEndTime").value = toLocalInputVal(j.end_time);
+  $("tripDistKm").value = j.distance_km != null ? j.distance_km : "";
+  $("tripDurMin").value = j.duration_min != null ? j.duration_min : "";
+  $("tripCost").value = j.trip_cost != null && !j.trip_cost_estimated ? j.trip_cost : "";
+  if (j.category_id != null && $("tripCategory")) $("tripCategory").value = String(j.category_id);
+  $("tripNotes").value = j.notes || "";
+  $("tripStartLat").value = j.start_lat != null ? j.start_lat : "";
+  $("tripStartLon").value = j.start_lon != null ? j.start_lon : "";
+  $("tripEndLat").value = j.end_lat != null ? j.end_lat : "";
+  $("tripEndLon").value = j.end_lon != null ? j.end_lon : "";
+  const hasCoords = [j.start_lat, j.start_lon, j.end_lat, j.end_lon].some((v) => v != null);
+  const det = $("tripForm").querySelector(".trip-coord-details");
+  if (det) det.open = hasCoords;
+  $("tripModal").classList.remove("hidden");
+}
+
 function renderTrips() {
   const f = state.data.fuelio, st = f.stats;
+  const priv = isPrivacyMode();
   $("jHeroDist").textContent = fmtDist(st.all_trips_dist_km, 0);
+  if ($("jHeroDistSub")) {
+    const hasGap = Number(st.recovered_gap_km || 0) > 0;
+    $("jHeroDistSub").classList.toggle("hidden", !hasGap);
+    if (hasGap) $("jHeroDistSub").textContent = `${fmtDist(st.live_timed_km ?? 0, 1)} timed · ${fmtDist(st.recovered_gap_km, 1)} PC Off`;
+  }
   $("jHeroCount").textContent = st.all_trips_count;
   $("jHeroTime").textContent = fmtDur(st.all_trips_min);
   $("jHeroSpeed").textContent = fmtSpeed(st.all_trips_avg_speed);
@@ -1327,9 +1400,9 @@ function renderTrips() {
   }
   const prevCmpA = $("cmpTripA").value, prevCmpB = $("cmpTripB").value;
   const allTrips = f.trips || [];
-  const cmpSig = allTrips.map((t) => `${t.uid}:${t.title}:${t.distance_km}`).join("|");
+  const cmpSig = `${priv ? 1 : 0}|` + allTrips.map((t) => `${t.uid}:${t.title}:${t.distance_km}`).join("|");
   if ($("cmpTripA").dataset.optSig !== cmpSig) {
-    const tripOpts = allTrips.map((t) => `<option value="${esc(t.uid)}">${esc(String(t.start_time || "").slice(0, 10))} — ${esc(t.title)} (${fmtDist(t.distance_km, 1)})</option>`).join("");
+    const tripOpts = allTrips.map((t) => `<option value="${esc(t.uid)}">${esc(String(t.start_time || "").slice(0, 10))} — ${esc(priv ? maskText(t.title) : t.title)} (${fmtDist(t.distance_km, 1)})</option>`).join("");
     $("cmpTripA").innerHTML = tripOpts;
     $("cmpTripB").innerHTML = tripOpts;
     $("cmpTripA").dataset.optSig = cmpSig;
@@ -1339,12 +1412,25 @@ function renderTrips() {
     else if (allTrips.length > 1) $("cmpTripB").selectedIndex = 1;
   }
 
+  const activeFilter = state.tripFilter || "all";
+  document.querySelectorAll("[data-trip-filter]").forEach((b) => b.classList.toggle("is-active", b.dataset.tripFilter === activeFilter));
   const q = ($("tripSearchInput").value || "").trim().toLowerCase();
-  const trips = allTrips.filter((t) => !q || `${t.title} ${t.start_name || ""} ${t.end_name || ""} ${t.start_time || ""} ${t.source}`.toLowerCase().includes(q));
-  if ($("tripMatchCount")) $("tripMatchCount").textContent = q ? `${trips.length} of ${allTrips.length}` : (allTrips.length ? `${allTrips.length} total` : "");
+  const trips = allTrips.filter((t) => {
+    if (activeFilter === "bluelink" && (t.source !== "bluelink" || t.status === "recovered")) return false;
+    if (activeFilter === "manual" && t.source === "bluelink") return false;
+    if (activeFilter === "recovered" && t.status !== "recovered") return false;
+    if (activeFilter === "gps" && !(t.point_count > 0 || (t.start_lat != null && t.start_lon != null))) return false;
+    if (!q) return true;
+    const hay = `${t.title || ""} ${priv ? "" : `${t.start_name || ""} ${t.end_name || ""} ${t.notes || ""}`} ${t.category_name || ""} ${t.start_time || ""} ${t.source || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+  if ($("tripMatchCount")) $("tripMatchCount").textContent = (q || activeFilter !== "all") ? `${trips.length} of ${allTrips.length}` : (allTrips.length ? `${allTrips.length} total` : "");
   const grouped = {};
   trips.forEach((t) => { const d = String(t.start_time || "").slice(0, 10) || "Unknown"; (grouped[d] = grouped[d] || []).push(t); });
 
+  const emptyMsg = allTrips.length === 0
+    ? "No trips logged yet — add a manual trip or wait for your next drive."
+    : "No matching trips found.";
   $("tripsGroupedList").innerHTML = Object.keys(grouped).sort().reverse().map((day) => {
     const dRows = grouped[day];
     const dDist = dRows.reduce((sum, x) => sum + Number(x.distance_km || 0), 0);
@@ -1356,26 +1442,37 @@ function renderTrips() {
       </div>
       ${dRows.map((t) => {
         const selected = state.selectedTrip?.id === t.id && state.selectedTrip?.source === t.source;
-        const tone = t.status === "recovered" ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
+        const isRec = t.status === "recovered";
+        const tone = isRec ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
+        const fromTxt = priv ? "Hidden" : (t.start_name || "Start");
+        const toTxt = priv ? "Hidden" : (t.end_name || "End");
+        const metaParts = isRec
+          ? ["<span>Gap span (PC off)</span>"]
+          : [
+              `<span>${fmtDur(t.duration_min)}</span>`,
+              t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : "",
+              t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : "",
+            ].filter(Boolean);
         return `
         <button type="button" class="trip-card ${selected ? "is-selected" : ""} text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" data-tone="${tone}">
           <div class="flex justify-between items-center gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-muted tabular-nums font-semibold">${esc(String(t.start_time || "").slice(11, 16))}</span>
-              <span class="badge ${t.status === "recovered" ? "badge-warn" : t.source === "bluelink" ? "badge-ok" : ""}">${esc(t.status === "recovered" ? "PC Off" : t.source)}</span>
+              <span class="badge ${isRec ? "badge-warn" : t.source === "bluelink" ? "badge-ok" : ""}">${esc(isRec ? "PC Off" : t.source)}</span>
+              ${t.category_name && t.category_name !== "Private" ? `<span class="badge">${esc(t.category_name)}</span>` : ""}
             </div>
             <span class="badge badge-accent tabular-nums shrink-0">${fmtDist(t.distance_km, 1)}</span>
           </div>
           <div class="font-semibold text-primary text-[13px] mt-1.5 flex justify-between items-center gap-2">
-            <span class="truncate">${esc(t.title)}</span>
-            ${t.trip_cost ? `<span class="text-xs font-semibold text-secondary tabular-nums shrink-0">${fmtINR(t.trip_cost)}</span>` : ""}
+            <span class="truncate">${esc(priv ? maskText(t.title) : t.title)}</span>
+            ${t.trip_cost != null ? `<span class="text-xs font-semibold text-secondary tabular-nums shrink-0">${fmtINR(t.trip_cost)}${t.trip_cost_estimated ? " est" : ""}</span>` : ""}
           </div>
-          ${(t.start_name || t.end_name) ? `<div class="trip-route-track"><div class="trip-route-stop">${esc(t.start_name || "Start")}</div><div class="trip-route-stop is-end">${esc(t.end_name || "End")}</div></div>` : ""}
-          <div class="trip-meta-row"><span>${fmtDur(t.duration_min)}</span>${t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : ""}${t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : ""}</div>
+          ${(t.start_name || t.end_name) ? `<div class="trip-route-track"><div class="trip-route-stop">${esc(fromTxt)}</div><div class="trip-route-stop is-end">${esc(toTxt)}</div></div>` : ""}
+          <div class="trip-meta-row">${metaParts.join("")}</div>
         </button>`;
       }).join("")}
     </div>`;
-  }).join("") || '<div class="trip-empty-state"><span class="text-xs text-muted">No matching trips found.</span></div>';
+  }).join("") || `<div class="trip-empty-state"><span class="text-xs text-muted">${emptyMsg}</span></div>`;
   $("tripsGroupedList").querySelectorAll("[data-tid]").forEach((el) => el.onclick = () => loadTripDetail(Number(el.dataset.tid), el.dataset.tsrc));
 
   const wkRows = f.trends?.weekly_trips || [];
@@ -1386,6 +1483,7 @@ function renderTrips() {
   $("monthlyTripsBody").innerHTML = moRows.length
     ? moRows.map((m) => `<tr><td class="font-medium text-primary">${esc(monthLabel(m.month))}</td><td class="num">${m.trip_count}</td><td class="num font-semibold text-primary">${fmtDist(m.trip_dist_km, 1)}</td><td class="num">${fmtDur(m.trip_min)}</td><td class="num">${fmtINR(m.fuel_spend)}</td></tr>`).join("")
     : '<tr><td colspan="5" class="py-6 text-center text-muted">No monthly trip data yet.</td></tr>';
+  if (state.activeTripSub === "monthly") renderMonthlyTripsChart();
 }
 
 function renderMonthlyTripsChart() {
@@ -1404,7 +1502,11 @@ async function loadTripDetail(id, source = "bluelink") {
   const selection = state.selectedTrip = { id, source };
   stopPlayback();
   currentRoutePoints = [];
+  currentRouteMetaPts = [];
+  currentTripDetail = null;
+  $("journeyDetailEmpty").classList.add("hidden");
   $("journeyDetailPanel").classList.add("hidden");
+  $("journeyDetailLoading").classList.remove("hidden");
   $("playbackBar").classList.add("hidden");
   $("journeyExportLinks").classList.add("hidden");
   renderTrips();
@@ -1413,30 +1515,49 @@ async function loadTripDetail(id, source = "bluelink") {
     const res = await fetch(`/api/journeys/${id}?source=${encodeURIComponent(source)}`);
     if (res.status === 401 && !demoMode) { window.location.href = "/login"; return; }
     if (!res.ok) {
-      $("journeyDetailEmpty").classList.remove("hidden");
+      if (selection === state.selectedTrip) {
+        $("journeyDetailLoading").classList.add("hidden");
+        $("journeyDetailEmpty").classList.remove("hidden");
+      }
       showToast(`Could not load trip details (HTTP ${res.status}).`, "warning");
       return;
     }
     j = await res.json();
   } catch {
-    $("journeyDetailEmpty").classList.remove("hidden");
+    if (selection === state.selectedTrip) {
+      $("journeyDetailLoading").classList.add("hidden");
+      $("journeyDetailEmpty").classList.remove("hidden");
+    }
     showToast("Network error while loading trip details.", "danger");
     return;
   }
   if (selection !== state.selectedTrip) return;
+  const priv = isPrivacyMode();
+  currentTripDetail = { ...j, source };
+  $("journeyDetailLoading").classList.add("hidden");
   $("journeyDetailEmpty").classList.add("hidden");
   $("journeyDetailPanel").classList.remove("hidden");
-  $("journeyExportLinks").classList.toggle("hidden", isPrivacyMode());
-  $("journeyExportGpx").classList.toggle("hidden", source !== "bluelink");
-  $("journeyExportGpx").href = `/api/journeys/${id}/export.gpx`;
+  $("journeyExportLinks").classList.toggle("hidden", priv);
+  $("editTripBtn")?.classList.toggle("hidden", source === "bluelink" || priv);
+  const gpxBtn = $("journeyExportGpx");
+  const hasGps = (j.points || []).length > 0;
+  gpxBtn.classList.toggle("hidden", source !== "bluelink");
+  gpxBtn.classList.toggle("is-disabled", source === "bluelink" && !hasGps);
+  gpxBtn.setAttribute("aria-disabled", String(source === "bluelink" && !hasGps));
+  gpxBtn.title = hasGps ? "Download GPX track" : "No GPS breadcrumbs recorded for this drive";
+  gpxBtn.href = hasGps ? `/api/journeys/${id}/export.gpx` : "#";
   $("journeyExportJson").href = `/api/journeys/${id}/export.json?source=${encodeURIComponent(source)}`;
   $("deleteTripBtn").classList.toggle("hidden", source === "bluelink");
-  $("journeyLabelInput").value = j.label || j.title || "";
-  $("journeyNotesInput").value = j.notes || "";
+  $("journeyLabelInput").value = priv ? maskText(j.label || j.title || "") : (j.label || j.title || "");
+  $("journeyNotesInput").value = priv ? "" : (j.notes || "");
+  $("journeyNotesInput").placeholder = priv ? "Hidden in privacy mode" : "Trip notes…";
+  $("saveJourneyMetaBtn").disabled = priv;
   const estRate = state.data?.fuelio?.stats?.est_cost_per_km;
-  const hasActualCost = j.trip_cost != null;
-  const tripCostVal = hasActualCost ? j.trip_cost : (j.distance_km != null && estRate ? j.distance_km * estRate : null);
-  const tripCostSub = hasActualCost ? "" : (tripCostVal != null ? "est" : "");
+  const hasCost = j.trip_cost != null;
+  const tripCostVal = hasCost ? j.trip_cost : (j.distance_km != null && estRate ? j.distance_km * estRate : null);
+  const isEst = j.trip_cost_estimated === true || (!hasCost && tripCostVal != null);
+  const tripCostSub = isEst ? "est" : "";
+  const isRec = j.status === "recovered";
   const tripMetric = (label, value, sub = "") => `
     <div class="trip-metric-tile">
       <div class="micro-label">${esc(label)}</div>
@@ -1444,18 +1565,19 @@ async function loadTripDetail(id, source = "bluelink") {
       ${sub ? `<div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(sub)}</div>` : ""}
     </div>`;
   $("journeyMetricsGrid").innerHTML = [
-    tripMetric("Distance", fmtDist(j.distance_km, 2), source),
-    tripMetric("Duration", fmtDur(j.duration_min)),
-    tripMetric("Avg / Max", fmtSpeed(j.avg_speed_kmh), `max ${fmtSpeed(j.max_speed_kmh)}`),
+    tripMetric("Distance", fmtDist(j.distance_km, 2), isRec ? "PC Off gap" : source),
+    tripMetric("Duration", isRec ? "Gap span" : fmtDur(j.duration_min)),
+    tripMetric("Avg / Max", isRec ? "—" : fmtSpeed(j.avg_speed_kmh), isRec ? "" : `max ${fmtSpeed(j.max_speed_kmh)}`),
     tripMetric("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", tripCostSub),
     tripMetric("MID", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—"),
     tripMetric("GPS Pts", `${(j.points || []).length}`),
   ].join("");
   currentTripSnaps = j.snapshots || [];
-  $("journeySnapshotsWrap").classList.toggle("hidden", !currentTripSnaps.length);
-  $("journeySnapshotsMini").innerHTML = currentTripSnaps.map((s) => `<div class="trip-snap-row"><span>${esc(String(s.vehicle_time || "").slice(11))}</span><span>${fmtDist(s.odometer_km, 1)}</span><span>${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}%</span><span>${fmtSpeed(s.wheel_speed_kmh ?? 0)}</span></div>`).join("");
-  const renderedPoints = await renderJourneyPlaybackMap(id, source, j.points || [], (pts, est) => {
+  $("journeySnapshotsWrap").classList.toggle("hidden", priv || !currentTripSnaps.length);
+  $("journeySnapshotsMini").innerHTML = priv ? "" : currentTripSnaps.map((s) => `<div class="trip-snap-row"><span>${esc(String(s.vehicle_time || "").slice(11))}</span><span>${fmtDist(s.odometer_km, 1)}</span><span>${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}%</span><span>${fmtSpeed(s.wheel_speed_kmh ?? 0)}</span></div>`).join("");
+  const renderedPoints = await renderJourneyPlaybackMap(id, source, j.points || [], (pts, est, metaPts) => {
     if (selection !== state.selectedTrip || isPrivacyMode()) return;
+    currentRouteMetaPts = metaPts || [];
     const pb = $("playbackBar");
     pb.classList.toggle("hidden", pts.length < 2);
     $("playSlider").max = Math.max(0, pts.length - 1);
@@ -2293,18 +2415,35 @@ function wireEvents() {
     dismissedErrorMsg = state.data?.poller?.last_error || "";
     hideBanner();
   };
-  $("themeToggleBtn").onclick = () => { cycleTheme(); showToast(`Theme updated.`, "info"); };
+  $("themeToggleBtn").onclick = () => {
+    cycleTheme();
+    if (state.activeTab === "journeys" && state.activeTripSub === "monthly") renderMonthlyTripsChart();
+    showToast(`Theme updated.`, "info");
+  };
   const togglePrivacy = () => {
     const next = !isPrivacyMode();
     setPrivacyMode(next);
     $("homePreview").close();
     clearLocationMaps();
     currentRoutePoints = [];
+    currentRouteMetaPts = [];
     $("playbackBar").classList.add("hidden");
     $("journeyExportLinks").classList.add("hidden");
+    $("journeySnapshotsWrap").classList.add("hidden");
     $("osmResultsBox").classList.add("hidden");
+    if (next) {
+      $("journeyNotesInput").value = "";
+      $("journeyNotesInput").placeholder = "Hidden in privacy mode";
+      $("saveJourneyMetaBtn").disabled = true;
+    } else if (currentTripDetail) {
+      $("journeyLabelInput").value = currentTripDetail.label || currentTripDetail.title || "";
+      $("journeyNotesInput").value = currentTripDetail.notes || "";
+      $("journeyNotesInput").placeholder = "Trip notes…";
+      $("saveJourneyMetaBtn").disabled = false;
+    }
     syncPrivacyUI();
     if (state.data) applyDashboard(state.data, false, demoMode);
+    if (!next && state.selectedTrip) loadTripDetail(state.selectedTrip.id, state.selectedTrip.source);
     showToast(next ? "Privacy Mode ON — plates, GPS & stations masked." : "Privacy Mode OFF.", next ? "info" : "success");
   };
   window.addEventListener("storage", event => {
@@ -2312,7 +2451,8 @@ function wireEvents() {
       $("homePreview").close();
       clearLocationMaps();
       currentRoutePoints = [];
-      for (const id of ["playbackBar", "journeyExportLinks", "osmResultsBox"]) $(id).classList.add("hidden");
+      currentRouteMetaPts = [];
+      for (const id of ["playbackBar", "journeyExportLinks", "journeySnapshotsWrap", "osmResultsBox"]) $(id).classList.add("hidden");
       syncPrivacyUI();
       if (state.data) applyDashboard(state.data, false, demoMode);
     }
@@ -2353,11 +2493,8 @@ function wireEvents() {
   };
   $("vehicleSelect").onchange = (e) => {
     state.vehicleId = e.target.value;
-    state.selectedTrip = null;
     state.calcSeeded = false;
-    $("journeyDetailPanel")?.classList.add("hidden");
-    $("journeyDetailEmpty")?.classList.remove("hidden");
-    stopPlayback();
+    clearSelectedTrip();
     fetchDashboard(true);
   };
   $("homePeriodSelect").onchange = (e) => { state.period = e.target.value; localStorage.setItem("venue_period", state.period); fetchDashboard(true); };
@@ -2366,6 +2503,16 @@ function wireEvents() {
   $("chartRangeSelect").onchange = renderMainChart;
   $("fuelSearchInput").oninput = debounce(renderFuel, 180);
   $("tripSearchInput").oninput = debounce(renderTrips, 180);
+  document.querySelectorAll("[data-trip-filter]").forEach((b) => b.onclick = () => {
+    state.tripFilter = b.dataset.tripFilter;
+    renderTrips();
+  });
+  $("journeyExportGpx").onclick = (e) => {
+    if ($("journeyExportGpx").getAttribute("aria-disabled") === "true") {
+      e.preventDefault();
+      showToast("No GPS breadcrumbs recorded for this drive.", "info");
+    }
+  };
   $("snapshotSearchInput").oninput = debounce(() => { state.snapOffset = 0; loadSnapshotsPage(); }, 200);
   $("snapPrevBtn").onclick = () => { state.snapOffset = Math.max(0, state.snapOffset - 40); loadSnapshotsPage(); };
   $("snapNextBtn").onclick = () => { state.snapOffset += 40; loadSnapshotsPage(); };
@@ -2386,18 +2533,18 @@ function wireEvents() {
   $("tlPrevBtn").onclick = () => { state.timelineOffset = Math.max(0, state.timelineOffset - 50); refreshTimeline(); };
   $("tlNextBtn").onclick = () => { state.timelineOffset += 50; refreshTimeline(); };
 
-  $("playToggleBtn").onclick = () => togglePlayback(currentRoutePoints, $("playSlider"), $("playStatusLabel"), $("playToggleBtn"), currentTripSnaps);
+  $("playToggleBtn").onclick = () => togglePlayback(currentRoutePoints, $("playSlider"), $("playStatusLabel"), $("playToggleBtn"), currentTripSnaps, currentRouteMetaPts);
   $("playSlider").oninput = (e) => {
     stopPlayback();
-    $("playToggleBtn").textContent = "Play";
     const idx = Number(e.target.value) || 0;
     setPlaybackIndex(currentRoutePoints, idx);
-    $("playStatusLabel").textContent = formatPlaybackLabel(currentRoutePoints, idx, currentTripSnaps);
+    $("playStatusLabel").textContent = formatPlaybackLabel(currentRoutePoints, idx, currentTripSnaps, currentRouteMetaPts);
   };
 
   $("runCompareBtn").onclick = async () => {
     const a = $("cmpTripA").value, b = $("cmpTripB").value;
     if (!a || !b) return showToast("Select two trips to compare.", "warning");
+    if (a === b) return showToast("Pick two different trips to compare.", "warning");
     const btn = $("runCompareBtn");
     btn.disabled = true;
     try {
@@ -2405,31 +2552,38 @@ function wireEvents() {
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok) return showToast(j.error || `Compare failed (HTTP ${r.status}).`, "warning");
+      const priv = isPrivacyMode();
       const card = (x, label, other) => {
-        const delta = (key, factor = 1, unit = "") => {
+        const delta = (key, factor = 1, unit = "", semantic = false) => {
           const av = x?.[key], bv = other?.[key];
           if (av == null || bv == null || !Number.isFinite(Number(av)) || !Number.isFinite(Number(bv))) return "";
           const d = (Number(av) - Number(bv)) * factor;
           if (Math.abs(d) < 0.05) return "";
-          return `<span class="badge ${d > 0 ? "badge-ok" : ""} fuel-disc-pill">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>`;
+          const cls = semantic && d > 0 ? "badge-ok" : "";
+          return `<span class="badge ${cls} fuel-disc-pill">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>`;
         };
         const dFac = state.unit === "imperial" ? 0.621371 : 1;
         const dUnit = state.unit === "imperial" ? " mi" : " km";
         const eFac = state.unit === "imperial" ? 2.35215 : 1;
         const eUnit = state.unit === "imperial" ? " mpg" : " km/L";
+        const costTxt = x.trip_cost != null ? `${fmtINR(x.trip_cost)}${x.trip_cost_estimated ? " est" : ""}` : "—";
+        const fuelTxt = x.fuel_used_l_est != null ? fmtVol(x.fuel_used_l_est, 2) : "—";
         return `
         <div class="trip-cmp-card">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
-              <div class="font-semibold text-primary text-sm truncate">${esc(x.title || x.label)}</div>
+              <div class="font-semibold text-primary text-sm truncate">${esc(priv ? maskText(x.title || x.label || "") : (x.title || x.label || ""))}</div>
               <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(x.start_time)}</div>
             </div>
             <span class="badge badge-accent shrink-0">${esc(label)}</span>
           </div>
-          <div class="trip-cmp-row"><span class="text-muted">Distance</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong>${delta("distance_km", dFac, dUnit)}</span></div>
-          <div class="trip-cmp-row"><span class="text-muted">Duration</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDur(x.duration_min)}</strong></span></div>
-          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${fmtSpeed(x.avg_speed_kmh)}</strong> <span class="text-muted">/ ${fmtSpeed(x.max_speed_kmh)}</span></span></div>
-          <div class="trip-cmp-row"><span class="text-muted">MID</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong>${delta("trip_avg_kml", eFac, eUnit)}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Distance</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong>${delta("distance_km", dFac, dUnit, false)}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Duration</span><span class="flex items-center gap-1.5"><strong class="text-primary">${x.status === "recovered" ? "Gap span" : fmtDur(x.duration_min)}</strong></span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${x.status === "recovered" ? "—" : fmtSpeed(x.avg_speed_kmh)}</strong>${x.status === "recovered" ? "" : ` <span class="text-muted">/ ${fmtSpeed(x.max_speed_kmh)}</span>`}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Cost</span><strong class="text-primary tabular-nums">${esc(costTxt)}</strong></div>
+          <div class="trip-cmp-row"><span class="text-muted">Fuel Used</span><strong class="text-primary tabular-nums">${esc(fuelTxt)}</strong></div>
+          <div class="trip-cmp-row"><span class="text-muted">MID</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong>${delta("trip_avg_kml", eFac, eUnit, true)}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">GPS Pts</span><strong class="text-primary tabular-nums">${(x.points || []).length}</strong></div>
         </div>`;
       };
       $("compareResultGrid").innerHTML = card(j.a, "Trip A", j.b) + card(j.b, "Trip B", j.a);
@@ -2896,7 +3050,8 @@ function wireEvents() {
     finally { btn.disabled = false; }
   };
 
-  $("openAddTripBtn").onclick = () => $("tripModal").classList.remove("hidden");
+  $("openAddTripBtn").onclick = () => openAddTripModal();
+  $("editTripBtn")?.addEventListener("click", () => { if (currentTripDetail) openEditTripModal(currentTripDetail); });
   $("closeTripModalBtn").onclick = () => $("tripModal").classList.add("hidden");
   $("rebuildJourneysBtn").onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to rebuild real journeys.", "info");
@@ -2907,7 +3062,7 @@ function wireEvents() {
       const r = await fetch("/api/journeys/rebuild", { method: "POST" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Journeys rebuilt.", "success"); }
+      if (r.ok && j.dashboard) { clearSelectedTrip(); applyDashboard(j.dashboard); showToast("Journeys rebuilt.", "success"); }
       else showToast(j.error || `Rebuild failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while rebuilding journeys.", "danger");
@@ -2921,23 +3076,49 @@ function wireEvents() {
     const submitBtn = e.submitter || $("tripForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
+    const editId = $("tripEditId").value.trim();
+    const costRaw = $("tripCost").value.trim();
+    const numOrNull = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+    const payload = {
+      vehicle_id: state.vehicleId || 1,
+      title: $("tripTitle").value.trim(),
+      start_name: $("tripStartName").value,
+      end_name: $("tripEndName").value,
+      start_time: fromLocalInputVal($("tripStartTime").value),
+      end_time: fromLocalInputVal($("tripEndTime").value),
+      distance_km: Number($("tripDistKm").value),
+      duration_min: Number($("tripDurMin").value || 0),
+      trip_cost: costRaw !== "" ? Number(costRaw) : null,
+      category_id: Number($("tripCategory").value || 1),
+      notes: $("tripNotes").value,
+      start_lat: numOrNull("tripStartLat"),
+      start_lon: numOrNull("tripStartLon"),
+      end_lat: numOrNull("tripEndLat"),
+      end_lon: numOrNull("tripEndLon"),
+    };
     try {
-      const res = await smartWrite("/api/trips", "POST", {
-        vehicle_id: state.vehicleId || 1,
-        title: $("tripTitle").value.trim(),
-        start_name: $("tripStartName").value,
-        end_name: $("tripEndName").value,
-        start_time: $("tripStartTime").value || undefined,
-        end_time: $("tripEndTime").value || undefined,
-        distance_km: Number($("tripDistKm").value),
-        duration_min: Number($("tripDurMin").value || 0),
-        trip_cost: $("tripCost").value !== "" ? $("tripCost").value : 0,
-        category_id: Number($("tripCategory").value || 1),
-        notes: $("tripNotes").value,
-      }, showToast);
-      if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save trip.", "danger"); return; }
-      $("tripModal").classList.add("hidden"); $("tripForm").reset();
-      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Trip saved.", "success"); }
+      if (editId) {
+        const src = currentTripDetail?.source || state.selectedTrip?.source || "manual";
+        const r = await fetch(`/api/journeys/${encodeURIComponent(editId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, source: src }),
+        });
+        if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { showToast(j.error || "Could not update trip.", "danger"); return; }
+        $("tripModal").classList.add("hidden"); $("tripForm").reset(); $("tripEditId").value = "";
+        if (j.dashboard) applyDashboard(j.dashboard);
+        showToast("Trip updated.", "success");
+        await loadTripDetail(Number(editId), src);
+      } else {
+        const res = await smartWrite("/api/trips", "POST", payload, showToast);
+        if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save trip.", "danger"); return; }
+        $("tripModal").classList.add("hidden"); $("tripForm").reset();
+        if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Trip saved.", "success"); }
+      }
+    } catch {
+      showToast("Network error while saving trip.", "danger");
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -2945,13 +3126,21 @@ function wireEvents() {
   $("saveJourneyMetaBtn").onclick = async () => {
     if (!state.selectedTrip) return;
     if (demoMode) return showToast("Exit Demo Mode to edit real trip notes.", "info");
+    if (isPrivacyMode()) return showToast("Disable Privacy Mode before editing trip notes.", "info");
     const btn = $("saveJourneyMetaBtn");
     btn.disabled = true;
     try {
-      const r = await fetch(`/api/journeys/${state.selectedTrip.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: state.selectedTrip.source, label: $("journeyLabelInput").value, title: $("journeyLabelInput").value, notes: $("journeyNotesInput").value }) });
+      const sel = state.selectedTrip;
+      const body = { source: sel.source, label: $("journeyLabelInput").value, notes: $("journeyNotesInput").value };
+      const r = await fetch(`/api/journeys/${sel.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok) { showToast("Trip notes saved.", "success"); if (j.dashboard) applyDashboard(j.dashboard); else fetchDashboard(); }
+      if (r.ok) {
+        if (j.trip) currentTripDetail = { ...j.trip, source: sel.source };
+        showToast("Trip notes saved.", "success");
+        if (j.dashboard) applyDashboard(j.dashboard);
+        else fetchDashboard();
+      }
       else showToast(j.error || "Could not save trip notes.", "danger");
     } catch { showToast("Network error saving trip notes.", "danger"); }
     finally { btn.disabled = false; }
@@ -2968,14 +3157,7 @@ function wireEvents() {
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
-        stopPlayback();
-        currentRoutePoints = [];
-        currentTripSnaps = [];
-        state.selectedTrip = null;
-        $("journeyDetailPanel").classList.add("hidden");
-        $("playbackBar").classList.add("hidden");
-        $("journeyExportLinks").classList.add("hidden");
-        $("journeyDetailEmpty").classList.remove("hidden");
+        clearSelectedTrip();
         applyDashboard(j.dashboard);
         showToast("Trip moved to Trash.", "info");
       }

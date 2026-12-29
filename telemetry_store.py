@@ -11,6 +11,7 @@ import io
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 import threading
 import uuid
@@ -908,7 +909,9 @@ class TelemetryStore:
             # create an honest "Recovered Drive (PC Off)" entry so zero km are lost!
             if prev_row is not None and gap_sec > 3 * 3600 and odo_delta >= 0.5:
                 if current:
-                    segments.append(current)
+                    # Avoid flushing a 1-row segment whose start_time collides with the gap bridge.
+                    if len(current) > 1 or current[0]["vehicle_time"] != prev_row["vehicle_time"]:
+                        segments.append(current)
                     current = []
                 gap_bridge_segments.append([prev_row, row])
                 # Do not skip `row` — if the car is actively driving at `row`, let it start the new live segment!
@@ -1780,7 +1783,10 @@ class TelemetryStore:
         trkpts = []
         for p in detail["points"]:
             ele = f"<ele>{p['alt_m']}</ele>" if p.get("alt_m") is not None else ""
-            ts = p["location_time"].replace(" ", "T") + "+05:30"
+            raw_ts = str(p["location_time"] or "").strip()
+            ts = raw_ts.replace(" ", "T")
+            if ts and not re.search(r"(?:Z|[+-]\d{2}:\d{2})$", ts, re.IGNORECASE):
+                ts += "+05:30"
             trkpts.append(f'      <trkpt lat="{p["lat"]}" lon="{p["lon"]}">{ele}<time>{ts}</time></trkpt>')
         body = "\n".join(trkpts)
         return (

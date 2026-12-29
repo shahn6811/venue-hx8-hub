@@ -1035,6 +1035,22 @@ def _validate_trip_source(raw: Any) -> str:
     return src
 
 
+def _enrich_trip_detail(detail: dict[str, Any], source: str) -> dict[str, Any]:
+    detail["source"] = source
+    if detail.get("trip_cost") is None:
+        dist = float(detail.get("distance_km") or 0.0)
+        est_rate = fuelio.estimate_cost_per_km(vehicle_id=detail.get("vehicle_id") or 1) if dist > 0 else None
+        if est_rate is not None:
+            detail["trip_cost"] = round(dist * est_rate, 2)
+            detail["trip_cost_km"] = est_rate
+            detail["trip_cost_estimated"] = True
+        else:
+            detail["trip_cost_estimated"] = False
+    else:
+        detail["trip_cost_estimated"] = False
+    return detail
+
+
 @app.get("/api/journeys/<int:journey_id>")
 def api_journey_detail(journey_id: int):
     try:
@@ -1044,8 +1060,7 @@ def api_journey_detail(journey_id: int):
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
     if not detail:
         return jsonify({"error": "Journey not found."}), 404
-    detail["source"] = source
-    return jsonify(detail)
+    return jsonify(_enrich_trip_detail(detail, source))
 
 
 @app.get("/api/trips/compare")
@@ -1062,9 +1077,7 @@ def api_trips_compare():
         if src not in _TRIP_SOURCES:
             return None
         d = fuelio.get_external_trip(int(rid)) if src != "bluelink" else store.get_journey_detail(int(rid))
-        if d:
-            d["source"] = src
-        return d
+        return _enrich_trip_detail(d, src) if d else None
     da, db = load_one(a_spec), load_one(b_spec)
     if not da or not db:
         return jsonify({"error": "Select two valid trips (format source:id)."}), 400
@@ -1081,6 +1094,7 @@ def api_journey_update(journey_id: int):
     if source != "bluelink":
         try:
             updated = fuelio.save_external_trip(body, trip_id=journey_id)
+            _enrich_trip_detail(updated, source)
             return jsonify({"trip": updated, "dashboard": _build_dashboard()})
         except LookupError as exc:
             return jsonify({"error": str(exc)}), 404
@@ -1089,7 +1103,8 @@ def api_journey_update(journey_id: int):
     updated = store.update_journey_meta(journey_id, body.get("label"), body.get("notes"))
     if not updated:
         return jsonify({"error": "Journey not found."}), 404
-    return jsonify(updated)
+    _enrich_trip_detail(updated, source)
+    return jsonify({**updated, "trip": updated, "dashboard": _build_dashboard()})
 
 
 @app.post("/api/trips")
@@ -1120,6 +1135,11 @@ def api_journey_gpx(journey_id: int):
     src = str(request.args.get("source", "bluelink") or "bluelink").strip().lower()
     if src != "bluelink":
         return jsonify({"error": "GPX export is only available for Bluelink journeys with GPS tracks."}), 400
+    detail = store.get_journey_detail(journey_id)
+    if not detail:
+        return jsonify({"error": "Journey not found."}), 404
+    if not detail.get("points"):
+        return jsonify({"error": "No GPS breadcrumbs recorded for this journey."}), 400
     gpx = store.export_journey_gpx(journey_id)
     if not gpx:
         return jsonify({"error": "Journey not found."}), 404
@@ -1135,7 +1155,7 @@ def api_journey_json(journey_id: int):
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
     if not detail:
         return jsonify({"error": "Journey not found."}), 404
-    return Response(json.dumps(detail, indent=2), mimetype="application/json", headers={"Content-Disposition": f'attachment; filename="venue_trip_{journey_id}.json"'})
+    return Response(json.dumps(_enrich_trip_detail(detail, source), indent=2), mimetype="application/json", headers={"Content-Disposition": f'attachment; filename="venue_trip_{journey_id}.json"'})
 
 
 @app.get("/api/journeys/<int:journey_id>/route")
