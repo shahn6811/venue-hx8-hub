@@ -1,14 +1,19 @@
 """
-Restore a lossless venue-hx8-full-backup-v1 JSON (+ optional blobs JSON)
+Restore a manifest-bound full JSON backup with inline or matching external files
 into an empty/isolated SQLite database and verify SHA-256 and row counts.
 
 Usage:
-  python scripts/restore_json_backup.py backup.json target.db --blobs blobs.json
+  python scripts/restore_json_backup.py backup.json target.db
 """
 
 from __future__ import annotations
 
 import argparse
+import tempfile
+if __package__:
+    from .recovery import publish, check_files, digest_json
+else:
+    from recovery import publish, check_files, digest_json
 import base64
 import hashlib
 import json
@@ -34,7 +39,18 @@ def restore_json_backup(
             f"Refusing to overwrite non-empty database: {target_db_path}. Pass --overwrite explicitly."
         )
 
+    target_db_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target_db_path.parent) as tmp:
+        stage = Path(tmp) / "verified.db"
+        result = _restore(backup_json_path, stage, blobs_json_path)
+        publish(stage, target_db_path)
+        return result
+
+
+def _restore(backup_json_path, target_db_path, blobs_json_path):
     payload = json.loads(backup_json_path.read_text(encoding="utf-8"))
+    inline = payload.get("items") if "backup" in payload else None
+    payload = payload.get("backup", payload)
     if payload.get("format") != "venue-hx8-full-backup-v1":
         raise ValueError(f"Unsupported backup format: {payload.get('format')!r}")
 
@@ -44,15 +60,20 @@ def restore_json_backup(
     if not isinstance(tables, dict) or not isinstance(ddl, list):
         raise ValueError("Invalid backup payload: missing tables or ddl.")
 
-    canonical = json.dumps(tables, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    actual_sha = hashlib.sha256(canonical).hexdigest()
+    actual_sha = digest_json(tables)
     if actual_sha != payload.get("sha256_tables"):
         raise ValueError("Backup tables SHA-256 verification failed.")
 
-    target_db_path.parent.mkdir(parents=True, exist_ok=True)
-    if target_db_path.exists() and overwrite:
-        target_db_path.unlink()
-
+    manifest = payload.pop("manifest_sha256", None)
+    if not manifest or digest_json(payload) != manifest:
+        raise ValueError("Backup manifest SHA-256 missing or invalid")
+    if payload.get("app") != "Venue HX8 Hub" or not {"app_meta", "telemetry_snapshots", "refuel_events"} <= tables.keys():
+        raise ValueError("Missing required Venue tables")
+    inventory = {item["filename"]: item for item in payload["files"]}
+    if len(inventory) != expected_counts["file_blobs"] or len(inventory) != len(payload["files"]):
+        raise ValueError("Invalid file inventory")
+    if inventory and inline is None and not blobs_json_path:
+        raise ValueError("Missing backup attachments")
     conn = sqlite3.connect(target_db_path)
     try:
         conn.execute("PRAGMA foreign_keys=OFF")
@@ -86,11 +107,19 @@ def restore_json_backup(
                 if exp is not None and restored_counts[tbl] != int(exp):
                     raise ValueError(f"Row count mismatch on {tbl}: got {restored_counts[tbl]}, expected {exp}.")
 
-            if blobs_json_path is not None:
-                blob_payload = json.loads(blobs_json_path.read_text(encoding="utf-8"))
+            if blobs_json_path is not None or inline is not None:
+                blob_payload = ({"items": inline, "total": len(inventory)} if inline is not None
+                                else json.loads(blobs_json_path.read_text(encoding="utf-8")))
                 items = blob_payload.get("items") or []
+                if len(items) != len(inventory):
+                    raise ValueError("Incomplete backup attachments")
                 for item in items:
-                    raw = base64.b64decode(item["data_b64"])
+                    expected = inventory.pop(item["filename"], None)
+                    if expected != {k: v for k, v in item.items() if k != "data_b64"}:
+                        raise ValueError("Wrong attachment set")
+                    raw = base64.b64decode(item["data_b64"], validate=True)
+                    if len(raw) != item["size_bytes"]:
+                        raise ValueError("Wrong file size")
                     digest = hashlib.sha256(raw).hexdigest()
                     if item.get("sha256") and digest != str(item["sha256"]).lower():
                         raise ValueError(f"Blob SHA-256 mismatch for {item.get('filename')}")
@@ -113,6 +142,10 @@ def restore_json_backup(
                 if "total" in blob_payload and restored_counts["file_blobs"] != int(blob_payload["total"]):
                     raise ValueError("Restored file_blobs count does not match blob backup total.")
 
+            for name, seq in payload["sequences"].items():
+                conn.execute("DELETE FROM sqlite_sequence WHERE name=?", (name,))
+                conn.execute("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)", (name, seq))
+            check_files(conn)
         conn.execute("PRAGMA foreign_keys=ON")
         qc = conn.execute("PRAGMA quick_check").fetchone()[0]
         if qc != "ok":
@@ -144,10 +177,12 @@ def main() -> int:
     args = parser.parse_args()
     res = restore_json_backup(args.backup_json, args.target_db, args.blobs, overwrite=args.overwrite)
     print(f"Restore verified: {res['tables']} tables, schema v{res['schema_version']} ({res['schema_rev']}).")
-    for tbl, cnt in sorted(res["row_counts"].items()):
-        print(f"  {tbl}: {cnt} rows")
+
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        raise SystemExit(f"Restore rejected ({type(exc).__name__})") from None

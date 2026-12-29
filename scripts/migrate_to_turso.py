@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from collections import Counter
 import sqlite3
 import sys
 
@@ -30,6 +31,12 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
     dst = TursoConnection(turso_url, turso_token, timeout=30.0)
 
     try:
+        src.execute("BEGIN")
+        from scripts.recovery import check, check_files
+        check(src)
+        check_files(src)
+        if dst.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
+            raise RuntimeError("Migration requires a fresh staging database. Discard partial targets.")
         # 1. Create tables & indexes in dependency-safe order
         objs = src.execute(
             "SELECT type, name, sql FROM sqlite_master "
@@ -56,11 +63,13 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
         for tbl in tables:
             rows = src.execute(f'SELECT * FROM "{tbl}"').fetchall()
             if not rows:
+                if dst.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]:
+                    raise RuntimeError("Unexpected rows in empty table")
                 continue
             cols = list(rows[0].keys())
             col_list = ", ".join(f'"{c}"' for c in cols)
             placeholders = ", ".join(["?"] * len(cols))
-            sql = f'INSERT OR REPLACE INTO "{tbl}" ({col_list}) VALUES ({placeholders})'
+            sql = f'INSERT INTO "{tbl}" ({col_list}) VALUES ({placeholders})'
             for i in range(0, len(rows), 50):
                 batch = [(sql, tuple(r[c] for c in cols)) for r in rows[i:i + 50]]
                 if hasattr(dst, "execute_batch"):
@@ -68,13 +77,21 @@ def migrate(local_db: Path, turso_url: str, turso_token: str) -> None:
                 else:
                     dst.executemany(sql, [params for _, params in batch])
             dst_count = int(dst.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0])
-            if dst_count < len(rows):
+            if dst_count != len(rows):
                 raise RuntimeError(
                     f"Migration verification failed on {tbl}: destination has {dst_count} rows, source had {len(rows)}."
                 )
+            expected = Counter(tuple(row) for row in rows)
+            actual = Counter(tuple(row) for row in dst.execute(f'SELECT * FROM "{tbl}"').fetchall())
+            if expected != actual:
+                raise RuntimeError(f"Migration content mismatch in {tbl}")
             total_rows += len(rows)
             print(f"  Migrated & verified {tbl}: {len(rows)} rows (dst={dst_count})")
 
+        if src.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'").fetchone():
+            for name, seq in src.execute("SELECT name,seq FROM sqlite_sequence"):
+                dst.execute_batch([("DELETE FROM sqlite_sequence WHERE name=?", (name,)),
+                                   ("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)", (name, seq))])
         uv = int(src.execute("PRAGMA user_version").fetchone()[0])
         rev_row = None
         if "app_meta" in tables:

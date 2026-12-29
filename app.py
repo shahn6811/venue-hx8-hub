@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -31,7 +32,7 @@ from config import (
     TELEMETRY_DB_FILE,
     TELEMETRY_LOG_FILE,
 )
-from db_manager import DatabaseManager, is_turso_enabled, online_sqlite_backup
+from db_manager import preflight, DatabaseManager, is_turso_enabled, online_sqlite_backup
 from external_apis import fetch_nearby_stations, fetch_nominatim_search, fetch_osrm_road_route, fetch_stations_on_route, fetch_weather
 from features import get_feature_flags, get_feature_registry_with_state, normalize_flags
 from fuelio_store import FuelioStore
@@ -80,6 +81,7 @@ app.config.update(
 )
 
 # Initialize stores & run startup integrity + versioned migrations (with pre-migration backup!)
+preflight(TELEMETRY_DB_FILE)
 store = TelemetryStore(TELEMETRY_DB_FILE, TELEMETRY_LOG_FILE)
 fuelio = FuelioStore(TELEMETRY_DB_FILE, seed_csv_path=FUELIO_SEED_CSV)
 db_mgr = DatabaseManager(TELEMETRY_DB_FILE)
@@ -149,6 +151,9 @@ _ADMIN_API_PATHS = {
     "/api/trash/purge",
     "/api/export/db",
     "/api/export/backup",
+    "/api/export/json",
+    "/api/export/blobs",
+    "/api/backup/verified",
     "/api/backup/zip",
     "/api/webhooks/fastag/rotate-key",
     "/api/auth/revoke-all",
@@ -173,10 +178,17 @@ def start_background_services() -> None:
     db_mgr.maybe_weekly_zip_backup(keep_weeks=12)
     if (
         not os.environ.get("VERCEL")
-        and os.environ.get("VENUE_DISABLE_POLLER") != "1"
         and (not DEBUG or os.environ.get("WERKZEUG_RUN_MAIN") == "true")
     ):
-        poller.start()
+        if os.environ.get("VENUE_DISABLE_POLLER") != "1":
+            poller.start()
+        if not is_turso_enabled():
+            def maintain_backups():
+                while True:
+                    time.sleep(3600)
+                    db_mgr.maybe_daily_backup()
+                    db_mgr.maybe_weekly_zip_backup()
+            threading.Thread(target=maintain_backups, daemon=True, name="backup-rotation").start()
 
 
 def _is_loopback(addr: str) -> bool:
@@ -232,10 +244,10 @@ def _serve_safe_file(directory: Path, filename: str, kind: str = "upload") -> Re
     ext = Path(safe_name).suffix.lower()
     as_att = ext in (".pdf", ".heic")
     fp = directory / safe_name
-    if fp.is_file():
+    blob = db_mgr.get_file_blob(safe_name)
+    if not blob and fp.is_file():
         resp = send_from_directory(directory, safe_name, as_attachment=as_att)
     else:
-        blob = db_mgr.get_file_blob(safe_name)
         if not blob:
             return jsonify({"error": "File not found."}), 404
         import io
@@ -438,6 +450,8 @@ def _valid_phone_upload(ticket):
 @app.before_request
 def _security_guard():
     path = request.path
+    if not path.startswith("/static/") and session.get("venue_auth") and session.get("auth_epoch", 0) != _get_token_epoch():
+        session.clear()
     if path.startswith("/static/") or path in ("/login", "/favicon.ico", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login", "/api/webhooks/fastag"):
         if path == "/login" and request.method == "POST":
             sfs = (request.headers.get("Sec-Fetch-Site") or "").lower()
@@ -538,6 +552,7 @@ def _optimize_response(resp: Response) -> Response:
     if (
         "gzip" in accept_enc
         and resp.status_code == 200
+        and not resp.is_streamed
         and not resp.direct_passthrough
         and "Content-Encoding" not in resp.headers
         and compressible
@@ -690,6 +705,7 @@ def login_page():
                 _clear_passcode_failures(ip)
                 session.permanent = True
                 session["venue_auth"] = True
+                session["auth_epoch"] = _get_token_epoch()
                 logger.info("AUDIT | web_login_success | ip=%s", ip)
                 return redirect("/")
             time.sleep(0.35)
@@ -735,6 +751,7 @@ def api_auth_login():
         token = _issue_mobile_token(passcode)
         session.permanent = True
         session["venue_auth"] = True
+        session["auth_epoch"] = _get_token_epoch()
         logger.info("AUDIT | api_login_success | ip=%s", ip)
         return jsonify({
             "ok": True,
@@ -1234,8 +1251,7 @@ def _save_refuel_payload(refuel_id: int | None = None):
         return row
     except Exception:
         if attachment:
-            db_mgr.delete_file_blob(stored)
-            (db_mgr.uploads_dir / stored).unlink(missing_ok=True)
+            db_mgr.discard_unlinked_upload(stored, db_mgr.uploads_dir)
         raise
 
 
@@ -1332,7 +1348,11 @@ def api_upload_attachment():
             (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
-    row = fuelio.add_attachment(target_type, target_id, stored, orig, safe_mime)
+    try:
+        row = fuelio.add_attachment(target_type, target_id, stored, orig, safe_mime)
+    except Exception:
+        db_mgr.discard_unlinked_upload(stored, db_mgr.uploads_dir)
+        raise
     return jsonify({"attachment": row, "dashboard": _build_dashboard()}), 201
 
 
@@ -1394,15 +1414,13 @@ def api_document_create():
             data["original_name"] = orig
             data["mime_type"] = safe_mime
         doc = vault.save_document(data, operation=g.operation)
-        return jsonify({"document": doc, "dashboard": _build_dashboard()}), 201
     except Exception as exc:
-        if saved_path and saved_path.exists():
-            saved_path.unlink(missing_ok=True)
-        if saved_blob:
-            db_mgr.delete_file_blob(saved_blob)
+        if saved_path or saved_blob:
+            db_mgr.discard_unlinked_upload(stored, db_mgr.documents_dir)
         if not isinstance(exc, (ValueError, TypeError)):
             raise
         return jsonify({"error": str(exc)}), 400
+    return jsonify({"document": doc, "dashboard": _build_dashboard()}), 201
 
 
 @app.get("/api/documents/file/<path:filename>")
@@ -1636,7 +1654,11 @@ def api_vehicle_update(vehicle_id: int):
 # -------------------- Soft-Delete Trash & Restore --------------------
 @app.get("/api/trash")
 def api_trash_list():
-    return jsonify(db_mgr.list_trash_summary())
+    try:
+        offset = _int_arg("offset", 0, 0, 2147483647)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(db_mgr.list_trash_summary(offset=offset))
 
 
 @app.post("/api/trash/restore")
@@ -2275,24 +2297,22 @@ def api_export_csv(kind: str):
 
 
 @app.get("/api/export/json")
-def api_export_json():
-    if request.args.get("full") == "1":
-        return Response(
-            json.dumps(db_mgr.export_full_backup_json(), ensure_ascii=False),
-            mimetype="application/json",
-            headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'},
-        )
-    return Response(json.dumps(_build_dashboard(limit=0), indent=2), mimetype="application/json", headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'})
-
-
 @app.get("/api/export/backup")
 def api_export_backup():
-    """Lossless full-table backup JSON (all rows across all tables except file_blobs)."""
-    return Response(
-        json.dumps(db_mgr.export_full_backup_json(), ensure_ascii=False),
-        mimetype="application/json",
-        headers={"Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"'},
-    )
+    payload = db_mgr.export_full_backup_json()
+    return Response(db_mgr.stream_backup(payload), mimetype="application/json", headers={
+        "Content-Disposition": 'attachment; filename="venue_hx8_full_backup.json"',
+        "Cache-Control": "private, no-store",
+    })
+
+
+@app.post("/api/backup/verified")
+def verified_backup():
+    configured = os.environ.get("VENUE_API_TOKEN", "").strip()
+    if not configured or not hmac.compare_digest(configured, _extract_bearer_token()):
+        return jsonify(error="Backup automation only"), 403
+    store.set_runtime_meta("backup_verified_at", datetime.now(IST).isoformat(timespec="seconds"))
+    return jsonify(ok=True)
 
 
 @app.get("/api/export/blobs")
@@ -2304,6 +2324,19 @@ def api_export_blobs():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify(db_mgr.list_file_blobs(limit=limit, offset=offset))
+
+
+def _temporary_download(path, **options):
+    try:
+        response = send_file(path, **options)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    # Werkzeug closes the file wrapper before running response close callbacks.
+    response.direct_passthrough = False
+    response.call_on_close(lambda: path.unlink(missing_ok=True))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @app.get("/api/export/db")
@@ -2321,12 +2354,7 @@ def api_export_db():
         tmp_path.unlink(missing_ok=True)
         raise
 
-    @after_this_request
-    def _cleanup(resp):
-        tmp_path.unlink(missing_ok=True)
-        return resp
-
-    return send_file(tmp_path, as_attachment=True, download_name="venue_hx8_telemetry.db")
+    return _temporary_download(tmp_path, as_attachment=True, download_name="venue_hx8_telemetry.db")
 
 
 @app.get("/api/backup/zip")
@@ -2344,12 +2372,7 @@ def api_backup_zip():
         tmp_path.unlink(missing_ok=True)
         raise
 
-    @after_this_request
-    def _cleanup(resp):
-        tmp_path.unlink(missing_ok=True)
-        return resp
-
-    return send_file(tmp_path, as_attachment=True, download_name="venue_hx8_full_backup.zip")
+    return _temporary_download(tmp_path, as_attachment=True, download_name="venue_hx8_full_backup.zip")
 
 
 @app.post("/api/backup/restore")
@@ -2358,6 +2381,7 @@ def api_backup_restore():
         return jsonify({
             "error": "Direct SQLite ZIP restore is disabled when running on Turso cloud storage to prevent fake no-op restores. Use Turso point-in-time recovery or scripts/migrate_to_turso.py."
         }), 501
+    request.max_content_length = 512 * 1024**2
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"error": "Upload a .zip backup archive."}), 400
@@ -2368,14 +2392,14 @@ def api_backup_restore():
         f.save(tmp_path)
         with poller._poll_lock:
             res = db_mgr.verify_and_restore_zip(tmp_path)
-            store._init_db()  # Upgrade backups made before the wake ledger.
-            fuelio._init_schema()  # Upgrade Fuelio tables/columns on older backups.
-            store.rebuild_journeys()
             poller.reset_runtime_state()
         logger.warning("AUDIT | backup_restored | safety=%s", res.get("safety_backup"))
-        return jsonify({**res, "dashboard": _build_dashboard()})
+        try:
+            return jsonify({**res, "dashboard": _build_dashboard()})
+        except Exception:
+            return jsonify({**res, "reload": True})
     except Exception as exc:
-        return jsonify({"error": f"Restore failed: {exc}"}), 400
+        return jsonify(error="Restore rejected. Check the archive, version and file integrity."), 400
     finally:
         tmp_path.unlink(missing_ok=True)
 
