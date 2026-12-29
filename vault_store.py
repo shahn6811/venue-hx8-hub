@@ -303,36 +303,41 @@ class CarSuperAppStore:
             # Compute Dwell / Parked interval between consecutive drives (when gap >= 10m and <= 14d)
             if kind_filter in ("all", "dwell") and i + 1 < len(trips_asc):
                 nxt = trips_asc[i + 1]
-                t_end = _parse_dt(t.get("end_time") or t["start_time"])
-                t_nxt = _parse_dt(nxt["start_time"])
-                if t_end and t_nxt and t.get("status") != "recovered" and nxt.get("status") != "recovered":
-                    dwell_min = (t_nxt - t_end).total_seconds() / 60.0
-                    if 10.0 <= dwell_min <= 14 * 1440:
-                        b0, b1 = t.get("end_battery_pct"), nxt.get("start_battery_pct")
-                        drain = (b0 - b1) if (b0 is not None and b1 is not None and 0 <= (b0 - b1) <= 35) else None
-                        drain_day = round((drain / (dwell_min / 1440.0)), 1) if (drain is not None and dwell_min >= 60) else None
-                        items.append({
-                            "kind": "dwell",
-                            "timestamp": t.get("end_time") or t["start_time"],
-                            "end_time": nxt["start_time"],
-                            "title": "Parked",
-                            "subtitle": f"At {t.get('end_name')}" if t.get("end_name") else "Between drives",
-                            "duration_min": round(dwell_min, 1),
-                            "battery_drain_pct": drain,
-                            "battery_drain_per_day": drain_day,
-                            "badge": "parked",
-                        })
+                if t.get("status") != "active" and t.get("end_time"):
+                    t_end = _parse_dt(t["end_time"])
+                    t_nxt = _parse_dt(nxt["start_time"])
+                    if t_end and t_nxt and t.get("status") != "recovered" and nxt.get("status") != "recovered":
+                        dwell_min = (t_nxt - t_end).total_seconds() / 60.0
+                        if 10.0 <= dwell_min <= 14 * 1440:
+                            b0, b1 = t.get("end_battery_pct"), nxt.get("start_battery_pct")
+                            drain = (b0 - b1) if (b0 is not None and b1 is not None and 0 <= (b0 - b1) <= 35) else None
+                            drain_day = round((drain / (dwell_min / 1440.0)), 1) if (drain is not None and dwell_min >= 60) else None
+                            items.append({
+                                "kind": "dwell",
+                                "timestamp": t["end_time"],
+                                "end_time": nxt["start_time"],
+                                "title": "Parked",
+                                "subtitle": f"At {t.get('end_name')}" if t.get("end_name") else "Between drives",
+                                "duration_min": round(dwell_min, 1),
+                                "battery_drain_pct": drain,
+                                "battery_drain_per_day": drain_day,
+                                "badge": "parked",
+                            })
 
         # 2. Refuels
         if kind_filter in ("all", "fuel"):
             for r in refuels:
                 if not r.get("event_time"):
                     continue
+                fuel_type = r.get("fuel_type") or "Petrol"
+                liters = r.get("liters_actual")
                 items.append({
                     "kind": "fuel",
                     "timestamp": r["event_time"],
-                    "title": f"Refuel — {r.get('liters_actual') or '?'} L {r.get('fuel_type') or 'Petrol'}",
-                    "subtitle": r.get("station") or r.get("city") or (f"Odo {r['odometer_km']} km" if r.get("odometer_km") is not None else "Fuel fill-up"),
+                    "title": f"Refuel — {liters} L {fuel_type}" if liters is not None else f"Refuel — {fuel_type}",
+                    "subtitle": r.get("station") or r.get("city") or "Fuel fill-up",
+                    "liters_actual": liters,
+                    "fuel_type": fuel_type,
                     "cost_inr": r.get("effective_cost_inr") or r.get("cost_inr"),
                     "avg_kml": r.get("computed_kml"),
                     "odometer_km": r.get("odometer_km"),
@@ -343,6 +348,8 @@ class CarSuperAppStore:
         # 3. Costs / Income
         if kind_filter in ("all", "cost"):
             for c in costs:
+                if not c.get("event_time"):
+                    continue
                 items.append({
                     "kind": "cost",
                     "timestamp": c["event_time"],
@@ -357,14 +364,28 @@ class CarSuperAppStore:
 
         # 4. Tyre logs
         if kind_filter in ("all", "tyre"):
+            tyre_labels = {
+                "inspection": "PSI Check",
+                "air_check": "Air Top-Up",
+                "rotation": "Rotation",
+                "alignment": "Alignment & Balance",
+                "balancing": "Wheel Balancing",
+                "puncture": "Puncture Repair",
+                "replacement": "Replacement",
+            }
+            def _psi(val: Any) -> str:
+                return str(val) if val is not None else "—"
             for tl in tyre_logs:
+                if not tl.get("event_time"):
+                    continue
+                ev_type = str(tl.get("event_type") or "inspection")
                 items.append({
                     "kind": "tyre",
                     "timestamp": tl["event_time"],
-                    "title": f"Tyres: {tl['event_type'].title()}",
-                    "subtitle": f"FL {tl.get('fl_psi') or '—'} / FR {tl.get('fr_psi') or '—'} / RL {tl.get('rl_psi') or '—'} / RR {tl.get('rr_psi') or '—'} PSI",
+                    "title": f"Tyres: {tyre_labels.get(ev_type, ev_type.replace('_', ' ').title())}",
+                    "subtitle": f"FL {_psi(tl.get('fl_psi'))} / FR {_psi(tl.get('fr_psi'))} / RL {_psi(tl.get('rl_psi'))} / RR {_psi(tl.get('rr_psi'))} PSI",
                     "odometer_km": tl.get("odometer_km"),
-                    "badge": tl["event_type"],
+                    "badge": tyre_labels.get(ev_type, ev_type.replace("_", " ")),
                 })
 
         # 5. Documents expiry alerts
@@ -382,13 +403,15 @@ class CarSuperAppStore:
         # 6. Smart Alerts (exclude noisy journey_started/ended duplicates)
         if kind_filter in ("all", "alert"):
             for ev in events:
+                if not ev.get("event_time"):
+                    continue
                 if ev.get("event_type") in ("journey_started", "journey_ended", "refuel_detected"):
                     continue
                 items.append({
                     "kind": "alert",
                     "timestamp": ev["event_time"],
-                    "title": ev["event_type"].replace("_", " ").title(),
-                    "subtitle": ev["message"],
+                    "title": str(ev.get("event_type") or "alert").replace("_", " ").title(),
+                    "subtitle": ev.get("message") or "",
                     "severity": ev.get("severity", "info"),
                     "badge": ev.get("severity", "info"),
                 })

@@ -929,17 +929,20 @@ function renderMainChart() {
 function refreshTimeline() {
   if (demoMode) {
     const host = $("timelineContainer");
-    if ($("timelineMeta")) $("timelineMeta").textContent = "Demo sample · 3 events";
+    const kind = state.timelineKind || "all";
+    const q = ($("tlSearchInput")?.value || "").trim().toLowerCase();
+    const demoItems = [
+      { kind: "trip", ico: "route", title: "Morning Airport Run", badge: "trip", badgeCls: "badge-ok", sub: `${fmtDist(34.6, 1)} · 52m · avg ${fmtSpeed(39.9)} · ${fmtINR(241.5)}` },
+      { kind: "fuel", ico: "fuel", title: "Petrol 95 Fill-Up", badge: "fuel", badgeCls: "", sub: `${fmtVol(29.8, 1)} · ${fmtINR(2882.26)} · ${fmtEcon(13.83)}` },
+      { kind: "tyre", ico: "disc", title: "Nitrogen Top-Up", badge: "tyre", badgeCls: "", sub: "FL 33 / FR 33 / RL 32 / RR 32 PSI" },
+    ].filter((it) => (kind === "all" || it.kind === kind) && (!q || `${it.title} ${it.sub} ${it.badge}`.toLowerCase().includes(q)));
+    if ($("timelineMeta")) $("timelineMeta").textContent = demoItems.length ? `Demo sample · ${demoItems.length} event${demoItems.length === 1 ? "" : "s"}` : "Demo sample · 0 events";
     if ($("tlPrevBtn")) $("tlPrevBtn").disabled = true;
     if ($("tlNextBtn")) $("tlNextBtn").disabled = true;
     if (host) {
-      host.innerHTML = `
-        <div class="tl-group">
-          <div class="micro-label mb-2">Today (Demo Sample)</div>
-          <div class="tl-item"><span class="tl-dot trip"></span><div class="card p-3.5 text-xs"><div class="flex justify-between"><strong class="text-primary flex items-center gap-2">${icon("route", 14)} Morning Airport Run</strong><span class="badge badge-ok">trip</span></div><div class="text-muted mt-1 tabular-nums">34.6 km · 52m · avg 39.9 km/h · ₹241.50</div></div></div>
-          <div class="tl-item"><span class="tl-dot fuel"></span><div class="card p-3.5 text-xs"><div class="flex justify-between"><strong class="text-primary flex items-center gap-2">${icon("fuel", 14)} Petrol 95 Fill-Up</strong><span class="badge">fuel</span></div><div class="text-muted mt-1 tabular-nums">29.8 L · ₹2,882.26 · 13.83 km/L</div></div></div>
-          <div class="tl-item"><span class="tl-dot tyre"></span><div class="card p-3.5 text-xs"><div class="flex justify-between"><strong class="text-primary flex items-center gap-2">${icon("disc", 14)} Nitrogen Top-Up</strong><span class="badge">tyre</span></div><div class="text-muted mt-1 tabular-nums">FL 33 / FR 33 / RL 32 / RR 32 PSI</div></div></div>
-        </div>`;
+      host.innerHTML = demoItems.length
+        ? `<div class="tl-group"><div class="micro-label mb-2">Today (Demo Sample)</div>${demoItems.map((it) => `<div class="tl-item"><span class="tl-dot ${it.kind}"></span><div class="card p-3.5 text-xs"><div class="flex justify-between"><strong class="text-primary flex items-center gap-2">${icon(it.ico, 14)} ${esc(it.title)}</strong><span class="badge ${it.badgeCls}">${esc(it.badge)}</span></div><div class="text-muted mt-1 tabular-nums">${esc(it.sub)}</div></div></div>`).join("")}</div>`
+        : `<div class="card p-8 text-center text-xs text-muted">No demo timeline entries match your filters.</div>`;
     }
     return;
   }
@@ -2722,6 +2725,7 @@ async function fetchDashboard(userInitiated = false, periodic = false, selection
         resetDocForm();
         resetReminderForm();
         resetFavStationForm();
+        state.timelineOffset = 0;
         lastOsmResults = [];
         lastOsmRouteCoords = [];
         $("osmResultsBox")?.classList.add("hidden");
