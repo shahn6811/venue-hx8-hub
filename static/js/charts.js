@@ -48,8 +48,10 @@ export function destroyAllCharts() {
   });
 }
 
-export function renderLineChart(key, canvasId, labels, datasets, dualAxis = false) {
+export function renderLineChart(key, canvasId, labels, datasets, dualAxis = false, axisUnits = null) {
   const pal = getChartPalette();
+  const yUnit = axisUnits?.y || "";
+  const y1Unit = axisUnits?.y1 || "";
   const scales = {
     x: {
       ticks: { color: pal.muted, maxTicksLimit: 8, font: { size: 10.5 } },
@@ -57,7 +59,12 @@ export function renderLineChart(key, canvasId, labels, datasets, dualAxis = fals
       border: { display: false },
     },
     y: {
-      ticks: { color: pal.muted, font: { size: 10.5 }, padding: 6 },
+      ticks: {
+        color: pal.muted,
+        font: { size: 10.5 },
+        padding: 6,
+        callback: yUnit ? (v) => `${v}${yUnit}` : undefined,
+      },
       grid: { color: pal.grid, drawTicks: false },
       border: { display: false },
     },
@@ -65,7 +72,12 @@ export function renderLineChart(key, canvasId, labels, datasets, dualAxis = fals
   if (dualAxis) {
     scales.y1 = {
       position: "right",
-      ticks: { color: pal.accent, font: { size: 10.5 }, padding: 6 },
+      ticks: {
+        color: pal.accent,
+        font: { size: 10.5 },
+        padding: 6,
+        callback: y1Unit ? (v) => `${v}${y1Unit}` : undefined,
+      },
       grid: { drawOnChartArea: false, drawTicks: false },
       border: { display: false },
     };
