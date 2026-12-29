@@ -1,7 +1,7 @@
 import { $, debounce, esc, fmtCostPerDist, fmtDist, fmtDur, fmtEcon, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, hideBanner, monthLabel, parseIstMs, relativeAge, showBanner, state, statusTile } from "./core.js";
 import { cycleTheme, initTheme, onThemeChange } from "./theme.js";
 import { initPWA } from "./pwa.js";
-import { smartWrite, confirmQueueRemoval } from "./offline-queue.js";
+import { smartWrite, confirmQueueRemoval, setQueueDemoMode } from "./offline-queue.js";
 import { destroyChart, renderBarChart, renderDonutChart, renderLineChart } from "./charts.js";
 import { onlineMaps, clearLocationMaps, invalidateMap, renderFuelMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
 import { loadAndRenderTimeline } from "./timeline.js";
@@ -19,6 +19,7 @@ function changeMode(demo) {
   sessionGeneration++;
   pollRequest?.abort();
   demoMode = demo;
+  setQueueDemoMode(demo);
   document.documentElement.dataset.demo = String(demo);
 }
 let dashboardAbort = null;
@@ -1870,6 +1871,9 @@ function wireEvents() {
     }
     try {
       localStorage.setItem('hub-signout', String(Date.now()));
+      localStorage.removeItem("venue_emergency_card_offline");
+      localStorage.removeItem("venue_parking_note_offline");
+      localStorage.removeItem("venue_last_station");
       navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_ALL_CACHES" });
       if (window.caches) {
         const ks = await caches.keys();
@@ -2037,6 +2041,7 @@ function wireEvents() {
     try {
       const res = await smartWrite("/api/geofences", "POST", { name: $("gfName").value.trim(), lat: Number(lat), lon: Number(lon), radius_m: 250 }, showToast);
       if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Saved place added.", "success"); $("geofenceForm").reset(); }
+      else if (!res.ok && !res.queued) { showToast(res.json?.error || `Failed to save place (HTTP ${res.status}).`, "warning"); }
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -2067,6 +2072,7 @@ function wireEvents() {
     try {
       const r = await smartWrite("/api/geofences", "POST", { name: "Home", lat: Number(pk.lat), lon: Number(pk.lon), radius_m: 250 }, showToast);
       if (r.json?.dashboard) { applyDashboard(r.json.dashboard); showToast("Saved current parking spot as Home.", "success"); }
+      else if (!r.ok && !r.queued) { showToast(r.json?.error || `Failed to save Home (HTTP ${r.status}).`, "warning"); }
     } finally {
       btn.disabled = false;
     }

@@ -1,4 +1,4 @@
-const CACHE_VERSION = "venue-hub-v3.11.0";
+const CACHE_VERSION = "venue-hub-v3.12.0";
 const DOCS_CACHE = "venue-docs-v1";
 const SHELL_ASSETS = [
   "/",
@@ -41,7 +41,11 @@ const SHELL_ASSETS = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_VERSION)
-      .then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
+      .then(async (cache) => {
+        const results = await Promise.allSettled(SHELL_ASSETS.map((u) => cache.add(u)));
+        const failed = SHELL_ASSETS.filter((_, i) => results[i].status === "rejected");
+        if (failed.length) console.warn("[SW] Failed to precache:", failed);
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -99,6 +103,7 @@ self.addEventListener("fetch", (event) => {
   if (
     url.hostname.endsWith(".tile.openstreetmap.org") || url.hostname === "tile.openstreetmap.org" ||
     url.pathname === "/phone-gps" ||
+    url.pathname === "/login" ||
     (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/documents/file/"))
   ) {
     return;
