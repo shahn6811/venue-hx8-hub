@@ -157,19 +157,6 @@ export function renderHomeSmartStrip(data) {
       </div>`);
   }
 
-  const bf = data.smart?.battery_forecast;
-  if (flags.battery_forecast !== false && bf?.drop_pct_per_day != null) {
-    const bad = bf.drop_pct_per_day > 2.8;
-    parts.push(`
-      <div class="card px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <span class="badge ${bad ? "badge-warn" : "badge-ok"} mr-2">12V Forecast</span>
-          <span class="text-primary font-medium tabular-nums">${bf.drop_pct_per_day === 0 ? "0" : `-${bf.drop_pct_per_day}`}% / day parked</span>
-          <span class="text-muted"> · ${esc(bf.health_status)}${bf.days_to_warning != null ? ` · ~${bf.days_to_warning}d to ${bf.warning_threshold_pct}%` : (bf.drop_pct_per_day <= 0.1 ? " · Stable (no drain)" : " · No warning forecast")}${bf.total_parked_hours ? ` · ${bf.total_parked_hours}h` : ""}${bf.confidence === "low" ? " · low sample" : ""}</span>
-        </div>
-      </div>`);
-  }
-
   host.innerHTML = parts.join("");
   host.classList.toggle("hidden", parts.length === 0);
   host.querySelectorAll("[data-open-features]").forEach((b) => {

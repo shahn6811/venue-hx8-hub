@@ -55,18 +55,45 @@ export function stopPlayback() {
 
 export function renderOverviewMap(points) {
   const metaEl = document.getElementById("miniMapMeta");
+  const overlay = document.getElementById("overviewMapOverlay");
+  const ovTitle = document.getElementById("overviewMapOverlayTitle");
+  const ovSub = document.getElementById("overviewMapOverlaySub");
+  const ovBtn = document.getElementById("overviewEnableMapsBtn");
   if (isPrivacyMode()) {
     if (metaEl) metaEl.textContent = "GPS masked";
+    if (overlay) {
+      overlay.classList.remove("hidden");
+      if (ovTitle) ovTitle.textContent = "Location hidden";
+      if (ovSub) ovSub.textContent = "Turn off Privacy Mode to view GPS history.";
+      if (ovBtn) ovBtn.classList.add("hidden");
+    }
     return;
   }
+  if (!onlineMaps()) {
+    if (metaEl) metaEl.textContent = points?.length ? "Maps off" : "Awaiting GPS";
+    if (overlay) {
+      overlay.classList.remove("hidden");
+      if (ovTitle) ovTitle.textContent = "Online maps are off";
+      if (ovSub) ovSub.textContent = "Privacy default — enable in Feature Flags to load street tiles.";
+      if (ovBtn) ovBtn.classList.remove("hidden");
+    }
+    return;
+  }
+  if (!points || !points.length) {
+    if (metaEl) metaEl.textContent = "Awaiting GPS";
+    if (overlay) {
+      overlay.classList.remove("hidden");
+      if (ovTitle) ovTitle.textContent = "No GPS points yet";
+      if (ovSub) ovSub.textContent = "Map will populate after the next dated vehicle location fix.";
+      if (ovBtn) ovBtn.classList.add("hidden");
+    }
+    return;
+  }
+  overlay?.classList.add("hidden");
   const map = ensureMap("overview", "overviewMap");
   if (!map) return;
   const layer = layers.overview;
   layer.clearLayers();
-  if (!points || !points.length) {
-    if (metaEl) metaEl.textContent = "Awaiting GPS";
-    return;
-  }
   const lls = points.map((p) => [p.lat, p.lon]);
   if (lls.length >= 2) L.polyline(lls, { color: "#6366f1", weight: 3.5, opacity: 0.9 }).addTo(layer);
   const last = points[points.length - 1];

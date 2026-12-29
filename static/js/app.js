@@ -1,5 +1,5 @@
 import { $, debounce, esc, fmtCostPerDist, fmtDist, fmtDur, fmtEcon, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, hideBanner, monthLabel, parseIstMs, relativeAge, showBanner, state, statusTile } from "./core.js";
-import { cycleTheme, initTheme, onThemeChange } from "./theme.js";
+import { cycleTheme, getChartPalette, initTheme, onThemeChange } from "./theme.js";
 import { initPWA } from "./pwa.js";
 import { smartWrite, confirmQueueRemoval, setQueueDemoMode } from "./offline-queue.js";
 import { destroyChart, renderBarChart, renderDonutChart, renderLineChart } from "./charts.js";
@@ -416,7 +416,13 @@ function renderOverview() {
 
   const aj = an.active_journey;
   $("activeJourneyBanner").classList.toggle("hidden", !aj);
-  if (aj) $("activeJourneySummary").textContent = `Started ${aj.start_time} · ${fmtDist(aj.distance_km)} · ${fmtDur(aj.duration_min)}`;
+  if (aj) {
+    const ajMs = parseIstMs(aj.start_time);
+    const ajStart = Number.isFinite(ajMs)
+      ? new Date(ajMs).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })
+      : String(aj.start_time || "");
+    $("activeJourneySummary").textContent = `Started ${ajStart} · ${fmtDist(aj.distance_km)} · ${fmtDur(aj.duration_min)} (cached status)`;
+  }
 
   const parkBtn = $("quickParkMapsBtn");
   if (parkBtn) {
@@ -432,8 +438,7 @@ function renderOverview() {
   }
 
   if (latest) {
-    const ls = d.snapshots?.length ? d.snapshots[d.snapshots.length - 1] : latest;
-    const fp = ls.fuel_pct_smoothed ?? latest.fuel_pct ?? null;
+    const fp = latest.fuel_pct_smoothed ?? latest.fuel_pct ?? null;
     const isParked = latest.activity === "parked" || latest.activity === "sleeping";
     $("kpiOdo").textContent = fmtDist(latest.odometer_km, 1);
     const driveMid = latest.avg_drive_kml && latest.avg_drive_kml > 0 ? fmtEcon(latest.avg_drive_kml) : null;
@@ -446,7 +451,18 @@ function renderOverview() {
     $("kpiFuel").textContent = fp !== null ? `${fp}%` : "—";
     if ($("kpiFuelLitersTag")) $("kpiFuelLitersTag").textContent = an.fuel_remaining_l_est != null ? `~${fmtVol(an.fuel_remaining_l_est, 1)}` : "—";
     if ($("kpiMidDteMini")) $("kpiMidDteMini").textContent = fmtDist(latest.range_km, 0);
-    if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = sm.range_comparison?.real_world_dte_km != null ? fmtDist(sm.range_comparison.real_world_dte_km, 0) : "—";
+    const realDte = sm.range_comparison?.real_world_dte_km;
+    if ($("kpiRealDteMini")) $("kpiRealDteMini").textContent = realDte != null ? fmtDist(realDte, 0) : "—";
+    const deltaPill = $("kpiRangeDeltaPill");
+    if (deltaPill) {
+      if (realDte != null && latest.range_km != null) {
+        const diff = Math.round(realDte - latest.range_km);
+        deltaPill.textContent = `${diff > 0 ? "+" : ""}${fmtDist(diff, 0)}`;
+        deltaPill.className = `badge tabular-nums text-[10px] py-0 px-1.5 ${diff < -40 ? "badge-warn" : diff >= 0 ? "badge-ok" : ""}`;
+      } else {
+        deltaPill.classList.add("hidden");
+      }
+    }
     const rc = sm.range_comparison || {};
     const readAge = latest.vehicle_time ? `read ${relativeAge(latest.vehicle_time)}` : "";
     $("kpiFuelSub").textContent = (rc.days_to_refuel != null && rc.predicted_refuel_date)
@@ -458,14 +474,20 @@ function renderOverview() {
       ? `Smoothed from raw ${latest.fuel_pct}% (tank-slosh filtered)`
       : "Matches raw Bluelink tank sensor";
     renderTankSegments(fp ?? 0);
+    if ($("kpiTankSegments")) $("kpiTankSegments").style.opacity = fp == null ? "0.35" : "1";
 
     $("kpiEcon").textContent = fmtEcon(fStats.weighted_avg_kml);
-    $("kpiEconSub").innerHTML = `Best ${esc(fmtEcon(fStats.best_kml))}<br/>MID ${esc(fmtEcon(latest.avg_refuel_kml))}`;
+    $("kpiEconSub").textContent = `Best ${fmtEcon(fStats.best_kml)}`;
 
     const batt = latest.battery_12v_pct;
     const warnLvl = latest.battery_warning_level ?? 65;
+    const bf = d.feature_flags?.battery_forecast !== false ? sm.battery_forecast : null;
     $("kpiBattery").textContent = batt !== null && batt !== undefined ? `${batt}%` : "—";
-    $("kpiBatterySub").textContent = an.parked_drain_pct !== null && an.parked_drain_pct !== undefined ? `Drain ${an.parked_drain_pct}% / ${an.parked_hours ?? "?"}h` : `Warn ≤ ${warnLvl}%`;
+    if (bf?.drop_pct_per_day != null) {
+      $("kpiBatterySub").textContent = `${bf.drop_pct_per_day === 0 ? "Stable" : `-${bf.drop_pct_per_day}%/d`}${bf.days_to_warning != null ? ` · ~${bf.days_to_warning}d to ${bf.warning_threshold_pct}%` : ""}`;
+    } else {
+      $("kpiBatterySub").textContent = an.parked_drain_pct !== null && an.parked_drain_pct !== undefined ? `Drain ${an.parked_drain_pct}% / ${an.parked_hours ?? "?"}h` : `Warn ≤ ${warnLvl}%`;
+    }
     const arc = $("kpiBatteryArc");
     if (arc) {
       const pct = batt !== null && batt !== undefined ? Math.max(0, Math.min(100, batt)) : 0;
@@ -507,7 +529,35 @@ function renderOverview() {
       $("kpiDustSub").title = isGpsStale
         ? `Last recorded GPS fix: ${locTs} IST. Current position unconfirmed.`
         : (locTs ? `GPS updated ${locTs}` : "");
+      const locTile = $("kpiLocationTile");
+      if (locTile) {
+        const canOpen = Boolean(sm.parking?.google_maps_url && !isPrivacyMode());
+        locTile.classList.toggle("cursor-pointer", canOpen);
+        locTile.classList.toggle("card-hover", canOpen);
+        if (canOpen) {
+          locTile.setAttribute("role", "button");
+          locTile.setAttribute("tabindex", "0");
+          locTile.setAttribute("aria-label", "Open parked vehicle location in Maps");
+          locTile.onclick = () => $("quickParkMapsBtn")?.click();
+          locTile.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("quickParkMapsBtn")?.click(); } };
+        } else {
+          locTile.removeAttribute("role");
+          locTile.removeAttribute("tabindex");
+          locTile.removeAttribute("aria-label");
+          locTile.onclick = null;
+          locTile.onkeydown = null;
+        }
+      }
     } else {
+      const locTile = $("kpiLocationTile");
+      if (locTile) {
+        locTile.classList.remove("cursor-pointer", "card-hover");
+        locTile.removeAttribute("role");
+        locTile.removeAttribute("tabindex");
+        locTile.removeAttribute("aria-label");
+        locTile.onclick = null;
+        locTile.onkeydown = null;
+      }
       if ($("kpiCtx1Label")) $("kpiCtx1Label").textContent = "Speed";
       $("kpiSpeed").textContent = fmtSpeed(latest.wheel_speed_kmh ?? (stalePin(latest) ? null : latest.gps_speed_kmh));
       $("kpiSpeed").className = "text-sm font-semibold text-primary tabular-nums mt-0.5";
@@ -582,6 +632,7 @@ function renderOverview() {
       : "—";
   }
 
+  const pal = getChartPalette();
   const effPts = f.trends?.consumption_points || [];
   if (effPts.length) {
     $("trendEffEmpty")?.classList.add("hidden");
@@ -589,12 +640,12 @@ function renderOverview() {
     renderLineChart("trendEff", "trendConsumptionChart", effPts.map((p) => String(p.date || "").slice(5)), [{
       label: state.unit === "imperial" ? "mpg" : "km/L",
       data: effPts.map((p) => state.unit === "imperial" ? Number((p.kml * 2.35215).toFixed(1)) : p.kml),
-      borderColor: "#6366f1",
-      backgroundColor: "rgba(99,102,241,0.12)",
+      borderColor: pal.accent,
+      backgroundColor: pal.accentSoft,
       fill: true,
       tension: 0.35,
       pointRadius: 3.5,
-    }]);
+    }], false, { y: state.unit === "imperial" ? " mpg" : " km/L" });
   } else {
     $("trendEffMeta").textContent = "Need 2 full fill-ups to plot trend";
     $("trendEffEmpty")?.classList.remove("hidden");
@@ -625,17 +676,18 @@ function renderPriceTrendChart() {
     destroyChart("trendPrice");
     return;
   }
+  const pal = getChartPalette();
   $("trendPriceEmpty")?.classList.add("hidden");
   $("trendPriceMeta").textContent = `Last ${fmtPricePerVol(chosen.last)} · Avg ${fmtPricePerVol(chosen.avg)} · ${chosen.change_pct > 0 ? "+" : ""}${chosen.change_pct}%`;
   renderLineChart("trendPrice", "trendPriceChart", chosen.points.map((p) => String(p.date || "").slice(5)), [{
     label: state.unit === "imperial" ? "₹/gal" : "₹/L",
     data: chosen.points.map((p) => state.unit === "imperial" ? Number((p.price / 0.264172).toFixed(1)) : p.price),
-    borderColor: "#10b981",
-    backgroundColor: "rgba(16,185,129,0.10)",
+    borderColor: pal.ok,
+    backgroundColor: pal.okSoft,
     fill: true,
     tension: 0.25,
     pointRadius: 3.5,
-  }]);
+  }], false, { y: "" });
 }
 
 function renderMainChart() {
@@ -663,20 +715,29 @@ function renderMainChart() {
   const labels = snaps.map((s) => String(s.vehicle_time || "").slice(5, 16));
   const distMul = state.unit === "imperial" ? 0.621371 : 1;
   const econMul = state.unit === "imperial" ? 2.35215 : 1;
+  const pal = getChartPalette();
   const datasets = metric === "fuel" ? [
-    { label: "Fuel % (smoothed)", data: snaps.map((s) => s.fuel_pct_smoothed ?? s.fuel_pct), borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.10)", fill: true, tension: 0.3, yAxisID: "y", pointRadius: 1.5 },
-    { label: "Fuel % (raw)", data: snaps.map((s) => s.fuel_pct), borderColor: "rgba(16,185,129,0.38)", borderDash: [3, 3], pointRadius: 0, yAxisID: "y" },
-    { label: state.unit === "imperial" ? "Range (mi)" : "Range (km)", data: snaps.map((s) => s.range_km != null ? Number((s.range_km * distMul).toFixed(0)) : null), borderColor: "#6366f1", tension: 0.3, yAxisID: "y1", pointRadius: 1.5 },
-  ] : metric === "odometer" ? [{ label: state.unit === "imperial" ? "Odometer (mi)" : "Odometer (km)", data: snaps.map((s) => s.odometer_km != null ? Number((s.odometer_km * distMul).toFixed(1)) : null), borderColor: "#6366f1", fill: true, backgroundColor: "rgba(99,102,241,0.10)" }]
-    : metric === "battery" ? [{ label: "12V %", data: snaps.map((s) => s.battery_12v_pct), borderColor: "#f59e0b", fill: true, backgroundColor: "rgba(245,158,11,0.10)" }]
+    { label: "Fuel % (smoothed)", data: snaps.map((s) => s.fuel_pct_smoothed ?? s.fuel_pct), borderColor: pal.ok, backgroundColor: pal.okSoft, fill: true, tension: 0.3, yAxisID: "y", pointRadius: 1.5 },
+    { label: "Fuel % (raw)", data: snaps.map((s) => s.fuel_pct), borderColor: pal.muted, borderDash: [3, 3], pointRadius: 0, yAxisID: "y" },
+    { label: state.unit === "imperial" ? "Range (mi)" : "Range (km)", data: snaps.map((s) => s.range_km != null ? Number((s.range_km * distMul).toFixed(0)) : null), borderColor: pal.accent, tension: 0.3, yAxisID: "y1", pointRadius: 1.5 },
+  ] : metric === "odometer" ? [{ label: state.unit === "imperial" ? "Odometer (mi)" : "Odometer (km)", data: snaps.map((s) => s.odometer_km != null ? Number((s.odometer_km * distMul).toFixed(1)) : null), borderColor: pal.accent, fill: true, backgroundColor: pal.accentSoft }]
+    : metric === "battery" ? [{ label: "12V %", data: snaps.map((s) => s.battery_12v_pct), borderColor: pal.warn, fill: true, backgroundColor: pal.accentSoft }]
     : metric === "efficiency" ? [
-      { label: "Drive", data: snaps.map((s) => s.avg_drive_kml != null ? Number((s.avg_drive_kml * econMul).toFixed(1)) : null), borderColor: "#10b981" },
-      { label: "Refuel", data: snaps.map((s) => s.avg_refuel_kml != null ? Number((s.avg_refuel_kml * econMul).toFixed(1)) : null), borderColor: "#6366f1" },
+      { label: "Drive", data: snaps.map((s) => s.avg_drive_kml != null ? Number((s.avg_drive_kml * econMul).toFixed(1)) : null), borderColor: pal.ok },
+      { label: "Refuel", data: snaps.map((s) => s.avg_refuel_kml != null ? Number((s.avg_refuel_kml * econMul).toFixed(1)) : null), borderColor: pal.accent },
     ] : metric === "speed" ? [
-      { label: state.unit === "imperial" ? "Wheel mph" : "Wheel km/h", data: snaps.map((s) => s.wheel_speed_kmh != null ? Number((s.wheel_speed_kmh * distMul).toFixed(1)) : null), borderColor: "#6366f1", fill: true, backgroundColor: "rgba(99,102,241,0.10)" },
-      { label: state.unit === "imperial" ? "GPS mph" : "GPS km/h", data: snaps.map((s) => s.gps_speed_kmh != null ? Number((s.gps_speed_kmh * distMul).toFixed(1)) : null), borderColor: "#10b981" },
-    ] : [{ label: "Fine Dust PM", data: snaps.map((s) => s.fine_dust_pm), borderColor: "#ef4444", fill: true, backgroundColor: "rgba(239,68,68,0.10)" }];
-  renderLineChart("main", "mainTelemetryChart", labels, datasets, metric === "fuel");
+      { label: state.unit === "imperial" ? "Wheel mph" : "Wheel km/h", data: snaps.map((s) => s.wheel_speed_kmh != null ? Number((s.wheel_speed_kmh * distMul).toFixed(1)) : null), borderColor: pal.accent, fill: true, backgroundColor: pal.accentSoft },
+      { label: state.unit === "imperial" ? "GPS mph" : "GPS km/h", data: snaps.map((s) => s.gps_speed_kmh != null ? Number((s.gps_speed_kmh * distMul).toFixed(1)) : null), borderColor: pal.ok },
+    ] : [{ label: "Fine Dust PM", data: snaps.map((s) => s.fine_dust_pm), borderColor: pal.danger, fill: true, backgroundColor: "rgba(239,68,68,0.10)" }];
+  const unitMap = {
+    fuel: { y: "%", y1: state.unit === "imperial" ? " mi" : " km" },
+    odometer: { y: state.unit === "imperial" ? " mi" : " km" },
+    battery: { y: "%" },
+    efficiency: { y: state.unit === "imperial" ? " mpg" : " km/L" },
+    speed: { y: state.unit === "imperial" ? " mph" : " km/h" },
+    dust: { y: " PM" },
+  };
+  renderLineChart("main", "mainTelemetryChart", labels, datasets, metric === "fuel", unitMap[metric] || null);
 }
 
 function refreshTimeline() {
@@ -2014,6 +2075,11 @@ function wireEvents() {
 
   document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => switchTab(b.dataset.tab));
   document.querySelectorAll("[data-goto]").forEach((b) => b.onclick = () => switchTab(b.dataset.goto));
+  document.querySelectorAll("[data-goto-el]").forEach((b) => b.onclick = () => {
+    const [tab, elId] = String(b.dataset.gotoEl || "").split(":");
+    if (tab) switchTab(tab);
+    setTimeout(() => $(elId)?.scrollIntoView({ behavior: "smooth", block: "center" }), 120);
+  });
   document.querySelectorAll("[data-goto-sub]").forEach((b) => b.onclick = () => { const [t, s] = b.dataset.gotoSub.split(":"); switchTab(t); if (t === "fuel") switchFuelSub(s); });
   document.querySelectorAll("[data-fuel-sub]").forEach((b) => b.onclick = () => switchFuelSub(b.dataset.fuelSub));
   document.querySelectorAll("[data-trip-sub]").forEach((b) => b.onclick = () => switchTripSub(b.dataset.tripSub));
