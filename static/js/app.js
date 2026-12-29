@@ -516,6 +516,7 @@ function renderOverview() {
         locLabel = "Parked";
       }
       $("kpiDust").textContent = locLabel;
+      $("kpiDust").title = locLabel;
       const locTs = sm.parking?.location_time;
       const lagMin = (locTs && latest.vehicle_time)
         ? Math.round((parseIstMs(latest.vehicle_time) - parseIstMs(locTs)) / 60000)
