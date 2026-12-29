@@ -1328,32 +1328,41 @@ function renderTrips() {
 
   const q = ($("tripSearchInput").value || "").trim().toLowerCase();
   const trips = allTrips.filter((t) => !q || `${t.title} ${t.start_name || ""} ${t.end_name || ""} ${t.start_time || ""} ${t.source}`.toLowerCase().includes(q));
+  if ($("tripMatchCount")) $("tripMatchCount").textContent = q ? `${trips.length} of ${allTrips.length}` : (allTrips.length ? `${allTrips.length} total` : "");
   const grouped = {};
   trips.forEach((t) => { const d = String(t.start_time || "").slice(0, 10) || "Unknown"; (grouped[d] = grouped[d] || []).push(t); });
 
-  $("tripsGroupedList").innerHTML = Object.keys(grouped).sort().reverse().map((day) => `
+  $("tripsGroupedList").innerHTML = Object.keys(grouped).sort().reverse().map((day) => {
+    const dRows = grouped[day];
+    const dDist = dRows.reduce((sum, x) => sum + Number(x.distance_km || 0), 0);
+    return `
     <div class="space-y-2">
-      <div class="micro-label px-1">${esc(day)}</div>
-      ${grouped[day].map((t) => {
+      <div class="trip-day-hdr">
+        <div class="micro-label">${esc(day)}</div>
+        <div class="trip-day-pill">${dRows.length} drive${dRows.length === 1 ? "" : "s"} · ${fmtDist(dDist, 1)}</div>
+      </div>
+      ${dRows.map((t) => {
         const selected = state.selectedTrip?.id === t.id && state.selectedTrip?.source === t.source;
+        const tone = t.status === "recovered" ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
         return `
-        <div class="card card-hover p-3.5 cursor-pointer text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" style="${selected ? "border-color:var(--accent);background:var(--accent-soft)" : ""}">
+        <button type="button" class="trip-card ${selected ? "is-selected" : ""} text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" data-tone="${tone}">
           <div class="flex justify-between items-center gap-2">
-            <div class="flex items-center gap-2">
-              <span class="text-muted tabular-nums font-medium">${esc(String(t.start_time || "").slice(11, 16))}</span>
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-muted tabular-nums font-semibold">${esc(String(t.start_time || "").slice(11, 16))}</span>
               <span class="badge ${t.status === "recovered" ? "badge-warn" : t.source === "bluelink" ? "badge-ok" : ""}">${esc(t.status === "recovered" ? "PC Off" : t.source)}</span>
             </div>
-            <span class="badge badge-accent tabular-nums">${fmtDist(t.distance_km, 1)}</span>
+            <span class="badge badge-accent tabular-nums shrink-0">${fmtDist(t.distance_km, 1)}</span>
           </div>
           <div class="font-semibold text-primary text-[13px] mt-1.5 flex justify-between items-center gap-2">
             <span class="truncate">${esc(t.title)}</span>
-            ${t.trip_cost ? `<span class="text-xs font-medium text-secondary tabular-nums">${fmtINR(t.trip_cost)}</span>` : ""}
+            ${t.trip_cost ? `<span class="text-xs font-semibold text-secondary tabular-nums shrink-0">${fmtINR(t.trip_cost)}</span>` : ""}
           </div>
-          ${(t.start_name || t.end_name) ? `<div class="mt-1.5 text-muted space-y-0.5"><div class="truncate flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>${esc(t.start_name || "Start")}</div><div class="truncate flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"></span>${esc(t.end_name || "End")}</div></div>` : ""}
-          <div class="flex gap-3 text-[11px] text-muted mt-1.5 tabular-nums"><span>${fmtDur(t.duration_min)}</span>${t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : ""}${t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : ""}</div>
-        </div>`;
+          ${(t.start_name || t.end_name) ? `<div class="trip-route-track"><div class="trip-route-stop">${esc(t.start_name || "Start")}</div><div class="trip-route-stop is-end">${esc(t.end_name || "End")}</div></div>` : ""}
+          <div class="trip-meta-row"><span>${fmtDur(t.duration_min)}</span>${t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : ""}${t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : ""}</div>
+        </button>`;
       }).join("")}
-    </div>`).join("") || '<div class="card p-6 text-center text-xs text-muted">No matching trips found.</div>';
+    </div>`;
+  }).join("") || '<div class="trip-empty-state"><span class="text-xs text-muted">No matching trips found.</span></div>';
   $("tripsGroupedList").querySelectorAll("[data-tid]").forEach((el) => el.onclick = () => loadTripDetail(Number(el.dataset.tid), el.dataset.tsrc));
 
   const wkRows = f.trends?.weekly_trips || [];
@@ -1367,14 +1376,15 @@ function renderTrips() {
 }
 
 function renderMonthlyTripsChart() {
+  const pal = getChartPalette();
   const mo = state.data?.fuelio?.trends?.monthly || [];
   if (!mo.length) { destroyChart("monthlyTrips"); return; }
   renderBarChart("monthlyTrips", "monthlyTripsChart", mo.map((m) => monthLabel(m.month)), [{
     label: state.unit === "imperial" ? "mi" : "km",
     data: mo.map((m) => state.unit === "imperial" ? Number((m.trip_dist_km * 0.621371).toFixed(1)) : m.trip_dist_km),
-    backgroundColor: "rgba(99,102,241,0.78)",
+    backgroundColor: pal.accent,
     borderRadius: 5,
-  }]);
+  }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
 }
 
 async function loadTripDetail(id, source = "bluelink") {
@@ -1414,17 +1424,23 @@ async function loadTripDetail(id, source = "bluelink") {
   const hasActualCost = j.trip_cost != null;
   const tripCostVal = hasActualCost ? j.trip_cost : (j.distance_km != null && estRate ? j.distance_km * estRate : null);
   const tripCostSub = hasActualCost ? "" : (tripCostVal != null ? "est" : "");
+  const tripMetric = (label, value, sub = "") => `
+    <div class="trip-metric-tile">
+      <div class="micro-label">${esc(label)}</div>
+      <div class="trip-metric-val">${esc(value)}</div>
+      ${sub ? `<div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(sub)}</div>` : ""}
+    </div>`;
   $("journeyMetricsGrid").innerHTML = [
-    statusTile("Distance", fmtDist(j.distance_km, 2), true, source),
-    statusTile("Duration", fmtDur(j.duration_min), true),
-    statusTile("Avg / Max", fmtSpeed(j.avg_speed_kmh), true, `max ${fmtSpeed(j.max_speed_kmh)}`),
-    statusTile("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", true, tripCostSub),
-    statusTile("MID", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—", true),
-    statusTile("GPS Pts", `${(j.points || []).length}`, true),
+    tripMetric("Distance", fmtDist(j.distance_km, 2), source),
+    tripMetric("Duration", fmtDur(j.duration_min)),
+    tripMetric("Avg / Max", fmtSpeed(j.avg_speed_kmh), `max ${fmtSpeed(j.max_speed_kmh)}`),
+    tripMetric("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", tripCostSub),
+    tripMetric("MID", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—"),
+    tripMetric("GPS Pts", `${(j.points || []).length}`),
   ].join("");
   currentTripSnaps = j.snapshots || [];
   $("journeySnapshotsWrap").classList.toggle("hidden", !currentTripSnaps.length);
-  $("journeySnapshotsMini").innerHTML = currentTripSnaps.map((s) => `<div class="card-subtle px-2.5 py-1.5 flex justify-between"><span>${esc(String(s.vehicle_time || "").slice(11))}</span><span>${fmtDist(s.odometer_km, 1)}</span><span>${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}%</span><span>${fmtSpeed(s.wheel_speed_kmh ?? 0)}</span></div>`).join("");
+  $("journeySnapshotsMini").innerHTML = currentTripSnaps.map((s) => `<div class="trip-snap-row"><span>${esc(String(s.vehicle_time || "").slice(11))}</span><span>${fmtDist(s.odometer_km, 1)}</span><span>${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}%</span><span>${fmtSpeed(s.wheel_speed_kmh ?? 0)}</span></div>`).join("");
   const renderedPoints = await renderJourneyPlaybackMap(id, source, j.points || [], (pts, est) => {
     if (selection !== state.selectedTrip || isPrivacyMode()) return;
     const pb = $("playbackBar");
@@ -2321,8 +2337,34 @@ function wireEvents() {
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok) return showToast(j.error || `Compare failed (HTTP ${r.status}).`, "warning");
-      const card = (x) => `<div class="card-subtle p-4 space-y-1.5"><div class="font-semibold text-primary text-sm">${esc(x.title || x.label)}</div><div class="text-muted tabular-nums">${esc(x.start_time)}</div><div class="tabular-nums pt-1">Distance: <strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong></div><div class="tabular-nums">Duration: <strong class="text-primary">${fmtDur(x.duration_min)}</strong></div><div class="tabular-nums">Avg / Max: <strong class="text-primary">${fmtSpeed(x.avg_speed_kmh)}</strong> / ${fmtSpeed(x.max_speed_kmh)}</div><div class="tabular-nums">MID: <strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong></div></div>`;
-      $("compareResultGrid").innerHTML = card(j.a) + card(j.b);
+      const card = (x, label, other) => {
+        const delta = (key, factor = 1, unit = "") => {
+          const av = x?.[key], bv = other?.[key];
+          if (av == null || bv == null || !Number.isFinite(Number(av)) || !Number.isFinite(Number(bv))) return "";
+          const d = (Number(av) - Number(bv)) * factor;
+          if (Math.abs(d) < 0.05) return "";
+          return `<span class="badge ${d > 0 ? "badge-ok" : ""} fuel-disc-pill">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>`;
+        };
+        const dFac = state.unit === "imperial" ? 0.621371 : 1;
+        const dUnit = state.unit === "imperial" ? " mi" : " km";
+        const eFac = state.unit === "imperial" ? 2.35215 : 1;
+        const eUnit = state.unit === "imperial" ? " mpg" : " km/L";
+        return `
+        <div class="trip-cmp-card">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-semibold text-primary text-sm truncate">${esc(x.title || x.label)}</div>
+              <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(x.start_time)}</div>
+            </div>
+            <span class="badge badge-accent shrink-0">${esc(label)}</span>
+          </div>
+          <div class="trip-cmp-row"><span class="text-muted">Distance</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong>${delta("distance_km", dFac, dUnit)}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Duration</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDur(x.duration_min)}</strong></span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${fmtSpeed(x.avg_speed_kmh)}</strong> <span class="text-muted">/ ${fmtSpeed(x.max_speed_kmh)}</span></span></div>
+          <div class="trip-cmp-row"><span class="text-muted">MID</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong>${delta("trip_avg_kml", eFac, eUnit)}</span></div>
+        </div>`;
+      };
+      $("compareResultGrid").innerHTML = card(j.a, "Trip A", j.b) + card(j.b, "Trip B", j.a);
     } catch {
       showToast("Network error while comparing trips.", "danger");
     } finally {

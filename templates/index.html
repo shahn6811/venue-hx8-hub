@@ -801,44 +801,47 @@
 
         <!-- ==================== TAB: TRIP LOG + PLAYBACK + COMPARE ==================== -->
         <section id="tab-journeys" class="hidden space-y-4">
-          <div class="fuelio-hero p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div class="flex flex-wrap items-baseline gap-6 sm:gap-8">
+          <div class="trip-hero-card">
+            <div class="trip-hero-metrics">
               <div>
-                <div class="text-[10.5px] uppercase tracking-widest text-slate-400 font-semibold">Total Distance</div>
-                <div id="jHeroDist" class="hero-num text-3xl text-white mt-0.5">0 km</div>
+                <div class="micro-label">Total Distance</div>
+                <div id="jHeroDist" class="trip-hero-primary">0 km</div>
               </div>
-              <div class="flex gap-6 text-xs">
-                <div><div class="text-[10px] uppercase text-slate-400">Trips</div><div id="jHeroCount" class="text-lg font-semibold text-white tabular-nums">0</div></div>
-                <div><div class="text-[10px] uppercase text-slate-400">Drive Time</div><div id="jHeroTime" class="text-lg font-semibold text-white tabular-nums">0m</div></div>
-                <div><div class="text-[10px] uppercase text-slate-400">Avg Speed</div><div id="jHeroSpeed" class="text-lg font-semibold text-white tabular-nums">—</div></div>
+              <div class="trip-hero-substats">
+                <div class="trip-hero-substat"><div class="micro-label">Trips</div><div id="jHeroCount" class="trip-hero-subval">0</div></div>
+                <div class="trip-hero-substat"><div class="micro-label">Drive Time</div><div id="jHeroTime" class="trip-hero-subval">0m</div></div>
+                <div class="trip-hero-substat"><div class="micro-label">Avg Speed</div><div id="jHeroSpeed" class="trip-hero-subval">—</div></div>
               </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="seg-group">
+            <div class="trip-hero-controls">
+              <div class="seg-group" role="group" aria-label="Trip views">
                 <button class="subtab-btn active" data-trip-sub="list">Trips</button>
                 <button class="subtab-btn" data-trip-sub="weekly">Weekly</button>
                 <button class="subtab-btn" data-trip-sub="monthly">Monthly</button>
                 <button class="subtab-btn" data-trip-sub="compare">Compare</button>
               </div>
-              <button id="openAddTripBtn" type="button" class="btn btn-sm" style="background:rgba(255,255,255,0.12);border-color:rgba(255,255,255,0.2);color:#fff">+ Add Trip</button>
-              <button id="rebuildJourneysBtn" type="button" class="btn btn-sm" style="background:transparent;border-color:rgba(255,255,255,0.18);color:rgba(255,255,255,0.85)">Rebuild</button>
+              <button id="openAddTripBtn" type="button" class="btn btn-primary btn-sm">+ Add Trip</button>
+              <button id="rebuildJourneysBtn" type="button" class="btn btn-sm">Rebuild</button>
             </div>
           </div>
 
           <div id="tripSub-list" class="grid grid-cols-1 xl:grid-cols-5 gap-4">
             <div class="card xl:col-span-3 p-5 space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 class="text-sm font-semibold text-primary">All Trips</h2>
-                <div class="search-wrap" style="width:210px">
-                  <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <div class="flex items-baseline gap-2">
+                  <h2 class="text-sm font-semibold text-primary">All Trips</h2>
+                  <span id="tripMatchCount" class="text-[11px] text-muted tabular-nums"></span>
+                </div>
+                <div class="search-wrap trip-search-box">
+                  <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                   <input id="tripSearchInput" placeholder="Filter place, title…" class="app-input" />
                   <span class="kbd-hint">/</span>
                 </div>
               </div>
               <div id="tripsGroupedList" class="space-y-3 max-h-[620px] overflow-y-auto pr-1"></div>
             </div>
-            <div class="card xl:col-span-2 p-5 space-y-3">
-              <div class="flex items-center justify-between">
+            <div class="card trip-detail-pane xl:col-span-2 p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-sm font-semibold text-primary">Route &amp; Playback</h2>
                 <div id="journeyExportLinks" class="hidden flex gap-1.5">
                   <a id="journeyExportGpx" href="#" class="btn btn-sm">GPX</a>
@@ -846,19 +849,29 @@
                   <button id="deleteTripBtn" type="button" class="hidden btn btn-danger btn-sm">Delete</button>
                 </div>
               </div>
-              <div id="journeyDetailEmpty" class="text-xs text-muted py-12 text-center border border-dashed rounded-xl" style="border-color:var(--border-strong)">Select any trip to inspect its route map and animated playback.</div>
+              <div id="journeyDetailEmpty" class="trip-empty-state">
+                <span class="trip-icon-badge" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M12 19h4.5a3.5 3.5 0 0 0 0-7h-8a3.5 3.5 0 0 1 0-7H12"/></svg>
+                </span>
+                <div class="text-xs font-semibold text-primary">Pick a drive to inspect</div>
+                <div class="text-[11px] text-muted" style="max-width:240px">View its GPS trace, animated route playback, snapshots, and export GPX or JSON.</div>
+              </div>
               <div id="journeyDetailPanel" class="hidden space-y-3">
-                <div id="journeyMap" class="h-[240px] w-full themed-tiles"></div>
-                <div id="playbackBar" class="hidden card-subtle p-2.5 flex flex-wrap items-center gap-2 text-xs">
+                <div class="trip-map-frame">
+                  <div id="journeyMap" class="themed-tiles" style="height:100%;width:100%"></div>
+                </div>
+                <div id="playbackBar" class="hidden playback-bar">
                   <button id="playToggleBtn" type="button" class="btn btn-primary btn-sm">Play</button>
-                  <input id="playSlider" type="range" min="0" max="10" value="0" class="flex-1 min-w-[100px]" />
-                  <span id="playStatusLabel" class="text-[11px] text-muted tabular-nums">—</span>
+                  <input id="playSlider" type="range" min="0" max="10" value="0" aria-label="Route playback progress" class="flex-1 min-w-[100px]" />
+                  <span id="playStatusLabel" class="badge tabular-nums">—</span>
                 </div>
                 <div id="journeyMetricsGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs"></div>
-                <div class="space-y-2 pt-3 border-t" style="border-color:var(--border)">
-                  <input id="journeyLabelInput" placeholder="Title / label" class="app-input" />
-                  <textarea id="journeyNotesInput" rows="2" placeholder="Trip notes…" class="app-input"></textarea>
-                  <button id="saveJourneyMetaBtn" type="button" class="btn btn-primary btn-sm">Save Notes</button>
+                <div class="card-subtle p-3 space-y-2">
+                  <input id="journeyLabelInput" placeholder="Title / label" aria-label="Trip title" class="app-input" />
+                  <textarea id="journeyNotesInput" rows="2" placeholder="Trip notes…" aria-label="Trip notes" class="app-input"></textarea>
+                  <div class="flex justify-end">
+                    <button id="saveJourneyMetaBtn" type="button" class="btn btn-primary btn-sm">Save Notes</button>
+                  </div>
                 </div>
                 <div id="journeySnapshotsWrap" class="hidden pt-2 border-t" style="border-color:var(--border)">
                   <div class="micro-label mb-1.5">Live Snapshots</div>
@@ -869,24 +882,37 @@
           </div>
 
           <div id="tripSub-weekly" class="hidden card overflow-hidden">
-            <div class="p-4 border-b" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Weekly Trip Report</h3></div>
+            <div class="p-4 border-b flex items-baseline justify-between gap-2" style="border-color:var(--border)">
+              <h3 class="text-sm font-semibold text-primary">Weekly Trip Report</h3>
+              <span class="text-[11px] text-muted">Aggregated by ISO week</span>
+            </div>
             <div class="overflow-x-auto"><table class="data-table"><thead><tr><th>Week</th><th class="num">Trips</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Est. Cost</th></tr></thead><tbody id="weeklyTripsBody"></tbody></table></div>
           </div>
 
           <div id="tripSub-monthly" class="hidden card p-5 space-y-3">
-            <h3 class="text-sm font-semibold text-primary">Monthly Trip Report</h3>
+            <div class="flex items-baseline justify-between gap-2">
+              <h3 class="text-sm font-semibold text-primary">Monthly Trip Report</h3>
+              <span class="text-[11px] text-muted">Distance &amp; linked fuel spend</span>
+            </div>
             <div class="h-[240px] relative"><canvas id="monthlyTripsChart"></canvas></div>
             <div class="overflow-x-auto"><table class="data-table"><thead><tr><th>Month</th><th class="num">Trips</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Fuel Spend</th></tr></thead><tbody id="monthlyTripsBody"></tbody></table></div>
           </div>
 
           <div id="tripSub-compare" class="hidden card p-5 space-y-3">
-            <h3 class="text-sm font-semibold text-primary">Side-by-Side Trip Comparison</h3>
+            <div class="flex items-baseline justify-between gap-2">
+              <h3 class="text-sm font-semibold text-primary">Side-by-Side Trip Comparison</h3>
+              <span class="text-[11px] text-muted">Pick any two drives</span>
+            </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <select id="cmpTripA" class="app-input"></select>
-              <select id="cmpTripB" class="app-input"></select>
+              <select id="cmpTripA" aria-label="Trip A" class="app-input"></select>
+              <select id="cmpTripB" aria-label="Trip B" class="app-input"></select>
               <button id="runCompareBtn" type="button" class="btn btn-primary">Compare Drives</button>
             </div>
-            <div id="compareResultGrid" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"></div>
+            <div id="compareResultGrid" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div class="trip-empty-state" style="grid-column:1 / -1;padding:28px 16px">
+                <span class="text-xs text-muted">Select two drives above and click Compare Drives.</span>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -1547,7 +1573,44 @@
     </div>
   </div>
 
-  <div id="tripModal" role="dialog" aria-modal="true" aria-label="Add Manual Trip" class="hidden modal-backdrop"><div class="modal-panel max-w-md"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 class="text-sm font-semibold text-primary">Add Manual Trip</h3><button id="closeTripModalBtn" type="button" class="btn btn-sm">Close</button></div><form id="tripForm" class="p-5 space-y-2.5 text-xs"><input id="tripTitle" required placeholder="Trip title" class="app-input" /><div class="grid grid-cols-2 gap-2"><input id="tripStartName" placeholder="Start" class="app-input" /><input id="tripEndName" placeholder="End" class="app-input" /></div><div class="grid grid-cols-2 gap-2"><input id="tripStartTime" placeholder="Start YYYY-MM-DD HH:MM" class="app-input" /><input id="tripEndTime" placeholder="End YYYY-MM-DD HH:MM" class="app-input" /></div><div class="grid grid-cols-3 gap-2"><input id="tripDistKm" type="number" step="0.1" required placeholder="Dist km" class="app-input" /><input id="tripDurMin" type="number" placeholder="Min" class="app-input" /><input id="tripCost" type="number" step="0.01" placeholder="Cost ₹" class="app-input" /></div><select id="tripCategory" class="app-input"></select><textarea id="tripNotes" rows="2" placeholder="Notes" class="app-input"></textarea><button type="submit" class="btn btn-primary w-full">Save Trip</button></form></div></div>
+  <div id="tripModal" role="dialog" aria-modal="true" aria-labelledby="tripModalTitle" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-md max-h-[92vh] overflow-y-auto">
+      <div class="pump-sheet-head">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="trip-icon-badge" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M12 19h4.5a3.5 3.5 0 0 0 0-7h-8a3.5 3.5 0 0 1 0-7H12"/></svg>
+          </span>
+          <div class="min-w-0">
+            <h3 id="tripModalTitle" class="text-sm font-semibold text-primary">Add Manual Trip</h3>
+            <p class="text-[11px] text-muted mt-0.5">Log a drive not captured by Bluelink</p>
+          </div>
+        </div>
+        <button id="closeTripModalBtn" type="button" class="btn btn-sm shrink-0">Close</button>
+      </div>
+      <form id="tripForm" class="p-5 trip-form text-xs">
+        <div>
+          <label for="tripTitle" class="micro-label pump-label">Trip Title</label>
+          <input id="tripTitle" required placeholder="e.g. Weekend Highway Run" class="app-input" />
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label for="tripStartName" class="text-muted block mb-1">From</label><input id="tripStartName" placeholder="Start" class="app-input" /></div>
+          <div><label for="tripEndName" class="text-muted block mb-1">To</label><input id="tripEndName" placeholder="End" class="app-input" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label for="tripStartTime" class="text-muted block mb-1">Start Time</label><input id="tripStartTime" placeholder="YYYY-MM-DD HH:MM" class="app-input tabular-nums" /></div>
+          <div><label for="tripEndTime" class="text-muted block mb-1">End Time</label><input id="tripEndTime" placeholder="YYYY-MM-DD HH:MM" class="app-input tabular-nums" /></div>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div><label for="tripDistKm" class="text-muted block mb-1">Dist (km)</label><input id="tripDistKm" type="number" step="0.1" required placeholder="0.0" class="app-input tabular-nums" /></div>
+          <div><label for="tripDurMin" class="text-muted block mb-1">Min</label><input id="tripDurMin" type="number" placeholder="0" class="app-input tabular-nums" /></div>
+          <div><label for="tripCost" class="text-muted block mb-1">Cost ₹</label><input id="tripCost" type="number" step="0.01" placeholder="0" class="app-input tabular-nums" /></div>
+        </div>
+        <div><label for="tripCategory" class="text-muted block mb-1">Category</label><select id="tripCategory" class="app-input"></select></div>
+        <div><label for="tripNotes" class="text-muted block mb-1">Notes</label><textarea id="tripNotes" rows="2" placeholder="Optional trip notes…" class="app-input"></textarea></div>
+        <button type="submit" class="btn btn-primary w-full">Save Trip</button>
+      </form>
+    </div>
+  </div>
 
   <div id="vehicleModal" role="dialog" aria-modal="true" aria-labelledby="vehicleModalTitle" class="hidden modal-backdrop"><div class="modal-panel max-w-md"><div class="px-5 py-3.5 border-b flex justify-between items-center" style="border-color:var(--border)"><h3 id="vehicleModalTitle" class="text-sm font-semibold text-primary">Add Vehicle</h3><button id="closeVehicleModalBtn" type="button" class="btn btn-sm">Close</button></div><form id="vehicleForm" class="p-5 space-y-2.5 text-xs"><input type="hidden" id="vehEditId" /><input id="vehName" required placeholder="Name" class="app-input" /><div class="grid grid-cols-2 gap-2"><input id="vehMake" value="Hyundai" class="app-input" /><input id="vehModel" placeholder="Model" class="app-input" /></div><div class="grid grid-cols-3 gap-2"><input id="vehYear" type="number" value="2026" class="app-input" /><input id="vehPlate" placeholder="Plate" class="app-input" /><input id="vehTank" type="number" step="0.5" value="45" class="app-input" /></div><button type="submit" class="btn btn-primary w-full">Save Vehicle</button></form></div></div>
 
