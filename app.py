@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse
 import uuid
 
 from flask import g, Flask, Response, after_this_request, jsonify, redirect, render_template, request, send_file, send_from_directory, session
@@ -342,15 +342,12 @@ def _verify_mobile_token(provided: str) -> bool:
     if not passcode or not provided.startswith("vm1."):
         return False
     parts = provided.split(".")
-    if len(parts) == 4:
-        _, exp_s, jti, sig = parts
-        msg = f"vm1.{exp_s}.{jti}"
-    elif len(parts) == 3:
-        _, exp_s, sig = parts
-        jti = ""
-        msg = f"vm1.{exp_s}"
-    else:
+    if len(parts) != 4:
         return False
+    _, exp_s, jti, sig = parts
+    if not jti:
+        return False
+    msg = f"vm1.{exp_s}.{jti}"
     try:
         exp = int(exp_s)
     except ValueError:
@@ -365,11 +362,32 @@ def _verify_mobile_token(provided: str) -> bool:
     return True
 
 
-def _sign_download_path(path: str, ttl_s: int = _SIGNED_URL_TTL_S) -> tuple[str, int]:
+def _safe_next_url(raw: str) -> str:
+    candidate = (raw or "").strip()
+    if (
+        not candidate
+        or not candidate.startswith("/")
+        or candidate.startswith("//")
+        or "\\" in candidate
+        or "\r" in candidate
+        or "\n" in candidate
+        or candidate.startswith(("/login", "/logout"))
+    ):
+        return "/"
+    return candidate
+
+
+def _canonical_query(items) -> str:
+    filtered = sorted((k, v) for k, v in items if k not in ("exp", "sig"))
+    return urlencode(filtered)
+
+
+def _sign_download_path(path: str, query: str = "", ttl_s: int = _SIGNED_URL_TTL_S) -> tuple[str, int]:
     exp = int(time.time()) + ttl_s
     ep = _get_token_epoch()
     key = hashlib.sha256(f"venue-signed-dl:{app.secret_key}:ep{ep}".encode("utf-8")).digest()
-    sig = hmac.new(key, f"{path}|{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    target = f"{path}?{query}" if query else path
+    sig = hmac.new(key, f"{target}|{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
     return sig, exp
 
 
@@ -387,7 +405,9 @@ def _verify_signed_download(path: str) -> bool:
         return False
     ep = _get_token_epoch()
     key = hashlib.sha256(f"venue-signed-dl:{app.secret_key}:ep{ep}".encode("utf-8")).digest()
-    expected = hmac.new(key, f"{path}|{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
+    canon = _canonical_query(request.args.items(multi=True))
+    target = f"{path}?{canon}" if canon else path
+    expected = hmac.new(key, f"{target}|{exp}".encode("utf-8"), hashlib.sha256).hexdigest()
     return hmac.compare_digest(sig, expected)
 
 
@@ -450,12 +470,28 @@ def _valid_phone_upload(ticket):
 @app.before_request
 def _security_guard():
     path = request.path
+
+    def _is_cross_site_request() -> str | None:
+        sfs = (request.headers.get("Sec-Fetch-Site") or "").lower()
+        if sfs == "cross-site":
+            return "Cross-site request blocked."
+        origin = request.headers.get("Origin")
+        if origin:
+            origin_host = urlparse(origin).netloc.lower()
+            allowed_hosts = {request.host.lower()}
+            if os.environ.get("VERCEL") or os.environ.get("VENUE_TRUST_PROXY") == "1":
+                fwd_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip().lower()
+                if fwd_host:
+                    allowed_hosts.add(fwd_host)
+            if origin_host and origin_host not in allowed_hosts:
+                return "Origin mismatch blocked."
+        return None
+
     if not path.startswith("/static/") and session.get("venue_auth") and session.get("auth_epoch", 0) != _get_token_epoch():
         session.clear()
     if path.startswith("/static/") or path in ("/login", "/favicon.ico", "/manifest.webmanifest", "/sw.js", "/api/health", "/api/auth/login", "/api/webhooks/fastag"):
-        if path == "/login" and request.method == "POST":
-            sfs = (request.headers.get("Sec-Fetch-Site") or "").lower()
-            if sfs == "cross-site":
+        if path in ("/login", "/api/auth/login") and request.method == "POST":
+            if _is_cross_site_request():
                 return jsonify({"error": "Cross-site login blocked."}), 403
         return None
 
@@ -476,9 +512,14 @@ def _security_guard():
         if not authed:
             if path.startswith("/api/"):
                 return jsonify({"error": "Authentication required."}), 401
-            return redirect("/login")
+            nxt = _safe_next_url(request.full_path.rstrip("?"))
+            return redirect(f"/login?next={quote(nxt, safe='/?=&')}" if nxt != "/" else "/login")
 
     if not path.startswith("/api/"):
+        if path == "/logout" and request.method in _UNSAFE_METHODS:
+            csrf_err = _is_cross_site_request()
+            if csrf_err:
+                return jsonify({"error": csrf_err}), 403
         return None
 
     if token and not upload and not session.get("venue_auth"):
@@ -491,19 +532,9 @@ def _security_guard():
         return jsonify(error="Phone trips are disabled in Features."), 403
 
     if request.method in _UNSAFE_METHODS:
-        sfs = (request.headers.get("Sec-Fetch-Site") or "").lower()
-        if sfs == "cross-site":
-            return jsonify({"error": "Cross-site request blocked."}), 403
-        origin = request.headers.get("Origin")
-        if origin:
-            origin_host = urlparse(origin).netloc.lower()
-            allowed_hosts = {request.host.lower()}
-            if os.environ.get("VERCEL") or os.environ.get("VENUE_TRUST_PROXY") == "1":
-                fwd_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip().lower()
-                if fwd_host:
-                    allowed_hosts.add(fwd_host)
-            if origin_host and origin_host not in allowed_hosts:
-                return jsonify({"error": "Origin mismatch blocked."}), 403
+        csrf_err = _is_cross_site_request()
+        if csrf_err:
+            return jsonify({"error": csrf_err}), 403
     return None
 
 
@@ -528,11 +559,7 @@ def _optimize_response(resp: Response) -> Response:
             "frame-ancestors 'none'; base-uri 'self'"
         )
 
-    if (
-        request.path.startswith("/api/tracking")
-        or request.path.startswith("/api/auth/")
-        or request.path in ("/api/poll", "/api/dashboard", "/api/summary", "/api/webhooks/fastag/rotate-key")
-    ):
+    if request.path.startswith("/api/") and request.path != "/api/health":
         resp.headers["Cache-Control"] = "private, no-store"
     if request.path.startswith("/static/vendor/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=86400")
@@ -689,6 +716,7 @@ def login_page():
     passcode = os.environ.get("VENUE_PASSCODE", "").strip()
     if not passcode:
         return redirect("/")
+    next_url = _safe_next_url(request.form.get("next") or request.args.get("next") or "")
     error = ""
     status = 200
     retry_after = 0
@@ -707,14 +735,14 @@ def login_page():
                 session["venue_auth"] = True
                 session["auth_epoch"] = _get_token_epoch()
                 logger.info("AUDIT | web_login_success | ip=%s", ip)
-                return redirect("/")
+                return redirect(next_url)
             time.sleep(0.35)
             retry = _record_passcode_failure(ip)
             logger.warning("AUDIT | web_login_failed | ip=%s | locked=%s", ip, retry > 0)
             error = f"Too many attempts. Try again in {max(1, retry // 60)} min." if retry > 0 else "Incorrect passcode."
             status = 429 if retry > 0 else 401
             retry_after = retry if retry > 0 else 0
-    resp = app.make_response((render_template("login.html", app_version=APP_VERSION, error=error), status))
+    resp = app.make_response((render_template("login.html", app_version=APP_VERSION, error=error, next_url=next_url), status))
     if retry_after > 0:
         resp.headers["Retry-After"] = str(int(retry_after))
     return resp
@@ -804,13 +832,14 @@ def api_auth_signed_url():
     clean_path = parsed.path
     if not clean_path.startswith(_SIGNED_PATH_ALLOW_PREFIXES):
         return jsonify({"error": "Invalid download path."}), 400
-    sig, exp = _sign_download_path(clean_path)
-    sep = "&" if parsed.query else "?"
-    rel = f"{clean_path}{('?' + parsed.query) if parsed.query else ''}{sep}exp={exp}&sig={sig}"
+    canon = _canonical_query(parse_qsl(parsed.query, keep_blank_values=True))
+    sig, exp = _sign_download_path(clean_path, canon)
+    sep = "&" if canon else "?"
+    rel = f"{clean_path}{('?' + canon) if canon else ''}{sep}exp={exp}&sig={sig}"
     return jsonify({"ok": True, "url": f"{_external_base_url()}{rel}", "expires_at": exp})
 
 
-@app.route("/logout", methods=["GET", "POST"])
+@app.route("/logout", methods=["POST"])
 def logout_page():
     tok = _extract_bearer_token()
     if tok:
