@@ -213,8 +213,8 @@ class DatabaseManager:
         self.schema_version = 0
         self.run_integrity_and_migrations()
 
-    def connect(self) -> sqlite3.Connection:
-        return connect_sqlite(self.db_path, timeout=20.0)
+    def connect(self, timeout: float = 20.0) -> sqlite3.Connection:
+        return connect_sqlite(self.db_path, timeout=timeout)
 
     def run_integrity_and_migrations(self) -> Dict[str, Any]:
         migrations_ddl = """
@@ -465,10 +465,18 @@ class DatabaseManager:
 
     def is_file_active(self, kind: str, filename: str) -> bool:
         safe = Path(filename).name
-        table = "documents" if kind == "document" else "attachments"
         with self._lock, self.connect() as conn:
+            if kind == "document":
+                row = conn.execute(
+                    "SELECT 1 FROM documents WHERE filename = ? AND deleted_at IS NULL LIMIT 1",
+                    (safe,),
+                ).fetchone()
+                return row is not None
             row = conn.execute(
-                f"SELECT 1 FROM {table} WHERE filename = ? AND deleted_at IS NULL LIMIT 1",
+                "SELECT 1 FROM attachments a WHERE a.filename = ? AND a.deleted_at IS NULL "
+                "AND (a.target_type != 'refuel' OR EXISTS (SELECT 1 FROM refuel_events r WHERE r.id = a.target_id AND r.deleted_at IS NULL)) "
+                "AND (a.target_type != 'cost' OR EXISTS (SELECT 1 FROM costs c WHERE c.id = a.target_id AND c.deleted_at IS NULL)) "
+                "LIMIT 1",
                 (safe,),
             ).fetchone()
             return row is not None
@@ -477,13 +485,21 @@ class DatabaseManager:
     # Soft-Delete Trash & Undo Restore
     # ------------------------------------------------------------------
     def count_trash(self) -> int:
-        total = 0
         with self._lock, self.connect() as conn:
-            for tbl in SOFT_DELETE_TABLES:
-                if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
-                    continue
-                total += int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
-        return total
+            placeholders = ",".join("?" for _ in SOFT_DELETE_TABLES)
+            existing = [
+                r[0] for r in conn.execute(
+                    f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+                    tuple(SOFT_DELETE_TABLES),
+                ).fetchall()
+            ]
+            if not existing:
+                return 0
+            union_sql = " UNION ALL ".join(
+                f"SELECT COUNT(*) AS c FROM {tbl} WHERE deleted_at IS NOT NULL" for tbl in existing
+            )
+            row = conn.execute(f"SELECT COALESCE(SUM(c), 0) FROM ({union_sql})").fetchone()
+            return int(row[0] or 0) if row else 0
 
     def list_trash_summary(self, per_table_limit: int = 100, offset: int = 0) -> Dict[str, Any]:
         lim = max(1, min(500, int(per_table_limit)))
@@ -491,8 +507,15 @@ class DatabaseManager:
         total = 0
         truncated = False
         with self._lock, self.connect() as conn:
+            placeholders = ",".join("?" for _ in SOFT_DELETE_TABLES)
+            existing = {
+                r[0] for r in conn.execute(
+                    f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+                    tuple(SOFT_DELETE_TABLES),
+                ).fetchall()
+            }
             for tbl in SOFT_DELETE_TABLES:
-                if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
+                if tbl not in existing:
                     continue
                 cnt = int(conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE deleted_at IS NOT NULL").fetchone()[0])
                 total += cnt
@@ -758,8 +781,8 @@ class DatabaseManager:
             finally:
                 chk_conn.close()
 
-            if not manifest_p.exists() or manifest.get("app") != "Venue HX8 Hub" or not (
-                    0 < int(manifest.get("schema_version", 0)) <= SCHEMA_VERSION):
+            if manifest_p.exists() and (manifest.get("app") != "Venue HX8 Hub" or not (
+                    0 < int(manifest.get("schema_version", 0)) <= SCHEMA_VERSION)):
                 raise ValueError("Incompatible backup manifest")
             with closing(sqlite3.connect(restored_db)) as check_db:
                 if not {"telemetry_snapshots", "refuel_events"} <= tables(check_db):
@@ -789,7 +812,7 @@ class DatabaseManager:
         tables_data, row_counts = {}, {}
         catalog = ("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL "
                    "AND name NOT LIKE 'sqlite_%' ORDER BY type DESC,name")
-        with self._lock, self.connect() as conn:
+        with self._lock, self.connect(timeout=60.0) as conn:
             remote = hasattr(conn, "execute_batch")
             if not remote:
                 conn.execute("BEGIN")
@@ -800,7 +823,7 @@ class DatabaseManager:
                        "FROM file_blobs ORDER BY filename"]
             queries += ['SELECT * FROM "' + t.replace('"', '""') + '"' for t in names]
             if remote:
-                results = conn.execute_batch([(q, ()) for q in queries])
+                results = conn.execute_batch([(q, ()) for q in queries], read_only=True)
                 def cursors():
                     for result in results:
                         cursor = conn.cursor()

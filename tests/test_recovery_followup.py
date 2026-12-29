@@ -168,10 +168,14 @@ def test_cloud_snapshot_and_changed_blob(db, monkeypatch, tmp_path):
     db.put_file_blob("a.pdf", "document", b"old", "application/pdf", "a.pdf")
     original = db.connect
 
+    seen = {}
+
     @contextmanager
-    def remote():
+    def remote(timeout=20.0):
+        seen["timeout"] = timeout
         with original() as conn:
-            def batch(statements):
+            def batch(statements, *, read_only=False):
+                seen["read_only"] = read_only
                 conn.execute("BEGIN")
                 results = []
                 for sql, params in statements:
@@ -185,6 +189,7 @@ def test_cloud_snapshot_and_changed_blob(db, monkeypatch, tmp_path):
     with monkeypatch.context() as context:
         context.setattr(db, "connect", remote)
         payload = db.export_full_backup_json()
+    assert seen == {"timeout": 60.0, "read_only": True}
     export = tmp_path / "backup.json"
     export.write_bytes(b"".join(db.stream_backup(payload)))
     assert restore_json_backup(export, tmp_path / "new.db")["row_counts"]["file_blobs"] == 1
@@ -225,3 +230,93 @@ def test_bad_migration_backup_and_nonempty_destination(db, monkeypatch, tmp_path
     monkeypatch.setattr(migrate_to_turso, "TursoConnection", lambda *a, **kw: sqlite3.connect(dest))
     with pytest.raises(RuntimeError, match="fresh staging"):
         migrate_to_turso.migrate(db.db_path, None, None)
+
+
+def test_is_file_active_respects_parent_soft_delete(db):
+    with db.connect() as conn:
+        rid = conn.execute(
+            "INSERT INTO refuel_events(vehicle_id,event_time,odometer_km,liters_actual,cost_inr)"
+            " VALUES(1,'2026-01-01',10,1,100)"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO attachments(target_type,target_id,filename,created_at)"
+            " VALUES('refuel',?,'r.jpg','2026-01-01')",
+            (rid,),
+        )
+    assert db.is_file_active("upload", "r.jpg") is True
+    with db.connect() as conn:
+        conn.execute("UPDATE refuel_events SET deleted_at='2026-01-02' WHERE id=?", (rid,))
+    assert db.is_file_active("upload", "r.jpg") is False
+    hub.vault.save_document({"title": "RC", "filename": "rc.pdf"})
+    assert db.is_file_active("document", "rc.pdf") is True
+
+
+def test_verify_and_restore_zip_require_manifest_false(db, tmp_path):
+    src_zip = tmp_path / "full.zip"
+    no_man = tmp_path / "no_manifest.zip"
+    db.build_full_zip_backup(src_zip)
+    with zipfile.ZipFile(src_zip, "r") as zin, zipfile.ZipFile(no_man, "w") as zout:
+        for info in zin.infolist():
+            if info.filename != "manifest.json":
+                zout.writestr(info, zin.read(info.filename))
+    with pytest.raises(ValueError, match="manifest"):
+        db.verify_and_restore_zip(no_man, require_manifest=True)
+    assert db.verify_and_restore_zip(no_man, require_manifest=False)["ok"] is True
+
+
+def test_turso_adapter_resilience_and_read_only_batch(monkeypatch):
+    from turso_adapter import TursoConnection, _split_sql_statements
+
+    assert _split_sql_statements("/* a; b */ SELECT 1; -- c; d\nSELECT 2;") == ["SELECT 1", "SELECT 2"]
+
+    conn = TursoConnection("libsql://example.invalid", "tok")
+    sent = []
+
+    class FakeResp:
+        def __init__(self, status_code, body=None, text=""):
+            self.status_code = status_code
+            self.ok = 200 <= status_code < 300
+            self._body = body
+            self.text = text
+
+        def json(self):
+            if self._body is None:
+                raise ValueError("not json")
+            return self._body
+
+    def fake_batch_post(url, json, timeout):
+        sent.append(json["requests"][0]["batch"]["steps"][0]["stmt"]["sql"])
+        return FakeResp(200, {
+            "results": [{
+                "type": "ok",
+                "response": {
+                    "type": "batch",
+                    "result": {
+                        "step_errors": [None, None, None, None],
+                        "step_results": [{}, {"cols": [], "rows": []}, {}, None],
+                    },
+                },
+            }]
+        })
+
+    monkeypatch.setattr(conn._session, "post", fake_batch_post)
+    conn.execute_batch([("SELECT 1", ())], read_only=True)
+    conn.execute_batch([("SELECT 1", ())])
+    assert sent == ["BEGIN", "BEGIN IMMEDIATE"]
+
+    calls = []
+
+    def fake_retry_post(url, json, timeout):
+        calls.append(1)
+        if len(calls) == 1:
+            return FakeResp(429, None, "rate limited")
+        return FakeResp(200, {"results": [{"type": "ok", "response": {"type": "execute", "result": {"cols": [], "rows": []}}}]})
+
+    monkeypatch.setattr("turso_adapter.time.sleep", lambda _: None)
+    monkeypatch.setattr(conn._session, "post", fake_retry_post)
+    conn.execute("SELECT 1")
+    assert len(calls) == 2
+
+    monkeypatch.setattr(conn._session, "post", lambda *a, **kw: FakeResp(200, None, "<html>oops</html>"))
+    with pytest.raises(sqlite3.OperationalError, match="non-JSON"):
+        conn.execute("SELECT 1")
