@@ -1282,9 +1282,9 @@
                 <button type="button" class="trip-filter-chip" data-trip-filter="recovered">Poll Gap</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="gps">Has GPS</button>
               </div>
-              <div id="livePhoneTripBannerLog" class="hidden card active-journey-banner p-3 flex flex-wrap items-center justify-between gap-2">
+              <div id="livePhoneTripBannerLog" class="hidden card live-phone-banner p-3 flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="w-2 h-2 rounded-full bg-indigo-500 pulse-dot shrink-0"></span>
+                  <span class="w-2 h-2 rounded-full live-phone-dot pulse-dot shrink-0"></span>
                   <div class="min-w-0">
                     <div class="text-xs font-semibold text-accent">Live Phone Drive</div>
                     <div id="livePhoneTripLogSummary" class="text-[11px] text-secondary tabular-nums truncate">—</div>
@@ -1326,7 +1326,6 @@
                 <div class="text-[11px] text-muted trip-empty-sub">View its GPS trace, animated route playback, snapshots, and export GPX or JSON.</div>
               </div>
               <div id="journeyDetailPanel" class="hidden space-y-3">
-                <button type="button" class="btn md:hidden" id="tripResultsBack">Back to results</button>
                 <p id="routeEvidence" role="status" class="text-xs text-secondary"></p>
                 <div class="trip-map-frame">
                   <div id="journeyMap" class="fuel-map-frame"></div>
@@ -1397,7 +1396,7 @@
               <h3 class="text-sm font-semibold text-primary">Side-by-Side Trip Comparison</h3>
               <span class="text-[11px] text-muted">Pick any two drives</span>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+            <div class="trip-cmp-bar">
               <select id="cmpTripA" aria-label="Trip A" class="app-input"></select>
               <button id="swapCompareBtn" type="button" class="btn btn-sm" aria-label="Swap Trip A and Trip B">⇄ Swap</button>
               <select id="cmpTripB" aria-label="Trip B" class="app-input"></select>
