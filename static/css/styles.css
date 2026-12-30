@@ -2039,6 +2039,26 @@ body.sidebar-resizing .sidebar-resizer::after {
   gap: 8px;
 }
 .tl-search-box { width: 210px; }
+.tl-search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.tl-search-clear:hover { background: var(--surface-2); color: var(--text); }
+.tl-search-clear.hidden { display: none; }
 .tl-legend {
   display: flex;
   flex-wrap: wrap;
@@ -2198,8 +2218,11 @@ body.sidebar-resizing .sidebar-resizer::after {
 }
 @media (max-width: 767px) {
   .tl-hero-card { padding: 14px 16px; }
-  .tl-search-box { width: 100%; }
-  .tl-toolbar { width: 100%; }
+  .tl-search-box { flex: 1 1 auto; width: auto; min-width: 0; }
+  .tl-search-box .app-input { padding-right: 44px; }
+  .tl-search-clear { right: 0; width: 44px; height: 44px; }
+  .tl-toolbar { width: 100%; flex-wrap: nowrap; }
+  #tlGroupSelect { flex: 0 0 auto; }
   .tl-legend {
     flex-wrap: nowrap;
     overflow-x: auto;

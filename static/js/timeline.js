@@ -65,10 +65,22 @@ const BADGE_LABELS = {
   manual: "Manual",
 };
 
-function renderTimelineGroupsHtml(groups, groupBy, { onTripAttr = true, onTabAttr = true } = {}) {
+function renderTimelineGroupsHtml(groups, groupBy, { onTripAttr = true, onTabAttr = true, onEditAttr = true } = {}) {
   const priv = isPrivacyMode();
   return groups.map((g) => {
     const upcoming = isFutureGroup(g.group, groupBy);
+    let totalKm = 0;
+    let totalSpend = 0;
+    for (const it of g.items) {
+      if (it.kind === "trip" && Number.isFinite(Number(it.distance_km))) totalKm += Number(it.distance_km);
+      if ((it.kind === "fuel" || (it.kind === "cost" && !it.is_income)) && Number.isFinite(Number(it.cost_inr)) && Number(it.cost_inr) > 0) {
+        totalSpend += Number(it.cost_inr);
+      }
+    }
+    const rollup = [];
+    if (totalKm > 0) rollup.push(fmtDist(totalKm, 1));
+    if (totalSpend > 0) rollup.push(`${fmtINR(totalSpend)} spent`);
+    rollup.push(`${g.items.length} event${g.items.length === 1 ? "" : "s"}`);
     return `
     <div class="space-y-2.5">
       <div class="tl-group-hdr">
@@ -76,14 +88,18 @@ function renderTimelineGroupsHtml(groups, groupBy, { onTripAttr = true, onTabAtt
           <span class="micro-label">${esc(fmtGroupHeading(g.group, groupBy))}</span>
           ${upcoming ? '<span class="badge badge-warn">Upcoming</span>' : ""}
         </span>
-        <span class="tl-group-count">${g.items.length} event${g.items.length === 1 ? "" : "s"}</span>
+        <span class="tl-group-count">${esc(rollup.join(" · "))}</span>
       </div>
       <div class="tl-group">
         ${g.items.map((it) => {
           const isTrip = it.kind === "trip" && it.ref && onTripAttr;
+          const isFuelEdit = it.kind === "fuel" && it.ref?.id != null && onEditAttr && !priv;
+          const isCostEdit = it.kind === "cost" && it.ref?.id != null && onEditAttr && !priv;
           const tabMap = { fuel: "fuel", cost: "costs", tyre: "vault", document: "vault", alert: "health" };
+          const focusMap = { tyre: "tyreForm", document: "docSearchInput" };
           const targetTab = onTabAttr ? (tabMap[it.kind] || "") : "";
-          const clickable = Boolean(isTrip || targetTab);
+          const focusId = focusMap[it.kind] || "";
+          const clickable = Boolean(isTrip || isFuelEdit || isCostEdit || targetTab);
           const safeKind = KIND_ICONS[it.kind] ? it.kind : "dwell";
           const alertTone = safeKind === "alert"
             ? (it.severity === "danger" ? "is-danger" : it.severity === "warning" ? "is-warn" : "is-info")
@@ -139,13 +155,25 @@ function renderTimelineGroupsHtml(groups, groupBy, { onTripAttr = true, onTabAtt
           if (/^Source:\s+/i.test(subTxt)) subTxt = BADGE_LABELS[subTxt.slice(8).trim()] || subTxt.slice(8).replace(/_/g, " ");
           if (subTxt && badgeTxt && subTxt.toLowerCase() === badgeTxt.toLowerCase()) subTxt = "";
           const timeLbl = it.kind === "document" ? "expiry" : String(it.timestamp || "").slice(11, 16) || String(it.timestamp || "").slice(0, 10);
-          const ctaLbl = isTrip ? "Route →" : targetTab ? "Open →" : "";
-          const ariaLbl = isTrip ? `Open route for ${titleTxt}` : targetTab ? `Open ${targetTab} for ${titleTxt}` : "";
+          const ctaLbl = isTrip ? "Route →" : (isFuelEdit || isCostEdit) ? "Edit →" : targetTab ? "Open →" : "";
+          const ariaLbl = isTrip
+            ? `Open route for ${titleTxt}`
+            : isFuelEdit
+              ? `Edit fill-up ${titleTxt}`
+              : isCostEdit
+                ? `Edit cost ${titleTxt}`
+                : targetTab
+                  ? `Open ${targetTab} for ${titleTxt}`
+                  : "";
           const clickAttr = isTrip
             ? `role="button" tabindex="0" aria-label="${esc(ariaLbl)}" data-tl-trip-id="${it.ref.id}" data-tl-trip-src="${esc(it.ref.source)}"`
-            : targetTab
-              ? `role="button" tabindex="0" aria-label="${esc(ariaLbl)}" data-tl-open-tab="${targetTab}"`
-              : "";
+            : isFuelEdit
+              ? `role="button" tabindex="0" aria-label="${esc(ariaLbl)}" data-tl-fuel-id="${it.ref.id}"`
+              : isCostEdit
+                ? `role="button" tabindex="0" aria-label="${esc(ariaLbl)}" data-tl-cost-id="${it.ref.id}"`
+                : targetTab
+                  ? `role="button" tabindex="0" aria-label="${esc(ariaLbl)}" data-tl-open-tab="${targetTab}"${focusId ? ` data-tl-focus="${focusId}"` : ""}`
+                  : "";
           return `
             <div class="tl-item">
               <span class="tl-dot ${safeKind} ${alertTone}" aria-hidden="true"></span>
@@ -188,10 +216,10 @@ export function renderDemoTimeline(host, { groupBy, kind, q, onOpenTab }) {
     host.innerHTML = `<div class="card p-8 text-center text-xs text-muted">No demo timeline entries match your filters.</div>`;
     return 0;
   }
-  host.innerHTML = renderTimelineGroupsHtml([{ group: key, items: filtered }], groupBy === "week" ? "day" : groupBy, { onTripAttr: false, onTabAttr: true });
+  host.innerHTML = renderTimelineGroupsHtml([{ group: key, items: filtered }], groupBy === "week" ? "day" : groupBy, { onTripAttr: false, onTabAttr: true, onEditAttr: false });
   if (onOpenTab) {
     host.querySelectorAll("[data-tl-open-tab]").forEach((el) => {
-      const open = () => onOpenTab(el.dataset.tlOpenTab);
+      const open = () => onOpenTab(el.dataset.tlOpenTab, el.dataset.tlFocus || "");
       el.addEventListener("click", open);
       el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
     });
@@ -199,7 +227,7 @@ export function renderDemoTimeline(host, { groupBy, kind, q, onOpenTab }) {
   return filtered.length;
 }
 
-export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, vehicleId, onOpenTrip, onOpenTab, onResetPage, onRetry, onClearFilters }) {
+export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, vehicleId, onOpenTrip, onOpenFuel, onOpenCost, onOpenTab, onResetPage, onRetry, onClearFilters }) {
   const container = document.getElementById("timelineContainer");
   const metaEl = document.getElementById("timelineMeta");
   const prevBtn = document.getElementById("tlPrevBtn");
@@ -283,9 +311,23 @@ export async function loadAndRenderTimeline({ groupBy, kind, q, offset, limit, v
       });
     });
   }
+  if (onOpenFuel) {
+    container.querySelectorAll("[data-tl-fuel-id]").forEach((el) => {
+      const open = () => onOpenFuel(Number(el.dataset.tlFuelId));
+      el.addEventListener("click", open);
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    });
+  }
+  if (onOpenCost) {
+    container.querySelectorAll("[data-tl-cost-id]").forEach((el) => {
+      const open = () => onOpenCost(Number(el.dataset.tlCostId));
+      el.addEventListener("click", open);
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    });
+  }
   if (onOpenTab) {
     container.querySelectorAll("[data-tl-open-tab]").forEach((el) => {
-      const open = () => onOpenTab(el.dataset.tlOpenTab);
+      const open = () => onOpenTab(el.dataset.tlOpenTab, el.dataset.tlFocus || "");
       el.addEventListener("click", open);
       el.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {

@@ -1602,15 +1602,23 @@ function renderMainChart() {
 }
 
 function refreshTimeline() {
-  const isTlFiltered = (state.timelineKind && state.timelineKind !== "all") || Boolean(($("tlSearchInput")?.value || "").trim());
+  const qRaw = ($("tlSearchInput")?.value || "").trim();
+  const hasQ = Boolean(qRaw);
+  $("tlSearchClearBtn")?.classList.toggle("hidden", !hasQ);
+  $("tlSearchKbd")?.classList.toggle("hidden", hasQ);
+  const isTlFiltered = (state.timelineKind && state.timelineKind !== "all") || hasQ;
   $("tlClearFiltersBtn")?.classList.toggle("hidden", !isTlFiltered);
+  const handleTlTab = (t, focusId = "") => {
+    switchTab(t);
+    if (focusId) setTimeout(() => { const el = $(focusId); el?.scrollIntoView?.({ behavior: "smooth", block: "center" }); if (el?.tagName === "INPUT") el.focus(); }, 100);
+  };
   if (demoMode) {
     const host = $("timelineContainer");
     const count = host ? renderDemoTimeline(host, {
       groupBy: state.timelineGroup,
       kind: state.timelineKind || "all",
       q: $("tlSearchInput")?.value || "",
-      onOpenTab: (t) => switchTab(t),
+      onOpenTab: handleTlTab,
     }) : 0;
     if ($("timelineMeta")) $("timelineMeta").textContent = `Demo sample · ${count} event${count === 1 ? "" : "s"}`;
     if ($("tlPrevBtn")) $("tlPrevBtn").disabled = true;
@@ -1625,7 +1633,17 @@ function refreshTimeline() {
     limit: 50,
     vehicleId: state.vehicleId,
     onOpenTrip: (id, src) => { switchTab("journeys"); loadTripDetail(id, src); },
-    onOpenTab: (t) => switchTab(t),
+    onOpenFuel: (id) => {
+      const row = (state.data?.fuelio?.refuels || []).find((x) => Number(x.id) === Number(id));
+      if (row) openRefuelModal(row, false);
+      else switchTab("fuel");
+    },
+    onOpenCost: (id) => {
+      switchTab("costs");
+      const c = (state.data?.fuelio?.costs || []).find((x) => Number(x.id) === Number(id));
+      if (c) fillCostForm(c, false);
+    },
+    onOpenTab: handleTlTab,
     onResetPage: () => { state.timelineOffset = 0; refreshTimeline(); },
     onRetry: () => refreshTimeline(),
     onClearFilters: () => clearTimelineFilters((v) => document.querySelectorAll("[data-tl-kind]").forEach((p) => { const act = p.dataset.tlKind === v; p.classList.toggle("is-active", act); p.setAttribute("aria-pressed", String(act)); })),
@@ -4909,8 +4927,18 @@ function wireEvents() {
   });
   let tlSearchTimer = null;
   $("tlClearFiltersBtn")?.addEventListener("click", () => { clearTimeout(tlSearchTimer); clearTimelineFilters(syncTlLegend); });
+  $("tlSearchClearBtn")?.addEventListener("click", () => {
+    clearTimeout(tlSearchTimer);
+    if ($("tlSearchInput")) $("tlSearchInput").value = "";
+    state.timelineOffset = 0;
+    refreshTimeline();
+    $("tlSearchInput")?.focus();
+  });
   $("tlGroupSelect").onchange = (e) => { state.timelineGroup = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
   $("tlSearchInput").oninput = () => {
+    const hasQ = Boolean(($("tlSearchInput")?.value || "").trim());
+    $("tlSearchClearBtn")?.classList.toggle("hidden", !hasQ);
+    $("tlSearchKbd")?.classList.toggle("hidden", hasQ);
     clearTimeout(tlSearchTimer);
     tlSearchTimer = setTimeout(() => { state.timelineOffset = 0; refreshTimeline(); }, 200);
   };
@@ -6371,6 +6399,16 @@ function wireEvents() {
     else if (k === "t") { e.preventDefault(); cycleTheme(); showToast("Theme updated.", "info"); }
     else if (k === "f") { e.preventDefault(); openRefuelModal(null, false); }
     else if (e.key === "?") { e.preventDefault(); openShortcutSheet(); }
+    else if ((k === "j" || k === "k") && state.activeTab === "timeline") {
+      const cards = Array.from(document.querySelectorAll("#timelineContainer .tl-event-card.is-clickable"));
+      if (cards.length) {
+        e.preventDefault();
+        const cur = cards.indexOf(document.activeElement);
+        const next = k === "j" ? Math.min(cards.length - 1, cur + 1) : Math.max(0, cur <= 0 ? 0 : cur - 1);
+        cards[next]?.focus();
+        cards[next]?.scrollIntoView({ block: "nearest" });
+      }
+    }
     else if ((k === "j" || k === "k") && state.activeTab === "journeys" && state.activeTripSub === "list") {
       const cards = Array.from(document.querySelectorAll("#tripsGroupedList [data-tid]"));
       if (cards.length) {

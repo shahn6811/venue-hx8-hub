@@ -579,9 +579,10 @@
                 <div class="search-wrap tl-search-box">
                   <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                   <input id="tlSearchInput" type="text" aria-label="Search timeline events" placeholder="Search events…" class="app-input" />
-                  <span class="kbd-hint">/</span>
+                  <span id="tlSearchKbd" class="kbd-hint">/</span>
+                  <button id="tlSearchClearBtn" type="button" class="hidden tl-search-clear" aria-label="Clear timeline search">×</button>
                 </div>
-                <select id="tlKindSelect" aria-label="Filter event kind" class="app-input tl-select">
+                <select id="tlKindSelect" aria-label="Filter event kind" class="hidden app-input tl-select">
                   <option value="all">All Events</option><option value="trip">Drives</option><option value="dwell">Dwell</option>
                   <option value="fuel">Fuel</option><option value="cost">Costs</option><option value="tyre">Tyres</option>
                   <option value="document">Docs</option><option value="alert">Alerts</option>
