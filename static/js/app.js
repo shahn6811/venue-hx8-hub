@@ -1576,7 +1576,7 @@ function renderSmart() {
         : "Need ≥3d odometer history";
   const tankCap = Number(state.data?.settings?.tank_capacity_l || 45);
   const fuelPctNow = state.data?.latest?.fuel_level_pct;
-  const lastPrice = Number(state.data?.fuelio?.stats?.last_price_l || 0);
+  const lastPrice = Number(state.data?.fuelio?.stats?.last_fuel_price || 0);
   const needFillL = isBluelink && fuelPctNow != null ? Math.max(0, tankCap * (1 - Number(fuelPctNow) / 100)) : 0;
   if ($("smRefuelEst")) {
     const showEst = isBluelink && needFillL >= 2 && lastPrice > 0;
@@ -5848,6 +5848,20 @@ function wireEvents() {
     }
   };
 
+  const fmtFileMeta = (inputId, metaId) => {
+    const f = $(inputId)?.files?.[0];
+    const el = $(metaId);
+    if (!el) return;
+    if (!f) { el.classList.add("hidden"); el.textContent = ""; return; }
+    const kb = Math.max(1, Math.round(f.size / 1024));
+    el.textContent = `${f.name} · ${kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`}`;
+    el.classList.remove("hidden");
+  };
+  $("fuelioCsvFile")?.addEventListener("change", () => fmtFileMeta("fuelioCsvFile", "fuelioFileMeta"));
+  $("restoreZipFile")?.addEventListener("change", () => fmtFileMeta("restoreZipFile", "zipFileMeta"));
+  $("rptTripsCsvTile")?.addEventListener("click", (e) => {
+    if (demoMode) { e.preventDefault(); showToast("Exit Demo Mode to export real CSV data.", "info"); }
+  });
   $("importFuelioBtn").onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to import CSV data.", "info");
     const f = $("fuelioCsvFile").files[0];
@@ -5998,7 +6012,7 @@ function wireEvents() {
     }
     else if (e.key === "/") {
       e.preventDefault();
-      const map = { fuel: "fuelSearchInput", journeys: "tripSearchInput", timeline: "tlSearchInput", reports: "snapshotSearchInput" };
+      const map = { fuel: "fuelSearchInput", journeys: "tripSearchInput", timeline: "tlSearchInput", reports: "snapshotSearchInput", costs: "costSearchInput", vault: "docSearchInput", guide: "guideSearchInput", features: "featSearchInput" };
       const target = map[state.activeTab] ? $(map[state.activeTab]) : null;
       if (target) target.focus();
       else openCmd();

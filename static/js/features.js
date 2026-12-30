@@ -30,7 +30,11 @@ export function applyFeatureFlags(flags) {
 export function openFeaturesSubTab(sub = "flags") {
   document.querySelector('[data-tab="features"]')?.click();
   const target = ["flags", "tools", "safety", "automations"].includes(sub) ? sub : "flags";
-  document.querySelectorAll("[data-feat-sub]").forEach((b) => b.classList.toggle("active", b.dataset.featSub === target));
+  document.querySelectorAll("[data-feat-sub]").forEach((b) => {
+    const act = b.dataset.featSub === target;
+    b.classList.toggle("active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
   ["flags", "tools", "safety", "automations"].forEach((s) => $(`featSub-${s}`)?.classList.toggle("hidden", s !== target));
   if (target === "automations") void loadFastagWebhookUrl();
 }
@@ -119,7 +123,7 @@ function computeDemoTripPlan(dist, roundTrip, bufferPct) {
   const totalKm = roundTrip ? dist * 2 : dist;
   const fStats = state.data?.fuelio?.stats || {};
   const avgKml = Number(fStats.weighted_avg_kml || state.data?.smart?.range_comparison?.avg_kml_used || 10.5);
-  const lastPrice = Number(fStats.last_price_l || 102);
+  const lastPrice = Number(fStats.last_fuel_price || 102);
   const tankCap = Number(state.data?.settings?.tank_capacity_l || 45);
   const fuelPct = Number(state.data?.latest?.fuel_level_pct ?? 50);
   const fuelNow = Math.max(0, (tankCap * fuelPct) / 100);
@@ -392,9 +396,13 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
     return hit ? `<span class="badge ${hit[1]} text-[9.5px]">${esc(hit[0])}</span>` : "";
   };
   if (flagHost && reg.length) {
+    const enabledCnt = reg.filter((it) => it.enabled).length;
+    if ($("featCountBadge")) $("featCountBadge").textContent = `${enabledCnt} / ${reg.length} enabled`;
+    const fq = ($("featSearchInput")?.value || "").trim().toLowerCase();
+    const visibleReg = fq ? reg.filter((it) => `${it.label} ${it.description} ${it.group} ${it.key}`.toLowerCase().includes(fq)) : reg;
     const groups = {};
-    reg.forEach((it) => { (groups[it.group] = groups[it.group] || []).push(it); });
-    flagHost.innerHTML = Object.entries(groups).map(([grp, items]) => `
+    visibleReg.forEach((it) => { (groups[it.group] = groups[it.group] || []).push(it); });
+    flagHost.innerHTML = Object.keys(groups).length ? Object.entries(groups).map(([grp, items]) => `
       <div class="card p-4 space-y-2.5">
         <div class="micro-label">${esc(grp)}</div>
         <div class="divide-y" style="border-color:var(--border)">
@@ -411,7 +419,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
               <input type="checkbox" data-toggle-flag="${esc(it.key)}" ${it.enabled ? "checked" : ""} class="mt-0.5 shrink-0" style="width:16px;height:16px;accent-color:var(--accent)" />
             </label>`).join("")}
         </div>
-      </div>`).join("");
+      </div>`).join("") : '<div class="card p-6 text-center text-xs text-muted lg:col-span-2">No feature flags match your search.</div>';
 
     flagHost.querySelectorAll("[data-toggle-flag]").forEach((cb) => {
       cb.onchange = async () => {
@@ -517,7 +525,10 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
     $("fastagStatusBadge").textContent = data.fastag_webhook?.configured ? "KEY READY" : "NOT SET";
     $("fastagStatusBadge").className = `badge ${data.fastag_webhook?.configured ? "badge-ok" : ""}`;
   }
-  if (data.fastag_webhook?.configured && !$("fastagUrlOut")?.value) {
+  if (isPrivacyMode() && $("fastagUrlOut")) {
+    $("fastagUrlOut").value = "";
+    $("fastagUrlOut").placeholder = "Hidden in Privacy Mode";
+  } else if (data.fastag_webhook?.configured && !$("fastagUrlOut")?.value) {
     void loadFastagWebhookUrl();
   }
 
@@ -528,11 +539,16 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
 }
 
 export function wireFeaturesEvents(onApplyDashboard, showToast) {
+  $("featSearchInput")?.addEventListener("input", () => renderFeaturesPanel(state.data, onApplyDashboard, showToast));
   // Segmented sub-tabs on Feature Flags page
   document.querySelectorAll("[data-feat-sub]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sub = btn.dataset.featSub;
-      document.querySelectorAll("[data-feat-sub]").forEach((b) => b.classList.toggle("active", b.dataset.featSub === sub));
+      document.querySelectorAll("[data-feat-sub]").forEach((b) => {
+        const act = b.dataset.featSub === sub;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-pressed", String(act));
+      });
       ["flags", "tools", "safety", "automations"].forEach((s) => $(`featSub-${s}`)?.classList.toggle("hidden", s !== sub));
       if (sub === "automations") void loadFastagWebhookUrl();
     });
@@ -682,6 +698,18 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     const btn = $("valetToggleBtn");
     if (btn?.disabled) return;
     const currentlyOn = Boolean(state.data?.valet_mode?.enabled);
+    const maxSpeed = Number($("valetSpeedCap")?.value || 60);
+    const radiusM = Number($("valetRadiusM")?.value || 500);
+    if (!Number.isFinite(maxSpeed) || maxSpeed < 10 || maxSpeed > 200) {
+      $("valetSpeedCap")?.setAttribute("aria-invalid", "true");
+      return showToast("Valet speed cap must be between 10 and 200 km/h.", "warning");
+    }
+    $("valetSpeedCap")?.removeAttribute("aria-invalid");
+    if (!Number.isFinite(radiusM) || radiusM < 50 || radiusM > 5000) {
+      $("valetRadiusM")?.setAttribute("aria-invalid", "true");
+      return showToast("Valet radius must be between 50 and 5000 m.", "warning");
+    }
+    $("valetRadiusM")?.removeAttribute("aria-invalid");
     if (btn) btn.disabled = true;
     try {
       const r = await fetch("/api/valet", {
@@ -689,8 +717,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           enabled: !currentlyOn,
-          max_speed_kmh: Number($("valetSpeedCap")?.value || 60),
-          radius_m: Number($("valetRadiusM")?.value || 500),
+          max_speed_kmh: maxSpeed,
+          radius_m: radiusM,
         }),
       });
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
@@ -709,9 +737,17 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   });
 
   // Parking note + meter timer
+  let parkSaving = false;
+  const setParkButtonsDisabled = (dis) => {
+    if ($("saveParkNoteBtn")) $("saveParkNoteBtn").disabled = dis;
+    document.querySelectorAll("[data-park-timer]").forEach((b) => { b.disabled = dis; });
+  };
   const savePark = async (timerMin = 0) => {
     if (state.data?.demo_mode) return showToast("Exit Demo Mode to save parking note.", "info");
     if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit parking note.", "info");
+    if (parkSaving) return;
+    parkSaving = true;
+    setParkButtonsDisabled(true);
     const body = {
       pillar: ($("parkPillarInput")?.value || "").trim(),
       note: ($("parkNoteInput")?.value || "").trim(),
@@ -733,6 +769,9 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       }
     } catch {
       showToast("Network error while saving parking note.", "danger");
+    } finally {
+      parkSaving = false;
+      setParkButtonsDisabled(false);
     }
   };
   $("saveParkNoteBtn")?.addEventListener("click", () => savePark(0));
@@ -835,7 +874,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.ok) {
         showToast(j.saved ? `Logged ${fmtINR(j.parsed?.amount)} (${j.parsed?.plaza})!` : (j.duplicate ? "Duplicate SMS skipped." : (j.reason || "Not a toll debit.")), j.saved ? "success" : "info");
         if (j.saved) {
-          const dashR = await fetch("/api/dashboard?limit=300");
+          const vidQs = state.vehicleId ? `&vehicle_id=${encodeURIComponent(state.vehicleId)}` : "";
+          const dashR = await fetch(`/api/dashboard?limit=300${vidQs}`);
           if (dashR.ok) onApplyDashboard(await dashR.json());
         }
       } else showToast(j.error || "Webhook test failed.", "danger");
@@ -940,7 +980,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     if (state.data?.demo_mode) {
       const fStats = state.data?.fuelio?.stats || {};
       const avgKml = Number(fStats.weighted_avg_kml || 10.5);
-      const lastPrice = Number(fStats.last_price_l || 102);
+      const lastPrice = Number(fStats.last_fuel_price || 102);
       const estFuelCost = dist > 0 ? (dist / Math.max(1, avgKml)) * lastPrice : 0;
       const total = estFuelCost + tolls;
       const perPerson = total / people;
@@ -1170,7 +1210,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   $("calcUseAvgBtn")?.addEventListener("click", () => {
     const fStats = state.data?.fuelio?.stats || {};
     const avgKml = Number(fStats.weighted_avg_kml || state.data?.smart?.range_comparison?.avg_kml_used || 0);
-    const lastPrice = Number(fStats.last_price_l || 0);
+    const lastPrice = Number(fStats.last_fuel_price || 0);
     const isImp = state.unit === "imperial";
     if (avgKml > 0 && $("calcEff") && $("calcMode")?.value !== "econ") {
       $("calcEff").value = (isImp ? avgKml * 2.35215 : avgKml).toFixed(isImp ? 1 : 2);
