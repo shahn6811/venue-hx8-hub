@@ -109,15 +109,23 @@ def check(browser, width):
     assert ev("kpiBatterySub.textContent.includes('Low charge') && homeTcoKm.textContent.includes('Net')")
     assert ev("kpiDustSub.textContent.includes('stale') && quickParkMapsBtn.textContent.includes('stale')")
     assert ev("mobileSync.textContent.includes('Sleep')")
+    def open_quick(action):
+        if width < 1024:
+            p.locator('#mobileQuickFab').click()
+            p.locator(f'[data-fab-action="{action}"]').click()
+        else:
+            p.locator('#quickAddFuelBtn' if action == 'fuel' else '#quickAddTripBtn').click()
+
     if width == 390:
-        assert ev("""[vehicleSelect,homePeriodSelect,chartMetricSelect,chartRangeSelect,quickAddFuelBtn,
-                       quickAddTripBtn].every(el=>el.offsetHeight>=44)""")
-        assert ev("document.querySelector('.quick-strip').scrollWidth <= innerWidth")
-    p.locator('#quickAddFuelBtn').click()
+        assert ev("""[vehicleSelect,homePeriodSelect,chartMetricSelect,chartRangeSelect,mobileQuickFab,
+                       quickParkMapsBtn].every(el=>el.offsetHeight>=44)""")
+        assert ev("!quickAddFuelBtn.offsetHeight && !quickAddTripBtn.offsetHeight")
+        assert ev("getComputedStyle(document.querySelector('.quick-strip')).overflowX==='auto'")
+    open_quick('fuel')
     assert ev("!refuelLat.value && !refuelLon.value && refuelOdo.value==='600'")
     fuel_time = ev("refuelTime.value.slice(0,16)")
     ev("refuelModal.classList.add('hidden')")
-    p.locator('#quickAddTripBtn').click()
+    open_quick('trip')
     assert ev("tripStartTime.value.replace('T',' ')") in (fuel_time, stamp(0)[:16])
     ev("tripModal.classList.add('hidden')")
     p.select_option('#chartMetricSelect', 'speed')
@@ -137,11 +145,18 @@ def check(browser, width):
         return overviewSegments(pts).map(a=>a.length).join(',')==='2,1,1,1,1';
     }""")
 
+    def confirm_switch():
+        btn = p.locator('dialog[open] button', has_text='Switch & Discard')
+        if btn.count() and btn.is_visible():
+            btn.click()
+
     other = ctx.new_page()
     other.goto(url+'/')
     other.locator('#quickParkMapsBtn').wait_for()
+    p.bring_to_front()
     mode = 'fail'
     p.select_option('#vehicleSelect','2')
+    confirm_switch()
     p.locator('#homeRetryBtn').wait_for()
     assert ev("vehicleSelect.value==='1' && kpiOdo.textContent.includes('600')")
     before = ev("localStorage.getItem('hub-last-sync')")
@@ -167,6 +182,7 @@ def check(browser, width):
     p.locator('#homeRetryBtn').wait_for(state='hidden')
     mode = 'slow'
     p.select_option('#vehicleSelect','2')
+    confirm_switch()
     assert ev("forceWakeBtn.disabled && quickAddFuelBtn.disabled")
     p.locator('#homeNonPrimaryNote').wait_for()
     assert ev("""forceWakeBtn.disabled && drawerWakeBtn.disabled && wakeConfirmProceedBtn.disabled &&
@@ -176,6 +192,7 @@ def check(browser, width):
     ev("refuelModal.classList.add('hidden')")
     mode = 'ok'
     p.select_option('#vehicleSelect','1')
+    confirm_switch()
     p.locator('#quickParkMapsBtn').wait_for()
     mode = 'empty'
     ev("window.dispatchEvent(new Event('online'))")
@@ -185,13 +202,13 @@ def check(browser, width):
     mode = 'save'
     p.reload()
     p.locator('#quickParkMapsBtn').wait_for()
-    p.locator('#quickAddFuelBtn').click()
+    open_quick('fuel')
     with p.expect_response('**/api/refuels') as response:
         ev("""odo => {refuelOdo.value=odo;refuelLiters.value=20;refuelPrice.value=90;
                     refuelCost.value=1800;refuelForm.requestSubmit()}""", 600 + width)
     assert response.value.status == 201, response.value.status
     p.locator('#refuelModal').wait_for(state='hidden')
-    p.locator('#quickAddTripBtn').click()
+    open_quick('trip')
     title = f"Local fixture {width}"
     with p.expect_response('**/api/trips') as response:
         ev("name=>{tripTitle.value=name;tripDistKm.value=5;tripForm.requestSubmit()}", title)
