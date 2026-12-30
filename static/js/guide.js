@@ -444,8 +444,22 @@ function runSim() {
   const eUnit = isImp ? "mpg" : "km/L";
   if ($("simDistLbl")) $("simDistLbl").textContent = `Distance Driven (${dUnit})`;
   if ($("simLitersLbl")) $("simLitersLbl").textContent = `Fuel Filled (${vUnit})`;
-  const dist = Math.max(0, Number($("simDist")?.value || 0));
-  const lit = Math.max(0, Number($("simLiters")?.value || 0));
+  const rawDist = Number($("simDist")?.value);
+  const rawLit = Number($("simLiters")?.value);
+  const badDist = !Number.isFinite(rawDist) || rawDist < 0;
+  const badLit = !Number.isFinite(rawLit) || rawLit < 0;
+  if ($("simDist")) {
+    $("simDist").classList.toggle("calc-input-invalid", badDist);
+    if (badDist) $("simDist").setAttribute("aria-invalid", "true");
+    else $("simDist").removeAttribute("aria-invalid");
+  }
+  if ($("simLiters")) {
+    $("simLiters").classList.toggle("calc-input-invalid", badLit);
+    if (badLit) $("simLiters").setAttribute("aria-invalid", "true");
+    else $("simLiters").removeAttribute("aria-invalid");
+  }
+  const dist = badDist ? 0 : rawDist;
+  const lit = badLit ? 0 : rawLit;
   const full = Boolean($("simFull")?.checked);
   const missed = Boolean($("simMissed")?.checked);
   if (missed) {

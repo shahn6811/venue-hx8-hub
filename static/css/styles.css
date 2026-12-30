@@ -2383,6 +2383,24 @@ section[id^="tab-"]:not(.hidden) {
   #tyreSpecPresetBtn,
   .em-call-strip .btn { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
 }
+.hero-ghost-btn { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.2); color: #fff; }
+.hero-ghost-btn:hover { background: rgba(255, 255, 255, 0.2); border-color: rgba(255, 255, 255, 0.32); color: #fff; }
+.snap-search-wrap { width: 190px; }
+.guide-search-wrap { min-width: 220px; flex: 1; max-width: 360px; }
+.fastag-url-input { flex: 1 1 100%; min-width: 0; }
+.rpt-accent-check { accent-color: var(--accent); }
+.sticky-surface-head { background: var(--surface); }
+@media (max-width: 767px) {
+  .snap-search-wrap { width: 100%; }
+  #tab-features [data-feat-sub],
+  #tab-features [data-park-timer],
+  #tagTools .btn,
+  #guideCategoryBar .btn,
+  #guideExpandAllBtn,
+  #guideCollapseAllBtn,
+  #snapPrevBtn,
+  #snapNextBtn { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+}
 .tyre-history-row {
   display: flex;
   align-items: center;
