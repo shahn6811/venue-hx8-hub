@@ -407,11 +407,58 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     });
   });
 
-  // Receipt Photo OCR (feature-flagged: receipt_ocr; never auto-saves)
+  const setFuelGradeSafe = (grade) => {
+    const sel = $("refuelType");
+    if (!sel || !grade) return;
+    sel.querySelectorAll("[data-custom-grade]").forEach((o) => o.remove());
+    const val = String(grade).trim();
+    if (!val) return;
+    if (!Array.from(sel.options).some((o) => o.value === val)) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = val;
+      opt.dataset.customGrade = "1";
+      sel.appendChild(opt);
+    }
+    sel.value = val;
+    sel.classList.add("pump-autofilled");
+  };
+  const applyParsedReceipt = (p) => {
+    const mark = (id, v) => {
+      const el = $(id);
+      if (!el || v == null || v === "") return false;
+      el.value = v;
+      el.classList.add("pump-autofilled");
+      el.addEventListener("input", () => el.classList.remove("pump-autofilled"), { once: true });
+      return true;
+    };
+    mark("refuelCost", p.cost_inr);
+    mark("refuelLiters", p.liters_actual);
+    mark("refuelPrice", p.price_per_l);
+    let touchedHidden = false;
+    if (mark("refuelOdo", p.odometer_km)) touchedHidden = true;
+    if (mark("refuelStation", p.station)) touchedHidden = true;
+    if (p.price_per_l != null) touchedHidden = true;
+    if (p.fuel_type) setFuelGradeSafe(p.fuel_type);
+    if (p.event_time) {
+      const norm = String(p.event_time).replace("T", " ").slice(0, 16);
+      if (mark("refuelTime", norm)) touchedHidden = true;
+    }
+    if (touchedHidden) {
+      const det = $("refuelMoreDetails") || $("refuelOdo")?.closest("details");
+      if (det) det.open = true;
+    }
+    // Recalculate live efficiency WITHOUT overwriting an explicitly scanned price_per_l
+    if (p.price_per_l == null) $("refuelCost")?.dispatchEvent(new Event("input"));
+    else window.dispatchEvent(new CustomEvent("venue-refuel-eff"));
+  };
+
+  // Receipt Photo OCR (feature-flagged: receipt_ocr; shares unified #refuelPhotoInput; never auto-saves)
   $("receiptOcrBtn")?.addEventListener("click", async () => {
     if (state.data?.demo_mode) return showToast("Exit Demo Mode to scan real receipts.", "info");
-    const file = $("receiptOcrInput")?.files?.[0];
+    const file = $("refuelPhotoInput")?.files?.[0];
     if (!file) return showToast("Choose a petrol bill photo first.", "warning");
+    if (!/^image\//i.test(file.type || "")) return showToast("OCR requires an image (JPG, PNG, or WebP).", "warning");
     const btn = $("receiptOcrBtn");
     if (btn) btn.disabled = true;
     try {
@@ -421,16 +468,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.parsed) return showToast(j.error || "OCR could not read receipt.", "warning");
-      const p = j.parsed;
-      if (p.cost_inr != null) $("refuelCost").value = p.cost_inr;
-      if (p.liters_actual != null) $("refuelLiters").value = p.liters_actual;
-      if (p.price_per_l != null) $("refuelPrice").value = p.price_per_l;
-      if (p.odometer_km != null && $("refuelOdo")) $("refuelOdo").value = p.odometer_km;
-      if (p.station) $("refuelStation").value = p.station;
-      if (p.fuel_type) $("refuelType").value = p.fuel_type;
-      if (p.event_time) $("refuelTime").value = p.event_time.slice(0, 16);
-      $("refuelCost")?.dispatchEvent(new Event("input"));
-      showToast(`Scanned ${j.fields_found} field(s) via ${j.source} (${j.confidence}). Review & save!`, "success");
+      applyParsedReceipt(j.parsed);
+      showToast(`Scanned ${j.fields_found} field(s) via ${j.source} (${j.confidence}). Review highlighted fields!`, "success");
     } catch {
       showToast("Network error while scanning receipt photo.", "danger");
     } finally {
@@ -474,6 +513,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
 
   // Receipt / UPI Quick Text Parser inside Refuel Modal
   $("parseReceiptBtn")?.addEventListener("click", async () => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode to parse live SMS receipts.", "info");
     const txt = ($("receiptTextInput")?.value || "").trim();
     if (!txt) return showToast("Paste a fuel receipt or UPI SMS first.", "warning");
     const btn = $("parseReceiptBtn");
@@ -488,15 +528,8 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.parsed) return showToast(j.error || "Could not parse text.", "danger");
-      const p = j.parsed;
-      if (p.cost_inr != null) $("refuelCost").value = p.cost_inr;
-      if (p.liters_actual != null) $("refuelLiters").value = p.liters_actual;
-      if (p.price_per_l != null) $("refuelPrice").value = p.price_per_l;
-      if (p.station) $("refuelStation").value = p.station;
-      if (p.fuel_type) $("refuelType").value = p.fuel_type;
-      if (p.event_time) $("refuelTime").value = p.event_time.slice(0, 16);
-      $("refuelCost")?.dispatchEvent(new Event("input"));
-      showToast(`Parsed ${j.fields_found} field(s) (${j.confidence} confidence). Review & save!`, "success");
+      applyParsedReceipt(j.parsed);
+      showToast(`Parsed ${j.fields_found} field(s) (${j.confidence} confidence). Review highlighted fields!`, "success");
     } catch {
       showToast("Network error while parsing receipt text.", "danger");
     } finally {
