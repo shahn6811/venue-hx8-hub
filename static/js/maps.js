@@ -1,4 +1,4 @@
-import { state, esc, fmtDist, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, relativeAge, parseIstMs } from "./core.js";
+import { state, esc, fmtDist, fmtEcon, fmtINR, fmtPricePerVol, fmtSpeed, fmtVol, relativeAge, parseIstMs } from "./core.js";
 import { isPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 
@@ -307,9 +307,16 @@ export function renderFuelMap(refuels, opts = {}) {
   const metaEl = document.getElementById("fuelMapMeta");
   const allFills = refuels || [];
   const gpsFills = allFills.filter((r) => isValidCoord(r.lat, r.lon));
+  const recenterBtn = document.getElementById("fuelMapRecenterBtn");
+  const setFuelRecenter = (enabled, reason = "") => {
+    if (!recenterBtn) return;
+    recenterBtn.disabled = !enabled;
+    recenterBtn.title = enabled ? "Recenter fill-up map" : reason;
+  };
   if (isPrivacyMode()) {
     lastFuelSig = "";
     layers.fuel?.clearLayers();
+    setFuelRecenter(false, "Turn off Privacy Mode to use fill-up map.");
     if (metaEl) metaEl.textContent = "Hidden in privacy mode";
     if (overlay) {
       overlay.classList.remove("hidden");
@@ -322,6 +329,7 @@ export function renderFuelMap(refuels, opts = {}) {
   if (!onlineMaps()) {
     lastFuelSig = "";
     layers.fuel?.clearLayers();
+    setFuelRecenter(false, "Enable Online Maps in Feature Flags first.");
     if (metaEl) metaEl.textContent = `${gpsFills.length} of ${allFills.length} fills geotagged`;
     if (overlay) {
       overlay.classList.remove("hidden");
@@ -334,6 +342,7 @@ export function renderFuelMap(refuels, opts = {}) {
   if (!gpsFills.length) {
     lastFuelSig = "";
     layers.fuel?.clearLayers();
+    setFuelRecenter(false, "No geotagged fill-ups yet.");
     if (metaEl) metaEl.textContent = `0 of ${allFills.length} fills geotagged`;
     if (overlay) {
       overlay.classList.remove("hidden");
@@ -343,6 +352,7 @@ export function renderFuelMap(refuels, opts = {}) {
     }
     return;
   }
+  setFuelRecenter(true);
   if (metaEl) metaEl.textContent = `${gpsFills.length} of ${allFills.length} fills geotagged`;
   overlay?.classList.add("hidden");
   const map = ensureMap("fuel", "fuelLogMap");
@@ -364,7 +374,7 @@ export function renderFuelMap(refuels, opts = {}) {
     const pinColor = (kml != null && avgKml > 0)
       ? (kml >= avgKml + 0.5 ? "#10b981" : kml <= avgKml - 1.0 ? "#f59e0b" : "#4f46e5")
       : "#4f46e5";
-    const kmlLine = kml != null ? ` · <strong>${esc(kml.toFixed(2))} km/L</strong>` : "";
+    const kmlLine = kml != null ? ` · <strong>${esc(fmtEcon(kml))}</strong>` : "";
     const gmaps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lon}`)}`;
     const popup = `<div style="min-width:170px;font-size:12px;line-height:1.45">
       <strong>${esc(r.station || "Fill-Up")}</strong><br/>
