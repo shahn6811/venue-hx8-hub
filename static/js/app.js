@@ -2153,6 +2153,17 @@ function renderFuel() {
   const validPrices = allRefuels.map((r) => Number(r.price_per_l)).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
   const medPrice = validPrices.length ? validPrices[Math.floor(validPrices.length / 2)] : null;
   const meanKml = Number(st.weighted_avg_kml || 0);
+  const allSortedAsc = [...allRefuels].sort((a, b) => String(a.event_time || "").localeCompare(String(b.event_time || "")));
+  const prevPriceById = new Map();
+  const lastGradePrice = new Map();
+  for (const x of allSortedAsc) {
+    const p = Number(x.price_per_l);
+    const ftKey = String(x.fuel_type || "").toLowerCase();
+    if (Number.isFinite(p) && p > 0) {
+      if (lastGradePrice.has(ftKey)) prevPriceById.set(x.id, lastGradePrice.get(ftKey));
+      lastGradePrice.set(ftKey, p);
+    }
+  }
 
   // Clean 3-zone Fuel Log card anatomy with semantic accent rail & deduplicated station text
   const monthsHtml = Object.keys(groups).sort().reverse().map((m) => {
@@ -2172,6 +2183,12 @@ function renderFuel() {
         const disc = Number(r.discount || 0);
         const kmlAnomaly = meanKml > 0 && r.computed_kml != null && Math.abs(Number(r.computed_kml) - meanKml) / meanKml > 0.25;
         const priceAnomaly = medPrice != null && r.price_per_l != null && Math.abs(Number(r.price_per_l) - medPrice) > 10;
+        const prevP = prevPriceById.get(r.id);
+        const curP = Number(r.price_per_l);
+        const pDelta = (prevP != null && Number.isFinite(curP) && curP > 0 && Math.abs(curP - prevP) >= 0.1) ? (curP - prevP) : null;
+        const pDeltaHtml = pDelta != null
+          ? `<span class="badge ${pDelta > 0 ? "badge-warn" : "badge-ok"} fuel-disc-pill tabular-nums" title="Compared to previous ${esc(r.fuel_type)} fill">${pDelta > 0 ? "+" : "−"}${fmtPricePerVol(Math.abs(pDelta))}</span>`
+          : "";
         const rowLbl = `${String(r.event_time || "").slice(0, 10)} ${fmtINR(r.effective_cost_inr ?? r.cost_inr)}`;
         return `
         <article class="card card-hover fuel-card p-4 pl-5 flex flex-col gap-3 text-xs" data-tone="${tone}">
@@ -2181,6 +2198,7 @@ function renderFuel() {
               <div class="flex flex-wrap items-center gap-1.5">
                 <div class="fuel-card-cost">${fmtINR(r.effective_cost_inr ?? r.cost_inr)}</div>
                 ${disc > 0 ? `<span class="badge badge-ok tabular-nums fuel-disc-pill">−${fmtINR(disc)} disc</span>` : ""}
+                ${pDeltaHtml}
               </div>
               <div class="fuel-card-meta">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
             </div>
@@ -2206,6 +2224,7 @@ function renderFuel() {
           <div class="flex flex-wrap items-center justify-between gap-2 fuel-card-foot border-t">
             <div class="fuel-card-notes min-w-0 flex-1">${cleanNotes ? esc(cleanNotes) : "—"}</div>
             <div class="flex items-center gap-1 shrink-0">
+              ${!demoMode && !priv ? `<button type="button" class="btn btn-sm btn-ghost" data-repeat-refuel="${r.id}" aria-label="Repeat fill-up ${esc(rowLbl)}">Repeat</button>` : ""}
               <button type="button" class="btn btn-sm btn-ghost" data-edit-refuel="${r.id}" aria-label="Edit fill-up ${esc(rowLbl)}">Edit / Receipt</button>
               <button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-revision="${r.edit_revision ?? 0}" data-del-refuel="${r.id}" aria-label="Delete fill-up ${esc(rowLbl)}">Delete</button>
             </div>
@@ -2230,6 +2249,13 @@ function renderFuel() {
     setTimeout(() => $("fuelioCsvFile")?.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
   });
 
+  $("fuelSub-list").querySelectorAll("[data-repeat-refuel]").forEach((b) => b.onclick = () => {
+    const src = f.refuels.find((x) => x.id === Number(b.dataset.repeatRefuel));
+    if (!src) return;
+    openRefuelModal(null, false);
+    if ($("refuelModal")?.classList.contains("hidden")) return;
+    applyRepeatFill(src);
+  });
   $("fuelSub-list").querySelectorAll("[data-edit-refuel]").forEach((b) => b.onclick = () => openRefuelModal(f.refuels.find((x) => x.id === Number(b.dataset.editRefuel))));
   $("fuelSub-list").querySelectorAll("[data-view-receipts]").forEach((b) => b.onclick = () => openReceiptLightbox(f.refuels.find((x) => x.id === Number(b.dataset.viewReceipts))));
   $("fuelSub-list").querySelectorAll("[data-del-refuel]").forEach((b) => b.onclick = async () => {
@@ -2259,42 +2285,55 @@ function renderFuel() {
   const lastDiffTxt = st.weighted_avg_kml != null && st.last_kml != null
     ? `${(st.last_kml - st.weighted_avg_kml) >= 0 ? "+" : ""}${((st.last_kml - st.weighted_avg_kml) * econFactor).toFixed(state.unit === "imperial" ? 1 : 2)}${econUnit} vs avg`
     : "—";
-  // Upgrade #7: Petrol Pump / Brand Mileage Leaderboard inside Fuel Stats
-  const brandMap = {};
-  for (const r of allRefuels) {
-    if (!r.station && priv) continue;
-    const brand = priv ? "Masked" : detectFuelBrand(r.station);
-    const b = (brandMap[brand] = brandMap[brand] || { brand, fills: 0, dist: 0, liters: 0, spend: 0, priceSum: 0, priceCnt: 0 });
-    b.fills += 1;
-    b.pricedKm ??= 0;
-    if (Number(r.price_per_l) > 0) { b.priceSum += Number(r.price_per_l); b.priceCnt += 1; }
-  }
-  for (const r of allRefuels) {
-    const brandsUsed = new Set((r.cycle_stations || []).map(s => detectFuelBrand(s || "")));
-    if (brandsUsed.size !== 1 || !r.cycle_distance_km || !r.cycle_liters) continue;
-    const b = brandMap[[...brandsUsed][0]];
-    if (!b) continue;
-    b.dist += r.cycle_distance_km;
-    b.liters += r.cycle_liters;
-    if (r.cycle_cost_inr != null) {
-      b.pricedKm += r.cycle_distance_km;
-      b.spend += r.cycle_cost_inr;
-    }
-  }
-  const brands = Object.values(brandMap)
-    .filter((b) => b.brand !== "Unknown")
-    .map((b) => ({
-      ...b,
-      avgKml: b.liters > 0 && b.dist > 0 ? b.dist / b.liters : null,
-      avgPrice: b.priceCnt > 0 ? b.priceSum / b.priceCnt : null,
-      cpk: b.pricedKm > 0 ? b.spend / b.pricedKm : null,
-    }))
-    .sort((a, b) => (b.avgKml ?? -1) - (a.avgKml ?? -1));
-  const brandHtml = !priv && brands.length
+  const sharedBrands = state.data?.smart?.brand_comparison;
+  const useShared = Array.isArray(sharedBrands) && sharedBrands.length > 0;
+  const brandRows = useShared
+    ? sharedBrands.map((b) => ({
+        brand: b.brand,
+        fills: b.cycles_measured ? `${b.cycles_measured} pure${b.mixed_cycles ? ` · ${b.mixed_cycles} mix` : ""}` : `${b.fills || 0} fills`,
+        avgKml: b.avg_kml,
+        avgPrice: b.avg_price_l,
+        cpk: b.cost_per_km,
+        status: b.sample_status,
+      }))
+    : (() => {
+        const brandMap = {};
+        for (const r of allRefuels) {
+          if (!r.station && priv) continue;
+          const brand = priv ? "Masked" : detectFuelBrand(r.station);
+          const b = (brandMap[brand] = brandMap[brand] || { brand, fills: 0, dist: 0, liters: 0, spend: 0, priceSum: 0, priceCnt: 0, pricedKm: 0 });
+          b.fills += 1;
+          if (Number(r.price_per_l) > 0) { b.priceSum += Number(r.price_per_l); b.priceCnt += 1; }
+        }
+        for (const r of allRefuels) {
+          const brandsUsed = new Set((r.cycle_stations || []).map(s => detectFuelBrand(s || "")));
+          if (brandsUsed.size !== 1 || !r.cycle_distance_km || !r.cycle_liters) continue;
+          const b = brandMap[[...brandsUsed][0]];
+          if (!b) continue;
+          b.dist += r.cycle_distance_km;
+          b.liters += r.cycle_liters;
+          if (r.cycle_cost_inr != null) { b.pricedKm += r.cycle_distance_km; b.spend += r.cycle_cost_inr; }
+        }
+        return Object.values(brandMap)
+          .filter((b) => b.brand !== "Unknown")
+          .map((b) => ({
+            brand: b.brand,
+            fills: b.fills,
+            avgKml: b.liters > 0 && b.dist > 0 ? b.dist / b.liters : null,
+            avgPrice: b.priceCnt > 0 ? b.priceSum / b.priceCnt : null,
+            cpk: b.pricedKm > 0 ? b.spend / b.pricedKm : null,
+            status: "",
+          }))
+          .sort((a, b) => (b.avgKml ?? -1) - (a.avgKml ?? -1));
+      })();
+  const brandHtml = !priv && brandRows.length
     ? `<div class="card fuel-brand-card p-5 space-y-2.5">
-        <div class="fuel-chart-head"><h3 class="text-sm font-semibold text-primary">Mileage by Petrol Brand</h3><span class="text-[11px] text-muted">Full-to-full cycles</span></div>
-        <div class="overflow-x-auto"><table class="data-table data-table-compact"><thead><tr><th>Brand</th><th class="num">Fills</th><th class="num">Weighted Avg</th><th class="num">Avg Price</th><th class="num">${state.unit === "imperial" ? "₹/mi" : "₹/km"}</th></tr></thead>
-        <tbody>${brands.map((b) => `<tr><td class="font-semibold text-primary">${esc(b.brand)}</td><td class="num">${b.fills}</td><td class="num text-ok font-semibold">${b.avgKml != null ? esc(fmtEcon(b.avgKml)) : "—"}</td><td class="num">${b.avgPrice != null ? esc(fmtPricePerVol(b.avgPrice)) : "—"}</td><td class="num">${b.cpk != null ? esc(fmtCostPerDist(b.cpk)) : "—"}</td></tr>`).join("")}</tbody></table></div>
+        <div class="fuel-chart-head"><h3 class="text-sm font-semibold text-primary">Mileage by Petrol Brand</h3><button type="button" id="fuelOpenSmartBrandsBtn" class="btn btn-sm btn-ghost text-accent">View in Smart →</button></div>
+        <div class="overflow-x-auto"><table class="data-table data-table-compact"><thead><tr><th>Brand</th><th class="num">${useShared ? "Cycles" : "Fills"}</th><th class="num">Weighted Avg</th><th class="num">Avg Price</th><th class="num">${state.unit === "imperial" ? "₹/mi" : "₹/km"}</th></tr></thead>
+        <tbody>${brandRows.map((b) => {
+          const badge = b.status === "winner" ? ' <span class="badge badge-ok">Best</span>' : b.status === "tie" ? ' <span class="badge badge-accent">Tie ±3%</span>' : "";
+          return `<tr><td class="font-semibold text-primary">${esc(b.brand)}${badge}</td><td class="num whitespace-nowrap">${esc(b.fills)}</td><td class="num text-ok font-semibold">${b.avgKml != null ? esc(fmtEcon(b.avgKml)) : "—"}</td><td class="num">${b.avgPrice != null ? esc(fmtPricePerVol(b.avgPrice)) : "—"}</td><td class="num">${b.cpk != null ? esc(fmtCostPerDist(b.cpk)) : "—"}</td></tr>`;
+        }).join("")}</tbody></table></div>
       </div>`
     : (priv ? `<div class="card fuel-brand-card p-4 text-xs text-muted">Brand mileage leaderboard hidden in Privacy Mode.</div>` : "");
 
@@ -2306,6 +2345,11 @@ function renderFuel() {
     `<button type="button" id="fuelCompareGradesBtn" class="fuel-compare-cta"><div><div class="micro-label">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-1">Compare 91 vs 95 vs E20</div><div class="text-[11px] text-muted mt-0.5">Real-world economy &amp; ₹/km in Smart Insights</div></div><span class="text-accent font-semibold text-base shrink-0" aria-hidden="true">→</span></button>`,
     brandHtml,
   ].join("");
+  $("fuelOpenSmartBrandsBtn")?.addEventListener("click", () => {
+    switchTab("smart");
+    $("smFiTabPump")?.click();
+    setTimeout(() => $("smAnchorFuel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  });
   $("fuelCompareGradesBtn")?.addEventListener("click", () => {
     switchTab("smart");
     $("smFiTabGrade")?.click();
@@ -3883,6 +3927,27 @@ function renderRefuelAttachments(row, isDraft) {
   }
 }
 
+function applyRepeatFill(src) {
+  if (!src) return;
+  if (src.station && !isPrivacyMode()) $("refuelStation").value = src.station;
+  if (src.city && !isPrivacyMode()) $("refuelCity").value = src.city;
+  const grade = $("refuelType");
+  if (src.fuel_type) {
+    if (![...grade.options].some((o) => o.value === src.fuel_type)) {
+      const option = new Option(src.fuel_type, src.fuel_type);
+      option.dataset.customGrade = "1";
+      grade.add(option);
+    }
+    grade.value = src.fuel_type;
+  }
+  if (src.price_per_l != null) {
+    $("refuelPrice").value = Number(src.price_per_l).toFixed(2);
+    $("refuelPrice").dispatchEvent(new Event("input"));
+  }
+  window.dispatchEvent(new Event("venue-refuel-eff"));
+  showToast("Repeated station, grade & price.", "info");
+}
+
 function openRefuelModal(row = null, isDraft = false) {
   if (!state.data || pendingSelection) return showToast("Wait for a confirmed vehicle.", "warning");
   $("refuelForm").reset();
@@ -5445,27 +5510,7 @@ function wireEvents() {
   });
 
   window.addEventListener("venue-refuel-eff", updateRefuelLiveEff);
-  $("repeatLastFillBtn")?.addEventListener("click", () => {
-    const last = (state.data?.fuelio?.refuels || [])[0];
-    if (!last) return;
-    if (last.station && !isPrivacyMode()) $("refuelStation").value = last.station;
-    if (last.city && !isPrivacyMode()) $("refuelCity").value = last.city;
-    const grade = $("refuelType");
-    if (last.fuel_type) {
-      if (![...grade.options].some(o => o.value === last.fuel_type)) {
-        const option = new Option(last.fuel_type, last.fuel_type);
-        option.dataset.customGrade = "1";
-        grade.add(option);
-      }
-      grade.value = last.fuel_type;
-    }
-    if (last.price_per_l != null) {
-      $("refuelPrice").value = Number(last.price_per_l).toFixed(2);
-      $("refuelPrice").dispatchEvent(new Event("input"));
-    }
-    updateRefuelLiveEff();
-    showToast("Repeated last station, grade & price.", "info");
-  });
+  $("repeatLastFillBtn")?.addEventListener("click", () => applyRepeatFill((state.data?.fuelio?.refuels || [])[0]));
   $("refuelStation")?.addEventListener("change", () => {
     if ($("refuelPrice").value || isPrivacyMode()) return;
     const nm = $("refuelStation").value.trim().toLowerCase();
