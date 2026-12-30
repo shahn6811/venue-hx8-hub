@@ -171,6 +171,18 @@ let smMergeDismissed = false;
 let smEditingGfId = null;
 let stationSearchAbort = null;
 let visitedSort = "visits";
+let docStatusFilter = "all";
+
+function resetTyreForm() {
+  if (!$("tyreForm")) return;
+  if ($("tyreEditId")) $("tyreEditId").value = "";
+  if ($("tyreFormTitle")) $("tyreFormTitle").textContent = "Tyre Pressure & Rotation";
+  if ($("tyreSubmitBtn")) $("tyreSubmitBtn").textContent = "+ Log Tyre Check";
+  $("tyreCancelBtn")?.classList.add("hidden");
+  $("tyreForm").reset();
+  const det = $("tyreForm").querySelector("details");
+  if (det) det.open = false;
+}
 
 function abortStationSearch() {
   try { stationSearchAbort?.abort(); } catch {}
@@ -2904,7 +2916,33 @@ function resetDocForm() {
 
 function renderVault() {
   const priv = isPrivacyMode();
-  const docs = state.data.documents || [];
+  const allDocs = state.data.documents || [];
+  const expCnt = allDocs.filter((d) => d.status === "expired").length;
+  const soonCnt = allDocs.filter((d) => d.status === "expiring_soon").length;
+  const sumBadge = $("docSummaryBadge");
+  if (sumBadge) {
+    if (expCnt || soonCnt) {
+      const parts = [];
+      if (expCnt) parts.push(`${expCnt} expired`);
+      if (soonCnt) parts.push(`${soonCnt} expiring soon`);
+      sumBadge.textContent = parts.join(" · ");
+      sumBadge.className = `badge tabular-nums ${expCnt ? "badge-danger" : "badge-warn"}`;
+    } else {
+      sumBadge.className = "hidden badge tabular-nums";
+    }
+  }
+  document.querySelectorAll("[data-doc-filter]").forEach((b) => {
+    const act = b.dataset.docFilter === docStatusFilter;
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
+  const docQ = ($("docSearchInput")?.value || "").trim().toLowerCase();
+  const docs = allDocs.filter((d) => {
+    if (docStatusFilter !== "all" && (d.status || "valid") !== docStatusFilter) return false;
+    if (!docQ) return true;
+    const hay = `${priv ? "" : `${d.title || ""} ${d.doc_number || ""} ${d.notes || ""}`} ${d.doc_type || ""}`.toLowerCase();
+    return hay.includes(docQ);
+  });
   $("documentsGrid").innerHTML = docs.length ? docs.map((d) => {
     const expiryTxt = d.expiry_date
       ? (d.days_until_expiry != null && d.days_until_expiry < 0
@@ -2916,6 +2954,7 @@ function renderVault() {
     const metaDates = [d.issue_date ? `Issued ${esc(d.issue_date)}` : "", expiryTxt].filter(Boolean).join(" · ");
     const titleTxt = priv ? maskText(d.title || "") : (d.title || "");
     const noteTxt = !priv && d.notes ? String(d.notes).trim() : "";
+    const needsRenew = d.status === "expired" || d.status === "expiring_soon";
     return `
     <div class="vault-doc-card" data-status="${esc(d.status || "valid")}">
       <div class="flex justify-between items-start gap-2">
@@ -2924,21 +2963,23 @@ function renderVault() {
           <span class="badge mt-1 ${d.status === "expired" ? "badge-danger" : d.status === "expiring_soon" ? "badge-warn" : "badge-ok"}">${esc(d.doc_type)} · ${esc(String(d.status || "valid").replace("_", " "))}</span>
         </div>
         <div class="flex items-center gap-1 shrink-0">
-          <button type="button" data-edit-doc="${d.id}" class="btn btn-sm btn-ghost">Edit</button>
-          <button type="button" data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+          ${needsRenew ? `<button type="button" data-renew-doc="${d.id}" class="btn btn-sm btn-ghost" aria-label="Renew ${esc(titleTxt)}">Renew</button>` : ""}
+          <button type="button" data-edit-doc="${d.id}" class="btn btn-sm btn-ghost" aria-label="Edit ${esc(titleTxt)}">Edit</button>
+          <button type="button" data-del-doc="${d.id}" class="btn btn-sm btn-ghost btn-ghost-danger" aria-label="Delete ${esc(titleTxt)}">Delete</button>
         </div>
       </div>
       ${d.doc_number ? `<div class="text-[11px] text-secondary tabular-nums">No: ${esc(priv ? "••••••" : d.doc_number)}</div>` : ""}
       ${metaDates ? `<div class="text-[11px] text-muted tabular-nums">${metaDates}</div>` : ""}
       ${noteTxt ? `<div class="text-[11px] text-muted leading-snug">${esc(noteTxt)}</div>` : ""}
-      ${d.filename ? (priv ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2 pt-0.5"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
+      ${d.filename ? (priv ? '<div class="text-[11px] text-muted">Attachment hidden (Privacy Mode)</div>' : `<div class="flex flex-wrap items-center gap-2 pt-0.5"><a href="/api/documents/file/${esc(d.filename)}" target="_blank" rel="noopener noreferrer" aria-label="Open attachment for ${esc(titleTxt)}" class="inline-flex items-center gap-1 text-[11.5px] font-semibold text-accent">Open attachment →</a>${cachedDocUrls.has(`/api/documents/file/${d.filename}`) ? '<span class="badge badge-ok">Offline ready</span>' : ""}</div>`) : ""}
     </div>`;
-  }).join("") : '<div class="trip-empty-state" style="grid-column:1 / -1;padding:24px 16px"><span class="text-xs text-muted">No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills.</span></div>';
-  $("documentsGrid").querySelectorAll("[data-edit-doc]").forEach((b) => b.onclick = () => {
-    const d = docs.find((x) => String(x.id) === String(b.dataset.editDoc));
+  }).join("") : `<div class="trip-empty-state vault-empty-span"><span class="text-xs text-muted">${allDocs.length ? "No documents match your filter." : "No documents stored yet — add RC, Insurance, PUC, Warranty, or Service Bills."}</span></div>`;
+  const openDocEdit = (id, focusExpiry = false) => {
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit documents.", "info");
+    const d = allDocs.find((x) => String(x.id) === String(id));
     if (!d) return;
     if ($("docEditId")) $("docEditId").value = d.id;
-    if ($("docFormTitle")) $("docFormTitle").textContent = `Edit Document #${d.id}`;
+    if ($("docFormTitle")) $("docFormTitle").textContent = focusExpiry ? `Renew Document #${d.id}` : `Edit Document #${d.id}`;
     if ($("docSubmitBtn")) $("docSubmitBtn").textContent = "Update Document";
     $("docTitle").value = d.title || "";
     $("docType").value = d.doc_type || "Other";
@@ -2949,14 +2990,16 @@ function renderVault() {
     $("docNotes").value = d.notes || "";
     $("docFileWrap")?.classList.add("hidden");
     $("docCancelBtn")?.classList.remove("hidden");
-    $("docTitle").focus();
-  });
+    (focusExpiry ? $("docExpiry") : $("docTitle"))?.focus();
+  };
+  $("documentsGrid").querySelectorAll("[data-edit-doc]").forEach((b) => b.onclick = () => openDocEdit(b.dataset.editDoc, false));
+  $("documentsGrid").querySelectorAll("[data-renew-doc]").forEach((b) => b.onclick = () => openDocEdit(b.dataset.renewDoc, true));
   $("documentsGrid").querySelectorAll("[data-del-doc]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete documents.", "info");
     if (!await confirmDialog({ title: "Delete document?", body: "This document will be moved to Trash.", confirmText: "Move to Trash", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
-    const docObj = docs.find((x) => String(x.id) === String(b.dataset.delDoc));
+    const docObj = allDocs.find((x) => String(x.id) === String(b.dataset.delDoc));
     try {
       const r = await fetch(`/api/documents/${b.dataset.delDoc}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
@@ -2986,23 +3029,25 @@ function renderVault() {
     return null;
   };
   $("tyreDiagram").innerHTML = [
-    ["Front Left (Pass)", latestVal("fl_psi"), latestVal("fl_tread_mm")],
-    ["Front Right (Drv)", latestVal("fr_psi"), latestVal("fr_tread_mm")],
-    ["Rear Left", latestVal("rl_psi"), latestVal("rl_tread_mm")],
-    ["Rear Right", latestVal("rr_psi"), latestVal("rr_tread_mm")],
-  ].map(([l, psi, mm]) => {
-    const lowPsi = psi != null && (psi < 30 || psi > 38);
+    ["Front Left (Pass)", latestVal("fl_psi"), latestVal("fl_tread_mm"), 33],
+    ["Front Right (Drv)", latestVal("fr_psi"), latestVal("fr_tread_mm"), 33],
+    ["Rear Left", latestVal("rl_psi"), latestVal("rl_tread_mm"), 32],
+    ["Rear Right", latestVal("rr_psi"), latestVal("rr_tread_mm"), 32],
+  ].map(([l, psi, mm, target]) => {
+    const delta = psi != null ? Number((Number(psi) - target).toFixed(1)) : null;
+    const lowPsi = psi != null && (psi < target - 3 || psi > target + 5);
     const critTread = mm != null && mm < 2.0;
     const watchTread = mm != null && mm >= 2.0 && mm < 3.0;
     const tState = (lowPsi || critTread) ? "warn" : (psi == null && mm == null) ? "none" : "ok";
-    const treadCls = critTread ? "font-semibold" : watchTread ? "font-medium" : "";
-    const treadCol = critTread ? "color:var(--danger-text)" : watchTread ? "color:var(--warn-text)" : "";
+    const treadCls = critTread ? "font-semibold tyre-val-danger" : watchTread ? "font-medium tyre-val-warn" : "";
+    const deltaTxt = delta == null ? "" : delta === 0 ? ` (spec ${target})` : ` (${delta > 0 ? "+" : ""}${delta} vs ${target})`;
     const treadTxt = mm != null ? `Tread ${esc(mm)} mm${critTread ? " (Replace)" : watchTread ? " (Low)" : ""}` : "—";
     return `
     <div class="tyre-wheel-card" data-state="${tState}">
       <div class="micro-label">${esc(l)}</div>
-      <div class="tyre-wheel-val" style="${lowPsi ? "color:var(--danger-text)" : ""}">${psi != null ? `${esc(psi)} PSI` : "No log"}</div>
-      <div class="text-[10.5px] text-muted mt-1 tabular-nums ${treadCls}" style="${treadCol}">${treadTxt}</div>
+      <div class="tyre-wheel-val ${lowPsi ? "is-danger" : ""}">${psi != null ? `${esc(psi)} PSI` : "No log"}</div>
+      <div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(deltaTxt.trim() || `Target ${target} PSI`)}</div>
+      <div class="text-[10.5px] text-muted mt-0.5 tabular-nums ${treadCls}">${treadTxt}</div>
     </div>`;
   }).join("");
   const latestSpare = latestVal("spare_psi");
@@ -3023,12 +3068,35 @@ function renderVault() {
       : "";
     const evLabel = TYRE_EVENT_LABELS[t.event_type] || t.event_type;
     const noteTxt = !priv && t.notes ? String(t.notes).trim() : "";
+    const dateShort = String(t.event_time || "").slice(0, 10);
     return `
     <div class="tyre-history-row">
-      <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(evLabel)}</strong> <span class="text-muted tabular-nums">· ${esc(String(t.event_time || "").slice(0, 10))}${t.odometer_km != null ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}${esc(treadSum)}</span>${noteTxt ? `<div class="text-[10.5px] text-muted truncate">${esc(noteTxt)}</div>` : ""}</div>
-      <button type="button" data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button>
+      <div class="min-w-0 truncate"><strong class="text-primary font-medium">${esc(evLabel)}</strong> <span class="text-muted tabular-nums">· ${esc(dateShort)}${t.odometer_km != null ? ` · ${fmtDist(t.odometer_km, 0)}` : ""}${esc(psiSum)}${esc(spare)}${esc(treadSum)}</span>${noteTxt ? `<div class="text-[10.5px] text-muted truncate">${esc(noteTxt)}</div>` : ""}</div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" data-edit-tyre="${t.id}" class="btn btn-sm btn-ghost" aria-label="Edit ${esc(evLabel)} on ${esc(dateShort)}">Edit</button>
+        <button type="button" data-del-tyre="${t.id}" class="btn btn-sm btn-ghost btn-ghost-danger" aria-label="Delete ${esc(evLabel)} on ${esc(dateShort)}">Delete</button>
+      </div>
     </div>`;
   }).join("") || '<div class="text-muted py-2">No tyre inspections logged yet.</div>';
+  $("tyreHistoryList").querySelectorAll("[data-edit-tyre]").forEach((b) => b.onclick = () => {
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit tyre logs.", "info");
+    const t = tyres.find((x) => String(x.id) === String(b.dataset.editTyre));
+    if (!t) return;
+    if ($("tyreEditId")) $("tyreEditId").value = t.id;
+    if ($("tyreFormTitle")) $("tyreFormTitle").textContent = `Edit Tyre Log #${t.id}`;
+    if ($("tyreSubmitBtn")) $("tyreSubmitBtn").textContent = "Update Tyre Log";
+    $("tyreCancelBtn")?.classList.remove("hidden");
+    $("tyreEventType").value = t.event_type || "inspection";
+    $("tyreOdo").value = t.odometer_km ?? "";
+    $("tyreFL").value = t.fl_psi ?? ""; $("tyreFR").value = t.fr_psi ?? ""; $("tyreRL").value = t.rl_psi ?? ""; $("tyreRR").value = t.rr_psi ?? "";
+    $("tyreSpare").value = t.spare_psi ?? "";
+    $("treadFL").value = t.fl_tread_mm ?? ""; $("treadFR").value = t.fr_tread_mm ?? ""; $("treadRL").value = t.rl_tread_mm ?? ""; $("treadRR").value = t.rr_tread_mm ?? "";
+    if ($("tyreTime")) $("tyreTime").value = toLocalInputVal(t.event_time);
+    $("tyreNotes").value = t.notes || "";
+    const det = $("tyreForm")?.querySelector("details");
+    if (det && (t.spare_psi != null || t.fl_tread_mm != null || t.fr_tread_mm != null || t.rl_tread_mm != null || t.rr_tread_mm != null || t.notes)) det.open = true;
+    $("tyreFL")?.focus();
+  });
   $("tyreHistoryList").querySelectorAll("[data-del-tyre]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete tyre logs.", "info");
     if (!await confirmDialog({ title: "Delete tyre log?", body: "This inspection entry will be moved to Trash.", confirmText: "Move to Trash", destructive: true })) return;
@@ -3038,7 +3106,11 @@ function renderVault() {
       const r = await fetch(`/api/tyres/${b.dataset.delTyre}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); undoDeleteToast("Tyre log moved to Trash.", "tyre_logs", b.dataset.delTyre); }
+      if (r.ok && j.dashboard) {
+        if ($("tyreEditId")?.value === String(b.dataset.delTyre)) resetTyreForm();
+        applyDashboard(j.dashboard);
+        undoDeleteToast("Tyre log moved to Trash.", "tyre_logs", b.dataset.delTyre);
+      }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while deleting tyre log.", "danger");
@@ -3103,7 +3175,20 @@ function renderHealth() {
   }
   const allRems = state.data.fuelio.reminders || [];
   const remFilter = state.remFilter || "all";
-  document.querySelectorAll("[data-rem-filter]").forEach((b) => b.classList.toggle("is-active", b.dataset.remFilter === remFilter));
+  const remCounts = {
+    all: allRems.length,
+    overdue: allRems.filter((r) => (r.status || "ok") === "overdue").length,
+    due_soon: allRems.filter((r) => (r.status || "ok") === "due_soon").length,
+    done: allRems.filter((r) => (r.status || "ok") === "done").length,
+  };
+  const remLabels = { all: "All", overdue: "Overdue", due_soon: "Due soon", done: "Done" };
+  document.querySelectorAll("[data-rem-filter]").forEach((b) => {
+    const k = b.dataset.remFilter;
+    const act = k === remFilter;
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+    b.textContent = `${remLabels[k] || k} (${remCounts[k] ?? 0})`;
+  });
   const rems = remFilter === "all" ? allRems : allRems.filter((r) => (r.status || "ok") === remFilter);
   if ($("remMatchCount")) {
     $("remMatchCount").textContent = remFilter === "all" ? (allRems.length ? `${allRems.length} total` : "") : `${rems.length} of ${allRems.length}`;
@@ -3114,20 +3199,21 @@ function renderHealth() {
     else if (r.due_odo_km != null) dueParts.push(`At ${fmtDist(r.due_odo_km, 0)}`);
     if (r.remaining_days != null) dueParts.push(r.remaining_days < 0 ? `Overdue ${Math.abs(r.remaining_days)}d` : (r.remaining_days === 0 ? "Due today" : `in ${r.remaining_days}d`));
     else if (r.due_date) dueParts.push(`Due ${esc(r.due_date)}`);
+    const rTitle = priv ? maskText(r.title || "") : (r.title || "");
     const noteTxt = !priv && r.notes ? String(r.notes).trim() : "";
     const actions = r.source === "custom"
       ? `<div class="flex items-center gap-1 shrink-0">
-          <button type="button" data-toggle-rem="${r.id}" data-done="${r.completed ? "1" : "0"}" class="btn btn-sm btn-ghost">${r.completed ? "Reopen" : "Done"}</button>
-          <button type="button" data-edit-rem="${r.id}" class="btn btn-sm btn-ghost">Edit</button>
-          <button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+          <button type="button" data-toggle-rem="${r.id}" data-done="${r.completed ? "1" : "0"}" class="btn btn-sm btn-ghost" aria-label="${r.completed ? "Reopen" : "Mark done"} ${esc(rTitle)}">${r.completed ? "Reopen" : "Done"}</button>
+          <button type="button" data-edit-rem="${r.id}" class="btn btn-sm btn-ghost" aria-label="Edit ${esc(rTitle)}">Edit</button>
+          <button type="button" data-del-rem="${r.id}" class="btn btn-sm btn-ghost btn-ghost-danger" aria-label="Delete ${esc(rTitle)}">Delete</button>
         </div>`
       : r.source === "bluelink"
-        ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm shrink-0">Set Serviced</button>`
+        ? `<button type="button" data-maint-reset="${esc(r.title)}" class="btn btn-sm shrink-0" aria-label="Set ${esc(rTitle)} serviced">Set Serviced</button>`
         : "";
     return `
     <div class="rem-card" data-status="${esc(r.status || "ok")}">
       <div class="flex justify-between items-start gap-2">
-        <div class="min-w-0"><div class="font-semibold text-primary truncate">${esc(r.title)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide mt-0.5">${esc(r.category)} · ${esc(r.source)}</div></div>
+        <div class="min-w-0"><div class="font-semibold text-primary truncate">${esc(rTitle)}</div><div class="text-[10.5px] text-muted uppercase tracking-wide mt-0.5">${esc(r.category)} · ${esc(r.source)}</div></div>
         ${actions}
       </div>
       <div class="text-[11px] tabular-nums text-secondary">${dueParts.length ? dueParts.join(" · ") : "—"}</div>
@@ -3156,6 +3242,7 @@ function renderHealth() {
     }
   });
   $("unifiedRemindersGrid").querySelectorAll("[data-edit-rem]").forEach((b) => b.onclick = () => {
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit reminders.", "info");
     const r = allRems.find((x) => x.source === "custom" && String(x.id) === String(b.dataset.editRem));
     if (!r) return;
     if ($("remEditId")) $("remEditId").value = r.id;
@@ -3223,21 +3310,30 @@ function renderHealth() {
   });
   $("vehiclesListGrid").innerHTML = (state.data.fuelio.vehicles || []).map((v, idx) => {
     const isActive = Number(v.id) === Number(state.vehicleId || 1);
+    const vLbl = priv ? maskText(v.name || "") : (v.name || "");
     return `
     <div class="veh-card" data-active="${isActive}">
       <div class="min-w-0">
         <div class="font-semibold text-primary text-[15px] flex flex-wrap items-center gap-1.5">
-          <span>${esc(priv ? maskText(v.name || "") : (v.name || ""))} ${esc(priv ? maskText(v.model || "") : (v.model || ""))}</span>
+          <span>${esc(vLbl)} ${esc(priv ? maskText(v.model || "") : (v.model || ""))}</span>
           ${idx === 0 ? '<span class="badge badge-ok">Bluelink</span>' : ""}
           ${isActive ? '<span class="badge badge-accent">Active</span>' : ""}
         </div>
         <div class="text-secondary text-xs mt-1 tabular-nums">${priv ? "Plate masked" : esc(v.plate || "—")} · ${v.year}</div>
         <div class="mt-2"><span class="badge tabular-nums">Tank ${fmtVol(v.tank_capacity_l, 1)}</span></div>
       </div>
-      <button type="button" class="btn btn-sm btn-ghost shrink-0" data-edit-veh="${v.id}">Edit</button>
+      <div class="flex flex-col gap-1 shrink-0">
+        ${!isActive ? `<button type="button" class="btn btn-sm btn-primary" data-switch-veh="${v.id}" aria-label="Switch to ${esc(vLbl)}">Switch</button>` : ""}
+        <button type="button" class="btn btn-sm btn-ghost" data-edit-veh="${v.id}" aria-label="Edit ${esc(vLbl)}">Edit</button>
+      </div>
     </div>`;
   }).join("");
+  $("vehiclesListGrid").querySelectorAll("[data-switch-veh]").forEach((b) => b.onclick = () => {
+    const sel = $("vehicleSelect");
+    if (sel) { sel.value = String(b.dataset.switchVeh); sel.dispatchEvent(new Event("change")); }
+  });
   $("vehiclesListGrid").querySelectorAll("[data-edit-veh]").forEach((b) => b.onclick = () => {
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit vehicle details.", "info");
     const v = (state.data.fuelio.vehicles || []).find((x) => x.id === Number(b.dataset.editVeh));
     if (!v) return;
     $("vehEditId").value = v.id;
@@ -5508,6 +5604,15 @@ function wireEvents() {
     }
   };
 
+  $("vaultEmergencyBtn")?.addEventListener("click", () => {
+    openFeaturesSubTab("safety");
+    setTimeout(() => $("emergencyCardForm")?.scrollIntoView?.({ behavior: "smooth", block: "center" }), 80);
+  });
+  document.querySelectorAll("[data-doc-filter]").forEach((b) => b.onclick = () => {
+    docStatusFilter = b.dataset.docFilter || "all";
+    renderVault();
+  });
+  $("docSearchInput")?.addEventListener("input", debounce(renderVault, 180));
   $("docCancelBtn")?.addEventListener("click", resetDocForm);
   $("docIssue")?.addEventListener("change", () => {
     if ($("docExpiry")) $("docExpiry").min = $("docIssue").value || "";
@@ -5515,6 +5620,19 @@ function wireEvents() {
   $("docForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real documents.", "info");
+    const title = $("docTitle").value.trim();
+    if (!title) {
+      $("docTitle").setAttribute("aria-invalid", "true");
+      return showToast("Enter a document title.", "warning");
+    }
+    $("docTitle").removeAttribute("aria-invalid");
+    const issueDate = $("docIssue").value;
+    const expiryDate = $("docExpiry").value;
+    if (issueDate && expiryDate && expiryDate < issueDate) {
+      $("docExpiry").setAttribute("aria-invalid", "true");
+      return showToast("Expiry date must be on or after the issue date.", "warning");
+    }
+    $("docExpiry").removeAttribute("aria-invalid");
     const editId = $("docEditId")?.value;
     if (editId) {
       const btn = $("docForm").querySelector('button[type="submit"]');
@@ -5522,11 +5640,11 @@ function wireEvents() {
       if (btn) btn.disabled = true;
       try {
         const res = await smartWrite(`/api/documents/${editId}`, "PATCH", {
-          title: $("docTitle").value.trim(),
+          title,
           doc_type: $("docType").value,
           doc_number: $("docNumber").value.trim(),
-          issue_date: $("docIssue").value,
-          expiry_date: $("docExpiry").value,
+          issue_date: issueDate,
+          expiry_date: expiryDate,
           notes: $("docNotes").value.trim(),
         }, showToast);
         if (!res.ok && !res.queued) { showToast(res.json?.error || `Update failed (HTTP ${res.status}).`, "danger"); return; }
@@ -5547,8 +5665,8 @@ function wireEvents() {
     try {
       const fd = new FormData();
       fd.append("vehicle_id", String(state.vehicleId));
-      fd.append("title", $("docTitle").value.trim()); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
-      fd.append("issue_date", $("docIssue").value); fd.append("expiry_date", $("docExpiry").value); fd.append("notes", $("docNotes").value);
+      fd.append("title", title); fd.append("doc_type", $("docType").value); fd.append("doc_number", $("docNumber").value);
+      fd.append("issue_date", issueDate); fd.append("expiry_date", expiryDate); fd.append("notes", $("docNotes").value);
       if ($("docFile").files[0]) fd.append("file", $("docFile").files[0]);
       const r = await uploadOnce("/api/documents", "POST", fd);
       const j = r.json;
@@ -5558,28 +5676,64 @@ function wireEvents() {
     } catch { showToast("Document upload failed — check connection.", "danger"); }
     finally { if (btn) btn.disabled = false; }
   };
+  $("tyreCancelBtn")?.addEventListener("click", resetTyreForm);
+  $("tyreCopyLastBtn")?.addEventListener("click", () => {
+    const last = (state.data?.tyre_logs || [])[0];
+    if (!last) return showToast("No previous tyre check to copy.", "info");
+    $("tyreFL").value = last.fl_psi ?? ""; $("tyreFR").value = last.fr_psi ?? ""; $("tyreRL").value = last.rl_psi ?? ""; $("tyreRR").value = last.rr_psi ?? "";
+    $("tyreSpare").value = last.spare_psi ?? "";
+    $("treadFL").value = last.fl_tread_mm ?? ""; $("treadFR").value = last.fr_tread_mm ?? ""; $("treadRL").value = last.rl_tread_mm ?? ""; $("treadRR").value = last.rr_tread_mm ?? "";
+    const isBluelinkVeh = state.data?.smart?.is_bluelink_vehicle !== false;
+    if (isBluelinkVeh && state.data?.latest?.odometer_km) $("tyreOdo").value = state.data.latest.odometer_km;
+    showToast("Copied readings from last tyre check.", "info");
+  });
   $("tyreForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real tyre logs.", "info");
+    const evType = $("tyreEventType").value;
+    const psiIds = ["tyreFL", "tyreFR", "tyreRL", "tyreRR", "tyreSpare"];
+    const treadIds = ["treadFL", "treadFR", "treadRL", "treadRR"];
+    for (const id of psiIds) {
+      const raw = $(id)?.value?.trim();
+      if (raw !== "") {
+        const v = Number(raw);
+        if (!Number.isFinite(v) || v < 0 || v > 80) { $(id).setAttribute("aria-invalid", "true"); return showToast("PSI values must be between 0 and 80.", "warning"); }
+        $(id).removeAttribute("aria-invalid");
+      }
+    }
+    for (const id of treadIds) {
+      const raw = $(id)?.value?.trim();
+      if (raw !== "") {
+        const v = Number(raw);
+        if (!Number.isFinite(v) || v < 0 || v > 20) { $(id).setAttribute("aria-invalid", "true"); return showToast("Tread depth must be between 0 and 20 mm.", "warning"); }
+        $(id).removeAttribute("aria-invalid");
+      }
+    }
+    const hasMeasurement = [...psiIds, ...treadIds].some((id) => $(id)?.value?.trim() !== "");
+    const hasNotes = Boolean($("tyreNotes").value.trim());
+    const serviceEvent = ["rotation", "alignment", "balancing", "puncture", "replacement"].includes(evType);
+    if (!hasMeasurement && !hasNotes && !serviceEvent) {
+      return showToast("Enter at least one PSI/tread reading or note before saving.", "warning");
+    }
     const submitBtn = e.submitter || $("tyreForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
+    const editId = $("tyreEditId")?.value;
     const isBluelinkVeh = state.data?.smart?.is_bluelink_vehicle !== false;
     try {
-      const res = await smartWrite("/api/tyres", "POST", {
+      const payload = {
         vehicle_id: state.vehicleId,
-        event_type: $("tyreEventType").value,
+        event_type: evType,
         event_time: fromLocalInputVal($("tyreTime")?.value),
-        odometer_km: $("tyreOdo").value !== "" ? $("tyreOdo").value : (isBluelinkVeh ? (state.data?.latest?.odometer_km ?? null) : null),
+        odometer_km: $("tyreOdo").value !== "" ? $("tyreOdo").value : (isBluelinkVeh && !editId ? (state.data?.latest?.odometer_km ?? null) : null),
         fl_psi: $("tyreFL").value, fr_psi: $("tyreFR").value, rl_psi: $("tyreRL").value, rr_psi: $("tyreRR").value, spare_psi: $("tyreSpare").value,
         fl_tread_mm: $("treadFL").value, fr_tread_mm: $("treadFR").value, rl_tread_mm: $("treadRL").value, rr_tread_mm: $("treadRR").value,
         notes: $("tyreNotes").value,
-      }, showToast);
+      };
+      const res = await smartWrite(editId ? `/api/tyres/${editId}` : "/api/tyres", editId ? "PATCH" : "POST", payload, showToast);
       if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save tyre log.", "danger"); return; }
-      $("tyreForm").reset();
-      const det = $("tyreForm").querySelector("details");
-      if (det) det.open = false;
-      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Tyre log saved.", "success"); }
+      resetTyreForm();
+      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast(editId ? "Tyre log updated." : "Tyre log saved.", "success"); }
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -5615,6 +5769,21 @@ function wireEvents() {
   $("reminderForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real reminders.", "info");
+    const rTitle = $("remTitle").value.trim();
+    if (!rTitle) {
+      $("remTitle").setAttribute("aria-invalid", "true");
+      return showToast("Enter a reminder title.", "warning");
+    }
+    $("remTitle").removeAttribute("aria-invalid");
+    const dueOdo = $("remDueOdo").value.trim();
+    const dueDate = $("remDueDate").value;
+    if (!dueOdo && !dueDate) {
+      $("remDueOdo").setAttribute("aria-invalid", "true");
+      $("remDueDate").setAttribute("aria-invalid", "true");
+      return showToast("Enter a due odometer km, a due date, or both.", "warning");
+    }
+    $("remDueOdo").removeAttribute("aria-invalid");
+    $("remDueDate").removeAttribute("aria-invalid");
     const submitBtn = e.submitter || $("reminderForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
@@ -5622,10 +5791,10 @@ function wireEvents() {
     try {
       const payload = {
         vehicle_id: state.vehicleId,
-        title: $("remTitle").value.trim(),
+        title: rTitle,
         category: $("remCategory").value,
-        due_odo_km: $("remDueOdo").value !== "" ? $("remDueOdo").value : null,
-        due_date: $("remDueDate").value || null,
+        due_odo_km: dueOdo !== "" ? dueOdo : null,
+        due_date: dueDate || null,
         repeat_km: $("remRepKm").value || 0,
         repeat_months: $("remRepMo").value || 0,
         notes: $("remNotes").value,
@@ -5643,6 +5812,21 @@ function wireEvents() {
   $("vehicleForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to edit vehicles.", "info");
+    const vName = $("vehName").value.trim();
+    if (!vName) { $("vehName").setAttribute("aria-invalid", "true"); return showToast("Enter a vehicle name.", "warning"); }
+    $("vehName").removeAttribute("aria-invalid");
+    const vYear = Number($("vehYear").value);
+    const vTank = Number($("vehTank").value);
+    if (!Number.isFinite(vYear) || vYear < 1950 || vYear > 2100) {
+      $("vehYear").setAttribute("aria-invalid", "true");
+      return showToast("Enter a valid year (1950–2100).", "warning");
+    }
+    $("vehYear").removeAttribute("aria-invalid");
+    if (!Number.isFinite(vTank) || vTank < 0.5 || vTank > 200) {
+      $("vehTank").setAttribute("aria-invalid", "true");
+      return showToast("Enter a valid tank capacity (0.5–200 L).", "warning");
+    }
+    $("vehTank").removeAttribute("aria-invalid");
     const submitBtn = e.submitter || $("vehicleForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
@@ -5651,7 +5835,7 @@ function wireEvents() {
       const r = await fetch(vid ? `/api/vehicles/${vid}` : "/api/vehicles", {
         method: vid ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: $("vehName").value.trim(), make: $("vehMake").value.trim(), model: $("vehModel").value.trim(), year: Number($("vehYear").value), plate: $("vehPlate").value.trim(), tank_capacity_l: Number($("vehTank").value) }),
+        body: JSON.stringify({ name: vName, make: $("vehMake").value.trim(), model: $("vehModel").value.trim(), year: vYear, plate: $("vehPlate").value.trim(), tank_capacity_l: vTank }),
       });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));

@@ -182,6 +182,53 @@ class CarSuperAppStore:
             )
             return dict(conn.execute("SELECT * FROM tyre_logs WHERE id=?", (cur.lastrowid,)).fetchone())
 
+    def update_tyre_log(self, log_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        def _f(k: str, current: Any, hi: Optional[float] = None) -> Optional[float]:
+            if k not in payload:
+                return current
+            v = payload.get(k)
+            if v in (None, ""):
+                return None
+            f = float(v)
+            if not math.isfinite(f) or f < 0:
+                raise ValueError(f"{k} must be a non-negative finite number.")
+            if hi is not None and f > hi:
+                raise ValueError(f"{k} must be <= {hi}.")
+            return f
+        with self._lock, self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM tyre_logs WHERE id=? AND deleted_at IS NULL", (log_id,)).fetchone()
+            if not row:
+                return None
+            ex = dict(row)
+            ev_type = str(payload.get("event_type") if "event_type" in payload else ex["event_type"] or "inspection").strip().lower()
+            if ev_type not in ("inspection", "air_check", "rotation", "alignment", "balancing", "puncture", "replacement"):
+                raise ValueError("Invalid tyre event_type.")
+            ev_time = str(payload.get("event_time") if payload.get("event_time") else ex["event_time"]).strip()
+            if len(ev_time) == 16:
+                ev_time += ":00"
+            if _parse_dt(ev_time) is None:
+                raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS timestamp.")
+            notes = (payload.get("notes") or "").strip() or None if "notes" in payload else ex["notes"]
+            conn.execute(
+                """
+                UPDATE tyre_logs SET
+                    event_time=?, odometer_km=?, event_type=?,
+                    fl_psi=?, fr_psi=?, rl_psi=?, rr_psi=?, spare_psi=?,
+                    fl_tread_mm=?, fr_tread_mm=?, rl_tread_mm=?, rr_tread_mm=?, notes=?
+                WHERE id=? AND deleted_at IS NULL
+                """,
+                (
+                    ev_time, _f("odometer_km", ex["odometer_km"]), ev_type,
+                    _f("fl_psi", ex["fl_psi"], 80.0), _f("fr_psi", ex["fr_psi"], 80.0),
+                    _f("rl_psi", ex["rl_psi"], 80.0), _f("rr_psi", ex["rr_psi"], 80.0),
+                    _f("spare_psi", ex["spare_psi"], 80.0),
+                    _f("fl_tread_mm", ex["fl_tread_mm"], 20.0), _f("fr_tread_mm", ex["fr_tread_mm"], 20.0),
+                    _f("rl_tread_mm", ex["rl_tread_mm"], 20.0), _f("rr_tread_mm", ex["rr_tread_mm"], 20.0),
+                    notes, log_id,
+                ),
+            )
+            return dict(conn.execute("SELECT * FROM tyre_logs WHERE id=?", (log_id,)).fetchone())
+
     def soft_delete_tyre_log(self, log_id: int) -> bool:
         with self._lock, self.db.connect() as conn:
             return conn.execute("UPDATE tyre_logs SET deleted_at=? WHERE id=? AND deleted_at IS NULL", (_now_str(), log_id)).rowcount > 0

@@ -494,6 +494,23 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
       el.disabled = priv;
     }
   });
+  const callStrip = $("emCallStrip");
+  if (callStrip) {
+    if (priv) {
+      callStrip.innerHTML = "";
+    } else {
+      const telLinks = [
+        ["Call RSA", em.rsa_phone],
+        ["Call Insurer", em.insurer_phone],
+        ["Call Towing", em.towing_phone],
+        ["Call ICE", em.ice_phone],
+      ].filter(([, num]) => String(num || "").replace(/[^\d+]/g, "").length >= 3);
+      callStrip.innerHTML = telLinks.map(([lbl, num]) => {
+        const clean = String(num).replace(/[^\d+]/g, "");
+        return `<a href="tel:${esc(clean)}" class="btn btn-sm">${esc(lbl)}</a>`;
+      }).join("");
+    }
+  }
 
   // FASTag webhook status
   if ($("fastagStatusBadge")) {
