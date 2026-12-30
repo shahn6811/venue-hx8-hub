@@ -281,14 +281,14 @@ export function renderOverviewMap(points, opts = {}) {
   invalidateMap(key);
 }
 
-export function renderFuelMap(refuels) {
+export function renderFuelMap(refuels, opts = {}) {
   const overlay = document.getElementById("fuelMapOverlay");
   const ovTitle = document.getElementById("fuelMapOverlayTitle");
   const ovSub = document.getElementById("fuelMapOverlaySub");
   const ovBtn = document.getElementById("fuelEnableMapsBtn");
   const metaEl = document.getElementById("fuelMapMeta");
   const allFills = refuels || [];
-  const gpsFills = allFills.filter((r) => r.lat != null && r.lon != null);
+  const gpsFills = allFills.filter((r) => isValidCoord(r.lat, r.lon));
   if (isPrivacyMode()) {
     lastFuelSig = "";
     layers.fuel?.clearLayers();
@@ -329,19 +329,36 @@ export function renderFuelMap(refuels) {
   overlay?.classList.add("hidden");
   const map = ensureMap("fuel", "fuelLogMap");
   if (!map) return;
-  const sig = `${state.unit}|${gpsFills.map((r) => `${r.id}:${r.lat}:${r.lon}:${r.effective_cost_inr ?? r.cost_inr}:${r.liters_actual}:${r.price_per_l}`).join("|")}`;
+  const avgKml = Number(opts.avgKml || state.data?.fuelio?.stats?.weighted_avg_kml || 0);
+  const sig = `${document.documentElement.dataset.theme}|${state.unit}|${avgKml.toFixed(2)}|${gpsFills.map((r) => `${r.id}:${r.lat}:${r.lon}:${r.effective_cost_inr ?? r.cost_inr}:${r.liters_actual}:${r.price_per_l}:${r.computed_kml}`).join("|")}`;
   if (sig === lastFuelSig) return;
   lastFuelSig = sig;
   const layer = layers.fuel;
   layer.clearLayers();
   const lls = [];
   gpsFills.forEach((r) => {
-    lls.push([r.lat, r.lon]);
+    const lat = Number(r.lat), lon = Number(r.lon);
+    lls.push([lat, lon]);
     const costTxt = (r.effective_cost_inr ?? r.cost_inr) != null ? fmtINR(r.effective_cost_inr ?? r.cost_inr) : "—";
     const volTxt = r.liters_actual != null ? fmtVol(r.liters_actual, 2) : "—";
     const priceTxt = r.price_per_l != null ? fmtPricePerVol(r.price_per_l) : "—";
-    L.circleMarker([r.lat, r.lon], { radius: 7.5, color: "#fff", weight: 2, fillColor: "#4f46e5", fillOpacity: 0.95 })
-      .bindPopup(`<strong>${esc(r.station || r.event_time)}</strong><br/>${esc(costTxt)} · ${esc(volTxt)} · ${esc(priceTxt)}`)
+    const kml = r.computed_kml != null ? Number(r.computed_kml) : null;
+    const pinColor = (kml != null && avgKml > 0)
+      ? (kml >= avgKml + 0.5 ? "#10b981" : kml <= avgKml - 1.0 ? "#f59e0b" : "#4f46e5")
+      : "#4f46e5";
+    const kmlLine = kml != null ? ` · <strong>${esc(kml.toFixed(2))} km/L</strong>` : "";
+    const gmaps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lon}`)}`;
+    const popup = `<div style="min-width:170px;font-size:12px;line-height:1.45">
+      <strong>${esc(r.station || "Fill-Up")}</strong><br/>
+      <span style="opacity:.8">${esc(String(r.event_time || "").slice(0, 16))} IST · ${esc(r.fuel_type || "")}</span><br/>
+      <span>${esc(costTxt)} · ${esc(volTxt)} · ${esc(priceTxt)}${kmlLine}</span>
+      <div style="display:flex;gap:10px;margin-top:6px">
+        <a href="${esc(gmaps)}" target="_blank" rel="noopener noreferrer" style="color:#4f46e5;font-weight:600">Maps →</a>
+        <button type="button" data-map-edit-refuel="${esc(r.id)}" style="border:0;background:transparent;color:#4f46e5;font-weight:600;cursor:pointer;padding:0">Edit</button>
+      </div>
+    </div>`;
+    L.circleMarker([lat, lon], { radius: 7.5, color: "#fff", weight: 2, fillColor: pinColor, fillOpacity: 0.95 })
+      .bindPopup(popup)
       .addTo(layer);
   });
   lastViews.fuel = { bounds: lls, options: { padding: [30, 30], maxZoom: 14, animate: false } };
