@@ -1488,6 +1488,65 @@ class TelemetryStore:
                     dedupe_key=f"jend:{start_time}",
                 )
 
+        # Upgrade #3: Surface unmatched Phone Hybrid GPS drives (no Bluelink overlap yet)
+        # as standalone phone_only journeys so short drives are never lost when Bluelink sleeps.
+        for ptrip in phone_trips:
+            if ptrip["trip"] in used_phone_ids:
+                continue
+            if ptrip["gps_dist_km"] < 0.2 or ptrip["dur_min"] < 0.5:
+                continue
+            p_start = ptrip["start_time"]
+            if p_start in seen_start_times:
+                continue
+            seen_start_times.add(p_start)
+            p_end = ptrip["end_time"]
+            p_dist = round(float(ptrip["gps_dist_km"]), 1)
+            p_dur = float(ptrip["dur_min"])
+            p_avg = round(p_dist / (p_dur / 60.0), 1) if p_dur >= 1.0 else ptrip.get("avg_speed_gps")
+            p_label = f"Phone GPS Drive (+{p_dist} km)"
+            p_notes = "Recorded by Phone Hybrid GPS (waiting for overlapping Bluelink odometer poll)."
+            p_lbl_saved, p_notes_saved, p_hidden = _find_preserved_meta(p_start, p_end, "completed")
+            writes.execute(
+                """
+                INSERT INTO journeys (
+                    id, start_time, end_time, status, label, notes,
+                    start_odo_km, end_odo_km, distance_km, duration_min,
+                    start_fuel_pct, end_fuel_pct, fuel_used_pct, fuel_used_l_est,
+                    trip_avg_kml, avg_speed_kmh, max_speed_kmh,
+                    start_battery_pct, end_battery_pct, max_fine_dust, driving_modes_json,
+                    start_lat, start_lon, end_lat, end_lon,
+                    snapshot_count, point_count,
+                    quality, route_source, is_idle_only, phone_trip_id, phone_start_time, phone_end_time, hidden
+                ) VALUES ((SELECT original_id FROM journey_annotations a WHERE a.start_time=? AND NOT EXISTS (SELECT 1 FROM journeys WHERE id=a.original_id)), ?, ?, 'completed', ?, ?, NULL, NULL, ?, ?, NULL, NULL, 0, 0, NULL, ?, ?, NULL, NULL, NULL, '[]', ?, ?, ?, ?, 0, ?, 'phone_only', 'phone', 0, ?, ?, ?, ?)
+                ON CONFLICT(start_time) DO UPDATE SET
+                    end_time=excluded.end_time,
+                    status=excluded.status,
+                    label=COALESCE(journeys.label, excluded.label),
+                    notes=COALESCE(journeys.notes, excluded.notes),
+                    distance_km=excluded.distance_km,
+                    duration_min=excluded.duration_min,
+                    avg_speed_kmh=excluded.avg_speed_kmh,
+                    max_speed_kmh=excluded.max_speed_kmh,
+                    start_lat=excluded.start_lat,
+                    start_lon=excluded.start_lon,
+                    end_lat=excluded.end_lat,
+                    end_lon=excluded.end_lon,
+                    point_count=excluded.point_count,
+                    quality=excluded.quality,
+                    route_source=excluded.route_source,
+                    phone_trip_id=excluded.phone_trip_id,
+                    phone_start_time=excluded.phone_start_time,
+                    phone_end_time=excluded.phone_end_time,
+                    hidden=COALESCE(journeys.hidden, excluded.hidden)
+                """,
+                (
+                    p_start, p_start, p_end, p_lbl_saved or p_label, p_notes_saved or p_notes,
+                    p_dist, p_dur, p_avg, ptrip["max_speed"],
+                    ptrip["start_lat"], ptrip["start_lon"], ptrip["end_lat"], ptrip["end_lon"],
+                    ptrip["count"], ptrip["trip"], p_start, p_end, p_hidden,
+                ),
+            )
+
         if seen_start_times:
             placeholders = ",".join("?" for _ in seen_start_times)
             writes.execute(f"DELETE FROM journeys WHERE start_time NOT IN ({placeholders})", tuple(seen_start_times))

@@ -463,7 +463,7 @@ function getFilteredTrips(allTrips) {
       else if (/^\d{4}-\d{2}$/.test(tripPeriodFilter) && String(t.start_time || "").slice(0, 7) !== tripPeriodFilter) return false;
     }
     if (activeFilter === "bluelink" && (t.source !== "bluelink" || t.status === "recovered" || t.quality === "sparse")) return false;
-    if (activeFilter === "phone" && t.quality !== "phone_fused") return false;
+    if (activeFilter === "phone" && t.quality !== "phone_fused" && t.quality !== "phone_only") return false;
     if (activeFilter === "manual" && t.source === "bluelink") return false;
     if (activeFilter === "work" && cat.toLowerCase() !== "work") return false;
     if (activeFilter === "private" && cat.toLowerCase() !== "private") return false;
@@ -1012,6 +1012,18 @@ function renderOverview() {
     const pingAge = latest?.vehicle_time ? ` · ping ${relativeAge(latest.vehicle_time)}` : "";
     $("activeJourneySummary").textContent = `Started ${ajStart} · ${fmtDist(aj.distance_km)} · ${fmtDur(liveMin)}${estFuel}${pingAge}`;
   }
+
+  const lpt = !priv && state.data?.feature_flags?.hybrid_gps ? state.data?.live_phone_trip : null;
+  const lptText = lpt
+    ? `${fmtDur(lpt.elapsed_min)}${lpt.last_speed_kmh != null ? ` · ${fmtSpeed(lpt.last_speed_kmh)}` : ""} · ${lpt.fixes} fixes · ${lpt.age_s}s ago`
+    : "";
+  $("livePhoneTripBanner")?.classList.toggle("hidden", !lpt);
+  if (lpt && $("livePhoneTripSummary")) {
+    $("livePhoneTripSummary").textContent = lptText;
+    if ($("livePhoneTripBadge")) $("livePhoneTripBadge").textContent = lpt.state === "live" ? "Live" : "Recent";
+  }
+  $("livePhoneTripBannerLog")?.classList.toggle("hidden", !lpt);
+  if (lpt && $("livePhoneTripLogSummary")) $("livePhoneTripLogSummary").textContent = lptText;
 
   const parkBtn = $("quickParkMapsBtn");
   const pinBtn = $("quickPinPillarBtn");
@@ -2775,12 +2787,12 @@ function renderTrips() {
         const selected = state.selectedTrip?.id === t.id && state.selectedTrip?.source === t.source;
         const isRec = t.status === "recovered";
         const isSparse = t.quality === "sparse";
-        const isPhone = t.quality === "phone_fused";
+        const isPhone = t.quality === "phone_fused" || t.quality === "phone_only";
         const isEst = t.quality === "estimated";
         const isGap = isRec || isSparse;
         const tone = isGap ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
         const badgeCls = isGap ? "badge-warn" : isPhone ? "badge-accent" : t.source === "bluelink" ? "badge-ok" : "";
-        const badgeTxt = isRec ? "Poll Gap" : isSparse ? "Sparse" : isPhone ? "Phone GPS" : isEst ? "Est" : sourceName(t.source);
+        const badgeTxt = isRec ? "Poll Gap" : isSparse ? "Sparse" : t.quality === "phone_only" ? "Phone Only" : isPhone ? "Phone GPS" : isEst ? "Est" : sourceName(t.source);
         const fromTxt = priv ? "Hidden" : (t.start_name || "Start");
         const toTxt = priv ? "Hidden" : (t.end_name || "End");
         const metaParts = isRec
@@ -2968,7 +2980,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
   const isRec = j.status === "recovered";
   const isSparse = j.quality === "sparse";
   const isGap = isRec || isSparse;
-  const distSub = isRec ? "Poll gap" : isSparse ? "sparse poll" : j.quality === "phone_fused" ? "phone GPS + odo" : j.quality === "estimated" ? `${source} · est` : sourceName(source);
+  const distSub = isRec ? "Poll gap" : isSparse ? "sparse poll" : j.quality === "phone_only" ? "phone GPS only" : j.quality === "phone_fused" ? "phone GPS + odo" : j.quality === "estimated" ? `${source} · est` : sourceName(source);
   const tripMetric = (label, value, sub = "") => `
     <div class="trip-metric-tile">
       <div class="micro-label">${esc(label)}</div>
