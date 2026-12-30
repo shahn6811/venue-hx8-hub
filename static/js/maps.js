@@ -103,6 +103,7 @@ export function clearLocationMaps() {
     observers[key].disconnect();
     delete observers[key];
   }
+  document.querySelector(".trip-map-frame .no-gps-overlay")?.remove();
   for (const key of Object.keys(maps)) {
     const el = maps[key].getContainer();
     maps[key].remove();
@@ -430,8 +431,12 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
   stopPlayback();
   const version = ++routeVersion;
   const map = ensureMap("journey", "journeyMap");
-  if (!map) {
+  const removeNoGps = () => {
+    document.querySelector(".trip-map-frame .no-gps-overlay")?.remove();
     document.querySelector("#journeyMap .no-gps-overlay")?.remove();
+  };
+  if (!map) {
+    removeNoGps();
     return [];
   }
   const layer = layers.journey;
@@ -440,16 +445,17 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
   if (!pts || !pts.length) {
     delete lastViews.journey;
     if (onRouteReady) onRouteReady([], false, []);
-    const el = document.getElementById("journeyMap");
-    if (el) {
-      let notice = el.querySelector(".no-gps-overlay");
+    const mapEl = document.getElementById("journeyMap");
+    const host = mapEl?.closest(".trip-map-frame") || mapEl;
+    if (host) {
+      let notice = host.querySelector(".no-gps-overlay");
       if (!notice) {
         notice = document.createElement("div");
         notice.className = "no-gps-overlay";
-        el.appendChild(notice);
+        host.appendChild(notice);
       }
       const noGpsDesc = source === "bluelink"
-        ? "Hyundai India CCU pushed odometer telemetry without GPS for this trip. Only recorded vehicle positions are shown."
+        ? "Hyundai India CCU pushed odometer telemetry without GPS for this drive gap. No route coordinates were recorded."
         : "No start/end coordinates were entered for this manual or imported trip.";
       notice.innerHTML =
         `<div class="no-gps-ico">${icon("pin", 22)}</div>` +
@@ -459,7 +465,7 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
     setTimeout(() => map.invalidateSize(), 120);
     return [];
   }
-  document.querySelector("#journeyMap .no-gps-overlay")?.remove();
+  removeNoGps();
 
   let routePoints = pts.map((p) => [p.lat, p.lon]);
   let estimated = false;
