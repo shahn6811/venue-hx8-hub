@@ -598,9 +598,23 @@
 
         <!-- ==================== TAB: SMART INSIGHTS ==================== -->
         <section id="tab-smart" class="hidden space-y-4">
+          <div class="sm-plan-strip" role="navigation" aria-label="Planning tools">
+            <span class="micro-label">Plan &amp; Calc</span>
+            <button type="button" data-sm-jump="route" class="sm-plan-pill">A → B Route Planner</button>
+            <button type="button" data-sm-jump="planner" class="sm-plan-pill">Can I Make It?</button>
+            <button type="button" data-sm-jump="split" class="sm-plan-pill">Cost Split</button>
+            <button type="button" data-sm-jump="calc" class="sm-plan-pill">Trip Calculator</button>
+          </div>
+
           <div id="mergeSuggestBanner" class="hidden fuel-draft-banner p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <span id="mergeSuggestText" class="text-primary font-medium"></span>
-            <button id="applyQuickMergeBtn" type="button" class="btn btn-primary btn-sm">Merge Quick Stops (≤ 6m)</button>
+            <div class="space-y-0.5 min-w-0">
+              <div id="mergeSuggestText" class="text-primary font-medium"></div>
+              <div class="text-[11px] text-muted">Reversible anytime in Settings → Vehicle &amp; Alerts.</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="mergeDismissBtn" type="button" class="btn btn-sm btn-ghost">Dismiss</button>
+              <button id="applyQuickMergeBtn" type="button" class="btn btn-primary btn-sm">Merge Quick Stops</button>
+            </div>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -613,11 +627,10 @@
               <div id="smRealDte" class="hero-num text-[28px] text-primary">—</div>
               <div class="space-y-1.5 text-[11px] tabular-nums">
                 <div class="flex justify-between text-muted"><span>Real-World</span><span id="smRangeRealLbl">—</span></div>
-                <div class="range-bar-track"><div id="smRangeRealBar" class="range-bar-fill" style="width:0%;background:var(--ok)"></div></div>
+                <div class="range-bar-track"><div id="smRangeRealBar" class="range-bar-fill sm-bar-real" role="progressbar" aria-label="Real-world range" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div></div>
                 <div class="flex justify-between text-muted pt-1"><span>Hyundai MID</span><span id="smRangeMidLbl">—</span></div>
-                <div class="range-bar-track"><div id="smRangeMidBar" class="range-bar-fill" style="width:0%;background:var(--muted)"></div></div>
+                <div class="range-bar-track"><div id="smRangeMidBar" class="range-bar-fill sm-bar-mid" role="progressbar" aria-label="Hyundai MID range" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div></div>
               </div>
-              <div id="smMidDteSub" class="hidden">—</div>
             </div>
 
             <div class="card card-hover smart-hero-card is-indigo p-5 flex flex-col justify-between gap-2">
@@ -625,7 +638,9 @@
               <div>
                 <div id="smRefuelDays" class="hero-num text-[28px] text-primary">—</div>
                 <div id="smRefuelSub" class="text-xs text-muted mt-1.5 tabular-nums">—</div>
+                <div id="smRefuelEst" class="hidden text-[11px] text-secondary mt-1 tabular-nums"></div>
               </div>
+              <button id="smRefuelLogBtn" type="button" class="hidden btn btn-sm btn-primary w-fit">Log Fill-Up</button>
             </div>
 
             <div class="card card-hover smart-hero-card is-indigo p-5 flex flex-col justify-between gap-2">
@@ -657,13 +672,14 @@
                 <span id="smBudgetPct" class="badge badge-accent tabular-nums">—</span>
               </div>
               <div id="smBudgetVals" class="text-xs text-secondary tabular-nums font-medium">—</div>
-              <div class="budget-track">
-                <div id="smBudgetBar" class="budget-fill" style="width:0%"></div>
+              <div id="smBudgetTrackWrap" class="budget-track">
+                <div id="smBudgetBar" class="budget-fill" role="progressbar" aria-label="Monthly budget usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
                 <div id="smBudgetProjMarker" class="hidden budget-marker" style="left:0%" title="Projected month-end spend"></div>
               </div>
-              <div class="flex items-center justify-between text-[11.5px] text-muted tabular-nums">
+              <div id="smBudgetPace" class="hidden text-[11px] font-medium tabular-nums"></div>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted tabular-nums">
                 <span id="smBudgetProj">—</span>
-                <button id="openBudgetSettingsBtn" type="button" class="text-accent font-semibold hover:underline cursor-pointer">Set budget</button>
+                <button id="openBudgetSettingsBtn" type="button" class="text-accent font-semibold hover:underline cursor-pointer sm-budget-cta">Set budget</button>
               </div>
             </div>
 
@@ -675,19 +691,22 @@
               </div>
             </div>
 
-            <div class="card smart-hero-card is-indigo p-5 flex items-center justify-between gap-4">
-              <div class="min-w-0">
-                <h3 class="text-sm font-semibold text-primary">Efficiency Drift &amp; Score</h3>
-                <div id="smDriftVal" class="kpi-num text-xl text-primary mt-2">—</div>
-                <div id="smDriftSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
+            <div class="card smart-hero-card is-indigo p-5 space-y-2.5">
+              <div class="flex items-center justify-between gap-4">
+                <div class="min-w-0">
+                  <h3 class="text-sm font-semibold text-primary">Efficiency Drift &amp; Score</h3>
+                  <div id="smDriftVal" class="kpi-num text-xl text-primary mt-2">—</div>
+                  <div id="smDriftSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
+                </div>
+                <button id="smScoreBtn" type="button" class="sm-score-btn" aria-expanded="false" aria-controls="smScoreDetail" aria-label="Toggle driving score breakdown">
+                  <svg class="w-16 h-16 smart-score-ring" data-state="none" viewBox="0 0 64 64" aria-hidden="true">
+                    <circle cx="32" cy="32" r="26" fill="none" stroke="var(--ring-track)" stroke-width="5.5" />
+                    <circle id="smScoreRing" class="sm-score-arc" cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="163.36" stroke-dashoffset="163.36" />
+                  </svg>
+                  <span id="smScoreVal" class="absolute text-sm font-bold text-primary tabular-nums">—</span>
+                </button>
               </div>
-              <div class="relative w-16 h-16 shrink-0 flex items-center justify-center">
-                <svg class="w-16 h-16 smart-score-ring" data-state="none" viewBox="0 0 64 64" aria-hidden="true">
-                  <circle cx="32" cy="32" r="26" fill="none" stroke="var(--ring-track)" stroke-width="5.5" />
-                  <circle id="smScoreRing" cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="163.36" stroke-dashoffset="163.36" style="transition:stroke-dashoffset 420ms cubic-bezier(0.16,1,0.3,1)" />
-                </svg>
-                <span id="smScoreVal" class="absolute text-sm font-bold text-primary tabular-nums">—</span>
-              </div>
+              <div id="smScoreDetail" class="hidden card-subtle p-2.5 text-[11px] text-secondary tabular-nums"></div>
             </div>
           </div>
 
@@ -717,13 +736,17 @@
             <div class="smart-head-row flex-wrap gap-2">
               <div>
                 <h3 class="text-sm font-semibold text-primary">Pump &amp; Brand Mileage</h3>
-                <p class="text-[11px] text-muted">Matched to the tank you actually burned (prev. full fill) · pure cycles · ≥2 cycles for winner</p>
+                <p id="smPumpVerdict" class="text-[11px] text-muted">Matched to the previous full tank you actually burned · ≥2 pure cycles for winner</p>
               </div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <button id="smPumpModeBrand" type="button" class="btn btn-sm btn-primary">By Brand</button>
-                <button id="smPumpModePump" type="button" class="btn btn-sm">By Pump</button>
-                <button id="smPumpSortKml" type="button" class="btn btn-sm btn-primary">Best Mileage</button>
-                <button id="smPumpSortCost" type="button" class="btn btn-sm">Lowest Cost</button>
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="seg-group" role="group" aria-label="Group mileage by">
+                  <button id="smPumpModeBrand" type="button" class="subtab-btn active" aria-pressed="true">Brand</button>
+                  <button id="smPumpModePump" type="button" class="subtab-btn" aria-pressed="false">Pump</button>
+                </div>
+                <div class="seg-group" role="group" aria-label="Sort mileage by">
+                  <button id="smPumpSortKml" type="button" class="subtab-btn active" aria-pressed="true">Mileage</button>
+                  <button id="smPumpSortCost" type="button" class="subtab-btn" aria-pressed="false">Cost/km</button>
+                </div>
               </div>
             </div>
             <div class="overflow-x-auto">
@@ -736,9 +759,9 @@
 
           <details id="smHeatmapDetails" class="card smart-accordion overflow-hidden">
             <summary class="p-4 text-sm font-semibold text-primary cursor-pointer select-none">Driving Patterns (Hour &amp; Weekday Heatmaps)</summary>
-            <div class="p-4 pt-0 grid grid-cols-1 lg:grid-cols-2 gap-4 border-t" style="border-color:var(--border)">
-              <div class="pt-3 space-y-2.5"><div class="flex justify-between items-center"><h3 class="text-xs font-semibold text-muted uppercase">By Hour</h3><span id="smPeakHour" class="badge tabular-nums"></span></div><div class="h-[200px] relative"><canvas id="smHourChart"></canvas></div></div>
-              <div class="pt-3 space-y-2.5"><div class="flex justify-between items-center"><h3 class="text-xs font-semibold text-muted uppercase">By Weekday</h3><span id="smPeakDay" class="badge"></span></div><div class="h-[200px] relative"><canvas id="smDayChart"></canvas></div></div>
+            <div class="p-4 pt-0 grid grid-cols-1 lg:grid-cols-2 gap-4 border-t border-default">
+              <div class="pt-3 space-y-2.5"><div class="flex justify-between items-center"><h3 class="text-xs font-semibold text-muted uppercase">By Hour</h3><span id="smPeakHour" class="badge tabular-nums"></span></div><div class="h-[200px] relative"><canvas id="smHourChart" role="img" aria-label="Trips by hour of day bar chart"></canvas><div id="smHourEmpty" class="hidden sm-empty-chart">Log trips to see hourly driving patterns.</div></div></div>
+              <div class="pt-3 space-y-2.5"><div class="flex justify-between items-center"><h3 class="text-xs font-semibold text-muted uppercase">By Weekday</h3><span id="smPeakDay" class="badge"></span></div><div class="h-[200px] relative"><canvas id="smDayChart" role="img" aria-label="Distance by weekday bar chart"></canvas><div id="smDayEmpty" class="hidden sm-empty-chart">Log trips to see weekday distance patterns.</div></div></div>
             </div>
           </details>
 
@@ -753,14 +776,19 @@
             <div class="card p-5 space-y-3">
               <div class="fuel-chart-head">
                 <h3 class="text-sm font-semibold text-primary">Geofences / Saved Places</h3>
-                <span class="text-[11px] text-muted">Named parking labels</span>
+                <button id="gfUseCarBtn" type="button" class="btn btn-sm">Use Car GPS</button>
               </div>
               <div id="smGeofenceList" class="space-y-2 text-xs"></div>
-              <form id="geofenceForm" class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t text-xs" style="border-color:var(--border)">
-                <input id="gfName" required aria-label="Place name" placeholder="Home / Office" class="app-input" />
-                <input id="gfLat" type="number" step="any" aria-label="Latitude" placeholder="Lat (auto)" class="app-input tabular-nums" />
-                <input id="gfLon" type="number" step="any" aria-label="Longitude" placeholder="Lon (auto)" class="app-input tabular-nums" />
-                <button type="submit" class="btn btn-primary">+ Save</button>
+              <form id="geofenceForm" class="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-3 border-t border-default text-xs">
+                <input id="gfEditId" type="hidden" value="" />
+                <input id="gfName" required aria-label="Place name" placeholder="Home / Office" class="app-input sm:col-span-2" />
+                <input id="gfLat" type="number" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Lat (auto)" class="app-input tabular-nums" />
+                <input id="gfLon" type="number" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Lon (auto)" class="app-input tabular-nums" />
+                <input id="gfRadius" type="number" step="10" min="50" max="5000" value="250" aria-label="Radius in meters" placeholder="Radius (m)" class="app-input tabular-nums" />
+                <div class="flex gap-1.5 col-span-2 sm:col-span-1">
+                  <button id="gfSubmitBtn" type="submit" class="btn btn-primary flex-1">+ Save</button>
+                  <button id="gfCancelEditBtn" type="button" class="hidden btn btn-ghost btn-sm" aria-label="Cancel edit">Cancel</button>
+                </div>
               </form>
             </div>
           </div>
@@ -770,7 +798,7 @@
               <span class="text-sm font-semibold text-primary">Data Truth Matrix &amp; Sensor Limits</span>
               <span id="smLagBadge" class="badge badge-warn tabular-nums"></span>
             </summary>
-            <div class="overflow-x-auto border-t" style="border-color:var(--border)"><table class="data-table"><thead><tr><th>Metric</th><th>Source</th><th>Details</th></tr></thead><tbody id="smTruthBody"></tbody></table></div>
+            <div class="overflow-x-auto border-t border-default"><table class="data-table"><thead><tr><th>Metric</th><th>Source</th><th>Details</th></tr></thead><tbody id="smTruthBody"></tbody></table></div>
           </details>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1437,14 +1465,17 @@
               <div class="flex flex-wrap justify-between items-center gap-2">
                 <div>
                   <h3 class="text-sm font-semibold text-primary">Multi-Mode Trip &amp; Fuel Calculator</h3>
-                  <p class="text-[11px] text-muted">Estimate cost, fuel, range, or consumption</p>
+                  <p id="calcHint" class="text-[11px] text-muted">Estimate cost, fuel, range, or consumption</p>
                 </div>
-                <select id="calcMode" aria-label="Calculator mode" class="app-input" style="width:auto;padding:4px 10px;font-size:11.5px">
-                  <option value="cost">Trip Cost (₹)</option>
-                  <option value="fuel">Fuel Needed (L)</option>
-                  <option value="range">Range Possible (km)</option>
-                  <option value="econ">Avg Consumption</option>
-                </select>
+                <div class="flex items-center gap-1.5">
+                  <button id="calcUseAvgBtn" type="button" class="btn btn-sm">Use My Avg</button>
+                  <select id="calcMode" aria-label="Calculator mode" class="app-input calc-mode-select">
+                    <option value="cost">Trip Cost (₹)</option>
+                    <option value="fuel">Fuel Needed (L)</option>
+                    <option value="range">Range Possible (km)</option>
+                    <option value="econ">Avg Consumption</option>
+                  </select>
+                </div>
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 <div><label for="calcDist" id="calcDistLbl" class="text-[10.5px] text-muted block mb-1">Distance</label><input id="calcDist" type="number" min="0" value="250" class="app-input tabular-nums" /></div>
@@ -1629,14 +1660,16 @@
                   <h3 class="text-sm font-semibold text-primary">A → B Route Planner &amp; Stations on Route</h3>
                   <p class="text-[11px] text-muted">Free OpenStreetMap driving route with ETA, real-world fuel needed, ₹ cost &amp; highway pumps ($0).</p>
                 </div>
-                <span class="badge badge-ok">FREE · NO PRO PAYWALL</span>
+                <span class="badge">OSM · OSRM</span>
               </div>
-              <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end">
-                <div><label for="rpOrigin" class="text-[10.5px] text-muted">From (blank = Car GPS)</label><input id="rpOrigin" placeholder="Last vehicle fix" class="app-input" /></div>
-                <div><label for="rpDest" class="text-[10.5px] text-muted">Destination *</label><input id="rpDest" placeholder="e.g. Lonavala / Goa / Pune" class="app-input" /></div>
-                <label class="flex items-center gap-1.5 text-primary pb-2 cursor-pointer"><input id="rpRoundTrip" type="checkbox" /><span>Round trip</span></label>
-                <button id="runRoutePlanBtn" type="button" class="btn btn-primary btn-sm">Find Route &amp; Pumps</button>
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs items-end">
+                <div class="sm:col-span-4"><label for="rpOrigin" class="text-[10.5px] text-muted">From (blank = Car GPS)</label><input id="rpOrigin" placeholder="Last vehicle fix" class="app-input" /></div>
+                <div class="sm:col-span-1 flex justify-center"><button id="rpSwapBtn" type="button" class="btn btn-sm w-full sm:w-auto" aria-label="Swap origin and destination" title="Swap origin & destination">⇄</button></div>
+                <div class="sm:col-span-3"><label for="rpDest" class="text-[10.5px] text-muted">Destination *</label><input id="rpDest" placeholder="e.g. Lonavala / Goa / Pune" class="app-input" /></div>
+                <label class="sm:col-span-2 flex items-center gap-1.5 text-primary pb-2 cursor-pointer"><input id="rpRoundTrip" type="checkbox" /><span>Round trip</span></label>
+                <button id="runRoutePlanBtn" type="button" class="sm:col-span-2 btn btn-primary btn-sm">Find Route &amp; Pumps</button>
               </div>
+              <div id="rpRecentBar" class="hidden rp-recent-bar" aria-label="Recent route destinations"></div>
               <div id="routePlanResult" class="space-y-2"></div>
             </div>
 
@@ -2289,7 +2322,7 @@ BLUELINK_PIN=your_pin</pre>
           <div><label for="setDustAlert" class="text-muted block mb-1">Fine Dust (30–500)</label><input id="setDustAlert" type="number" min="30" max="500" class="app-input tabular-nums" /><span class="settings-hint">Cabin PM2.5 warning level</span></div>
           <div><label for="setMergeStop" class="text-muted block mb-1">Merge Stops ≤ (0–15 m)</label><input id="setMergeStop" type="number" min="0" max="15" class="app-input tabular-nums" /><span class="settings-hint">Combines quick locked stops</span></div>
           <div class="settings-section-hdr">Budget &amp; Business Mileage</div>
-          <div><label for="setBudget" class="text-muted block mb-1">Monthly Budget ₹ (0–500k)</label><input id="setBudget" type="number" min="0" max="500000" step="100" class="app-input tabular-nums" /></div>
+          <div><label for="setBudget" class="text-muted block mb-1">Monthly Budget ₹ (0–500k)</label><input id="setBudget" type="number" min="0" max="500000" step="100" class="app-input tabular-nums" /><div class="budget-preset-row"><button type="button" data-budget-preset="5000" class="btn btn-sm">₹5k</button><button type="button" data-budget-preset="8000" class="btn btn-sm">₹8k</button><button type="button" data-budget-preset="12000" class="btn btn-sm">₹12k</button></div></div>
           <div><label for="setWorkRate" class="text-muted block mb-1">Work Rate ₹/km (0–200)</label><input id="setWorkRate" type="number" min="0" max="200" step="0.5" class="app-input tabular-nums" /></div>
           <div class="col-span-2 settings-toggle-row"><label for="setTrackWork" class="flex items-center gap-2 cursor-pointer text-primary"><input id="setTrackWork" type="checkbox" /><span>Track business mileage</span></label><button id="unitToggleBtn" type="button" class="btn btn-sm tabular-nums">Units: km</button></div>
           <div class="col-span-2 settings-toggle-row"><label for="setQuietHours" class="flex items-center gap-2 cursor-pointer text-primary"><input id="setQuietHours" type="checkbox" checked /><span>Alert quiet hours (22:00–07:00)</span></label><button id="testNotifyBtn" type="button" class="btn btn-sm">Send Test Alert</button></div>

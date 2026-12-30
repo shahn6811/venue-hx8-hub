@@ -7,7 +7,7 @@ import { onlineMaps, clearLocationMaps, formatPlaybackLabel, invalidateMap, rece
 import { loadAndRenderTimeline } from "./timeline.js";
 import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
-import { renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
+import { abortFeaturesRequests, clearPrivacyFeatureOutputs, openFeaturesSubTab, renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
 import { renderGuidePage, wireGuideEvents } from "./guide.js";
 import {
   applyVehicleAccent,
@@ -163,6 +163,32 @@ function wakeBlocked() {
 const RING_CIRC = 2 * Math.PI * 7.5;       // poll progress ring r=7.5
 const BATT_CIRC = 2 * Math.PI * 25;        // 12V battery arc r=25
 const SCORE_CIRC = 2 * Math.PI * 26;       // driving score ring r=26
+let smPumpMode = "brand";
+let smPumpSort = "kml";
+let smPumpBound = false;
+let smRenderPumpFn = null;
+let smMergeDismissed = false;
+let smEditingGfId = null;
+
+function jumpToFuelFilter(query) {
+  if (!query || isPrivacyMode()) return;
+  switchTab("fuel");
+  switchFuelSub("log");
+  if ($("fuelSearchInput")) $("fuelSearchInput").value = query;
+  renderFuel();
+  $("fuelSearchInput")?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+}
+
+function resetGeofenceForm() {
+  smEditingGfId = null;
+  if ($("gfEditId")) $("gfEditId").value = "";
+  if ($("gfName")) $("gfName").value = "";
+  if ($("gfLat")) $("gfLat").value = "";
+  if ($("gfLon")) $("gfLon").value = "";
+  if ($("gfRadius")) $("gfRadius").value = "250";
+  if ($("gfSubmitBtn")) $("gfSubmitBtn").textContent = "+ Save";
+  $("gfCancelEditBtn")?.classList.add("hidden");
+}
 
 function showToast(msg, type = "info", opts = {}) {
   shellShowToast(msg, type, { mask: isPrivacyMode() ? maskText : null, ...opts });
@@ -1443,21 +1469,33 @@ function renderSmart() {
   const isBluelink = sm.is_bluelink_vehicle !== false;
   const priv = isPrivacyMode();
   const merges = sm.merge_suggestions || [];
-  $("mergeSuggestBanner").classList.toggle("hidden", !merges.length);
-  if (merges.length) $("mergeSuggestText").textContent = `Detected ${merges.length} short-stop trip split(s) (${merges[0].gap_min}m gap → ${fmtDist(merges[0].combined_km, 1)}).`;
+  $("mergeSuggestBanner")?.classList.toggle("hidden", !merges.length || smMergeDismissed);
+  if (merges.length) {
+    const recGap = Math.max(6, Math.min(15, Math.ceil(Number(merges[0].gap_min || 6))));
+    $("mergeSuggestText").textContent = `Detected ${merges.length} short-stop trip split(s) (${merges[0].gap_min}m gap → ${fmtDist(merges[0].combined_km, 1)}).`;
+    if ($("applyQuickMergeBtn")) {
+      $("applyQuickMergeBtn").dataset.gapMin = String(recGap);
+      $("applyQuickMergeBtn").textContent = `Merge Stops (≤ ${recGap}m)`;
+    }
+  }
 
   const rc = sm.range_comparison || {};
   $("smRealDte").textContent = !isBluelink ? "N/A" : (rc.real_world_dte_km != null ? fmtDist(rc.real_world_dte_km, 0) : "—");
-  $("smMidDteSub").textContent = !isBluelink
-    ? "Primary Bluelink vehicle only"
-    : rc.delta_km != null
-      ? `Hyundai MID: ${fmtDist(rc.mid_dte_km, 0)} (${rc.delta_km > 0 ? "+" : rc.delta_km < 0 ? "-" : ""}${fmtDist(Math.abs(rc.delta_km), 0)})`
-      : `Hyundai MID: ${fmtDist(rc.mid_dte_km, 0)}`;
   const maxR = Math.max(rc.real_world_dte_km || 0, rc.mid_dte_km || 0, 1);
+  const realPct = isBluelink ? Math.round(Math.min(100, ((rc.real_world_dte_km || 0) / maxR) * 100)) : 0;
+  const midPct = isBluelink ? Math.round(Math.min(100, ((rc.mid_dte_km || 0) / maxR) * 100)) : 0;
   if ($("smRangeRealLbl")) $("smRangeRealLbl").textContent = isBluelink ? fmtDist(rc.real_world_dte_km, 0) : "Bluelink only";
   if ($("smRangeMidLbl")) $("smRangeMidLbl").textContent = isBluelink ? fmtDist(rc.mid_dte_km, 0) : "Bluelink only";
-  if ($("smRangeRealBar")) $("smRangeRealBar").style.width = `${isBluelink ? Math.min(100, ((rc.real_world_dte_km || 0) / maxR) * 100) : 0}%`;
-  if ($("smRangeMidBar")) $("smRangeMidBar").style.width = `${isBluelink ? Math.min(100, ((rc.mid_dte_km || 0) / maxR) * 100) : 0}%`;
+  if ($("smRangeRealBar")) {
+    $("smRangeRealBar").style.width = `${realPct}%`;
+    $("smRangeRealBar").setAttribute("aria-valuenow", String(realPct));
+    $("smRangeRealBar").setAttribute("aria-valuetext", isBluelink ? fmtDist(rc.real_world_dte_km, 0) : "Unavailable");
+  }
+  if ($("smRangeMidBar")) {
+    $("smRangeMidBar").style.width = `${midPct}%`;
+    $("smRangeMidBar").setAttribute("aria-valuenow", String(midPct));
+    $("smRangeMidBar").setAttribute("aria-valuetext", isBluelink ? fmtDist(rc.mid_dte_km, 0) : "Unavailable");
+  }
   const gapBadge = $("smRangeGapBadge");
   if (gapBadge) {
     if (!isBluelink) {
@@ -1487,6 +1525,16 @@ function renderSmart() {
       : rc.predicted_refuel_date
         ? `Reserve by ${rc.predicted_refuel_date} · ${fmtDist(sm.avg_km_per_day, 1)}/d${sm.velocity_basis_days ? ` (${sm.velocity_basis_days}d basis)` : ""}`
         : "Need ≥3d odometer history";
+  const tankCap = Number(state.data?.settings?.tank_capacity_l || 45);
+  const fuelPctNow = state.data?.latest?.fuel_level_pct;
+  const lastPrice = Number(state.data?.fuelio?.stats?.last_price_l || 0);
+  const needFillL = isBluelink && fuelPctNow != null ? Math.max(0, tankCap * (1 - Number(fuelPctNow) / 100)) : 0;
+  if ($("smRefuelEst")) {
+    const showEst = isBluelink && needFillL >= 2 && lastPrice > 0;
+    $("smRefuelEst").classList.toggle("hidden", !showEst);
+    if (showEst) $("smRefuelEst").textContent = `~${fmtVol(needFillL, 1)} to full ≈ ${fmtINR(needFillL * lastPrice)} at ${fmtPricePerVol(lastPrice)}`;
+  }
+  $("smRefuelLogBtn")?.classList.toggle("hidden", !(isBluelink && dtr != null && dtr <= 2));
 
   const pk = sm.parking;
   $("smParkState").textContent = !isBluelink ? "Bluelink only" : pk ? (pk.geofence && !priv ? `At ${pk.geofence}` : pk.is_parked ? "Parked" : "Moving") : "No GPS";
@@ -1526,11 +1574,29 @@ function renderSmart() {
   $("smBudgetVals").textContent = hasLimit
     ? `${fmtINR(bg.spent_inr)} / ${fmtINR(bg.budget_inr)}`
     : `${fmtINR(bg.spent_inr ?? 0)} spent this month · No budget set`;
-  $("smBudgetBar").style.width = `${hasLimit ? Math.min(100, bg.used_pct || 0) : 0}%`;
+  $("smBudgetTrackWrap")?.classList.toggle("hidden", !hasLimit);
+  const bgPct = hasLimit ? Math.round(Math.min(100, bg.used_pct || 0)) : 0;
+  $("smBudgetBar").style.width = `${bgPct}%`;
   $("smBudgetBar").style.background = bg.used_pct >= 100 ? "var(--danger)" : bg.used_pct >= 80 ? "var(--warn)" : "";
+  $("smBudgetBar").setAttribute("aria-valuenow", String(bgPct));
+  $("smBudgetBar").setAttribute("aria-valuetext", hasLimit ? `${bg.used_pct ?? 0}% of ${fmtINR(bg.budget_inr)}` : "No budget set");
   const overProj = hasLimit && Number(bg.projected_inr || 0) > Number(bg.budget_inr);
-  $("smBudgetProj").textContent = bg.projected_inr == null ? "Early month — projecting after day 5" : `Projected: ${fmtINR(bg.projected_inr)}${bg.early_month ? " (early est.)" : ""}${overProj ? " (over budget)" : ""}`;
+  if ($("smBudgetPace")) {
+    const showPace = hasLimit && bg.projected_inr != null;
+    $("smBudgetPace").classList.toggle("hidden", !showPace);
+    if (showPace) {
+      const delta = Number(bg.projected_inr) - Number(bg.budget_inr);
+      $("smBudgetPace").textContent = delta > 0 ? `${fmtINR(delta)} over pace at current spend rate` : `On track · ${fmtINR(Math.abs(delta))} under pace`;
+      $("smBudgetPace").className = `text-[11px] font-medium tabular-nums ${delta > 0 ? "text-danger" : "text-ok"}`;
+    }
+  }
+  $("smBudgetProj").textContent = !hasLimit
+    ? "Set a monthly cap to track pace & alerts"
+    : bg.projected_inr == null
+      ? "Early month — projecting after day 5"
+      : `Projected: ${fmtINR(bg.projected_inr)}${bg.early_month ? " (early est.)" : ""}${overProj ? " (over budget)" : ""}`;
   $("smBudgetProj").className = overProj ? "text-danger font-medium" : "";
+  if ($("openBudgetSettingsBtn")) $("openBudgetSettingsBtn").textContent = hasLimit ? "Edit budget" : "Set Monthly Budget";
   const projMarker = $("smBudgetProjMarker");
   if (projMarker) {
     if (hasLimit && bg.projected_inr > 0) {
@@ -1559,13 +1625,19 @@ function renderSmart() {
     ? `vs ${fmtEcon(dr.baseline_kml)}${dr.baseline_includes_recent ? " (incl. recent)" : ""} · ${dr.status === "city_traffic_drag" ? "city traffic drag" : dr.status}${dr.avg_speed_kmh != null ? " (" + fmtSpeed(dr.avg_speed_kmh) + " avg)" : ""}`
     : "Need ≥ 3 full cycles";
   const score = sm.driving_score_avg;
-  if ($("smScoreVal")) { $("smScoreVal").textContent = score != null ? `${score}` : "—"; if (sm.driving_score_trips) $("smScoreVal").title = `Average across ${sm.driving_score_trips} trip(s) ≥1 km`; }
+  const scoreBand = score == null ? "No trips ≥1 km yet" : score >= 80 ? "Efficient" : score >= 60 ? "Balanced" : "Heavy / stop-go";
+  if ($("smScoreVal")) $("smScoreVal").textContent = score != null ? `${score}` : "—";
+  if ($("smScoreDetail")) {
+    $("smScoreDetail").textContent = score == null
+      ? "Log timed trips ≥1 km to compute your driving score."
+      : `Band: ${scoreBand} · Avg across ${sm.driving_score_trips || 0} trip(s) ≥1 km${dr ? ` · Recent drift ${dr.delta_pct > 0 ? "+" : ""}${dr.delta_pct}% vs baseline` : ""}`;
+  }
   const sRing = $("smScoreRing");
   if (sRing) {
     const sp = score != null ? Math.max(0, Math.min(100, score)) : 0;
     const scoreState = score == null ? "none" : sp >= 80 ? "ok" : sp >= 60 ? "accent" : "warn";
     sRing.setAttribute("stroke-dashoffset", String((SCORE_CIRC * (1 - sp / 100)).toFixed(2)));
-    sRing.setAttribute("stroke", scoreState === "ok" ? "var(--ok)" : scoreState === "accent" ? "var(--accent)" : scoreState === "warn" ? "var(--warn)" : "var(--ring-track)");
+    sRing.setAttribute("stroke", scoreState === "ok" ? "var(--ok)" : scoreState === "accent" ? "var(--accent-text)" : scoreState === "warn" ? "var(--warn)" : "var(--ring-track)");
     if (sRing.parentElement) sRing.parentElement.dataset.state = scoreState;
   }
 
@@ -1595,7 +1667,7 @@ function renderSmart() {
 
   const rank = sm.station_ranking || [];
   $("smStationRank").innerHTML = rank.length ? rank.map((s, i) => `
-    <div class="smart-rank-row ${i === 0 ? "is-top" : ""}">
+    <div class="smart-rank-row ${i === 0 ? "is-top" : ""} ${priv ? "" : "sm-row-link"}" ${priv ? "" : `role="button" tabindex="0" data-sm-fuel-q="${esc(s.name)}" aria-label="Filter fuel log by ${esc(s.name)}"`}>
       <div class="flex items-center gap-2 min-w-0">
         <span class="badge ${i === 0 ? "badge-ok" : ""} tabular-nums">#${i + 1}</span>
         <span class="truncate font-medium text-primary">${esc(maskStation(s.name))}</span>
@@ -1604,72 +1676,112 @@ function renderSmart() {
       </div>
       <span class="font-semibold tabular-nums text-ok shrink-0">${fmtPricePerVol(s.last_price_l)}${s.burned_avg_kml != null ? ` · ${fmtEcon(s.burned_avg_kml)}` : ""}</span>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No priced stations logged yet.</div>';
+  $("smStationRank").querySelectorAll("[data-sm-fuel-q]").forEach((el) => {
+    el.onclick = () => jumpToFuelFilter(el.dataset.smFuelQ);
+    el.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); jumpToFuelFilter(el.dataset.smFuelQ); } };
+  });
 
   // Pump & Brand Mileage Ranking (physics-correct: credits fuel actually burned)
   const renderPumpBrandTable = () => {
     const tbody = $("smPumpBrandBody");
     if (!tbody) return;
-    const mode = window.__smPumpMode || "brand";
-    const sortBy = window.__smPumpSort || "kml";
-    $("smPumpModeBrand")?.classList.toggle("btn-primary", mode === "brand");
-    $("smPumpModePump")?.classList.toggle("btn-primary", mode === "pump");
-    $("smPumpSortKml")?.classList.toggle("btn-primary", sortBy === "kml");
-    $("smPumpSortCost")?.classList.toggle("btn-primary", sortBy === "cost");
+    const setSeg = (id, active) => {
+      const el = $(id);
+      if (!el) return;
+      el.classList.toggle("active", active);
+      el.setAttribute("aria-pressed", String(active));
+    };
+    setSeg("smPumpModeBrand", smPumpMode === "brand");
+    setSeg("smPumpModePump", smPumpMode === "pump");
+    setSeg("smPumpSortKml", smPumpSort === "kml");
+    setSeg("smPumpSortCost", smPumpSort === "cost");
     const isImp = state.unit === "imperial";
-    if ($("smPumpNameCol")) $("smPumpNameCol").textContent = mode === "brand" ? "Brand" : "Pump & Grade";
+    if ($("smPumpNameCol")) $("smPumpNameCol").textContent = smPumpMode === "brand" ? "Brand" : "Pump & Grade";
     if ($("smPumpPriceCol")) $("smPumpPriceCol").textContent = isImp ? "Avg ₹/gal" : "Avg ₹/L";
     if ($("smPumpEconCol")) $("smPumpEconCol").textContent = isImp ? "Avg mpg" : "Avg km/L";
     if ($("smPumpCostCol")) $("smPumpCostCol").textContent = isImp ? "Cost / mi" : "Cost / km";
-    const src = (mode === "brand" ? (sm.brand_comparison || []) : (sm.pump_mileage_ranking || [])).slice();
-    src.sort((a, b) => sortBy === "cost"
+    const src = (smPumpMode === "brand" ? (sm.brand_comparison || []) : (sm.pump_mileage_ranking || [])).slice();
+    src.sort((a, b) => smPumpSort === "cost"
       ? (a.cost_per_km == null) - (b.cost_per_km == null) || ((a.cost_per_km ?? 9999) - (b.cost_per_km ?? 9999)) || (b.fills - a.fills)
       : (a.avg_kml == null) - (b.avg_kml == null) || ((b.avg_kml ?? 0) - (a.avg_kml ?? 0)) || ((a.cost_per_km ?? 9999) - (b.cost_per_km ?? 9999)));
+    const winner = src.find((r) => (smPumpSort === "cost" ? r.cost_status : r.sample_status) === "winner");
+    const hasTie = src.some((r) => (smPumpSort === "cost" ? r.cost_status : r.sample_status) === "tie");
+    if ($("smPumpVerdict")) {
+      $("smPumpVerdict").textContent = winner
+        ? `${smPumpSort === "cost" ? "Lowest ₹/km" : "Best real mileage"}: ${smPumpMode === "brand" ? winner.brand : maskStation(winner.name)} (${smPumpSort === "cost" ? fmtCostPerDist(winner.cost_per_km) : fmtEcon(winner.avg_kml)})`
+        : hasTie
+          ? "Top options are tied within ±3% · ≥2 pure cycles for winner"
+          : "Matched to the previous full tank you actually burned · ≥2 pure cycles for winner";
+    }
     tbody.innerHTML = src.length ? src.map((r) => {
-      const statusKey = sortBy === "cost" ? r.cost_status : r.sample_status;
+      const statusKey = smPumpSort === "cost" ? r.cost_status : r.sample_status;
       const badge = statusKey === "winner"
-        ? `<span class="badge badge-ok">${sortBy === "cost" ? "Lowest ₹" : "Best"}</span>`
+        ? `<span class="badge badge-ok">${smPumpSort === "cost" ? "Lowest ₹" : "Best"}</span>`
         : statusKey === "tie"
           ? '<span class="badge badge-accent">Tie ±3%</span>'
           : statusKey === "insufficient"
             ? `<span class="badge">Need ≥2 (${r.cycles_measured || 0})</span>`
             : "";
-      const title = mode === "brand"
+      const title = smPumpMode === "brand"
         ? `${esc(r.brand)}`
         : `${esc(maskStation(r.name))} <span class="text-muted">(${esc(r.brand)} · ${esc(r.fuel_type)})</span>`;
       const cycTxt = `${r.cycles_measured || 0} pure${r.mixed_cycles ? ` · ${r.mixed_cycles} mix` : ""}`;
-      return `<tr>
+      const filterQ = smPumpMode === "brand" ? r.brand : r.name;
+      return `<tr class="${priv ? "" : "sm-row-link"}" ${priv ? "" : `data-sm-fuel-q="${esc(filterQ)}" tabindex="0"`}>
         <td class="font-semibold text-primary"><span class="flex flex-wrap items-center gap-1.5">${title}${badge}</span></td>
         <td class="num whitespace-nowrap">${cycTxt}</td>
         <td class="num whitespace-nowrap">${r.avg_price_l != null ? fmtPricePerVol(r.avg_price_l) : "—"}</td>
-        <td class="num font-semibold whitespace-nowrap ${statusKey === "winner" && sortBy === "kml" ? "text-ok" : ""}">${r.avg_kml != null ? fmtEcon(r.avg_kml) : "—"}</td>
-        <td class="num whitespace-nowrap ${statusKey === "winner" && sortBy === "cost" ? "text-ok" : ""}">${r.cost_per_km != null ? fmtCostPerDist(r.cost_per_km) : "—"}</td>
+        <td class="num font-semibold whitespace-nowrap ${statusKey === "winner" && smPumpSort === "kml" ? "text-ok" : ""}">${r.avg_kml != null ? fmtEcon(r.avg_kml) : "—"}</td>
+        <td class="num whitespace-nowrap ${statusKey === "winner" && smPumpSort === "cost" ? "text-ok" : ""}">${r.cost_per_km != null ? fmtCostPerDist(r.cost_per_km) : "—"}</td>
       </tr>`;
     }).join("") : '<tr><td colspan="5" class="text-center text-muted py-4">Log ≥2 full tanks with station names to compare pump &amp; brand mileage.</td></tr>';
+    tbody.querySelectorAll("[data-sm-fuel-q]").forEach((el) => {
+      el.onclick = () => jumpToFuelFilter(el.dataset.smFuelQ);
+      el.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); jumpToFuelFilter(el.dataset.smFuelQ); } };
+    });
   };
-  if (!window.__smPumpBound) {
-    window.__smPumpBound = true;
-    const bind = (id, fn) => $(id)?.addEventListener("click", () => { fn(); window.__renderPumpBrandTable?.(); });
-    bind("smPumpModeBrand", () => { window.__smPumpMode = "brand"; });
-    bind("smPumpModePump", () => { window.__smPumpMode = "pump"; });
-    bind("smPumpSortKml", () => { window.__smPumpSort = "kml"; });
-    bind("smPumpSortCost", () => { window.__smPumpSort = "cost"; });
+  if (!smPumpBound) {
+    smPumpBound = true;
+    const bind = (id, fn) => $(id)?.addEventListener("click", () => { fn(); smRenderPumpFn?.(); });
+    bind("smPumpModeBrand", () => { smPumpMode = "brand"; });
+    bind("smPumpModePump", () => { smPumpMode = "pump"; });
+    bind("smPumpSortKml", () => { smPumpSort = "kml"; });
+    bind("smPumpSortCost", () => { smPumpSort = "cost"; });
   }
-  window.__renderPumpBrandTable = renderPumpBrandTable;
+  smRenderPumpFn = renderPumpBrandTable;
   renderPumpBrandTable();
 
   const svcs = sm.service_forecasts || [];
   $("smServiceForecasts").innerHTML = svcs.length ? svcs.map((m) => `
-    <div class="smart-item-row">
+    <div class="smart-item-row sm-row-link" role="button" tabindex="0" data-sm-go-tab="health">
       <div class="min-w-0"><div class="font-medium text-primary truncate">${esc(m.item_name)}</div><div class="text-[11px] text-muted tabular-nums">${fmtDist(m.remaining_km, 0)} remaining</div></div>
       <div class="text-right tabular-nums shrink-0"><div class="text-primary font-semibold">${esc(m.est_due_date || "—")}</div><div class="text-[11px] text-muted">${m.est_days_left != null ? "~" + m.est_days_left + "d" : ""}</div></div>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No active service schedules yet.</div>';
+  $("smServiceForecasts").querySelectorAll("[data-sm-go-tab]").forEach((el) => {
+    el.onclick = () => switchTab(el.dataset.smGoTab);
+    el.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); switchTab(el.dataset.smGoTab); } };
+  });
 
   const gfs = priv ? [] : state.data.geofences || [];
   $("smGeofenceList").innerHTML = priv
     ? '<div class="text-muted py-2">Hidden in Privacy Mode.</div>'
     : gfs.length
-      ? gfs.map((g) => `<div class="smart-item-row"><span class="text-primary font-medium truncate">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger shrink-0">Delete</button></div>`).join("")
+      ? gfs.map((g) => `<div class="smart-item-row"><span class="text-primary font-medium truncate">${esc(g.name)} <span class="text-muted font-normal">(${g.radius_m}m)</span></span><div class="sm-gf-actions"><button type="button" data-edit-gf="${g.id}" class="btn btn-sm btn-ghost">Edit</button><button type="button" data-del-gf="${g.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button></div></div>`).join("")
       : '<div class="text-muted py-2">No saved places yet.</div>';
+  $("smGeofenceList").querySelectorAll("[data-edit-gf]").forEach((b) => b.onclick = () => {
+    if (demoMode) return showToast("Exit Demo Mode to edit saved places.", "info");
+    const gf = gfs.find((x) => String(x.id) === String(b.dataset.editGf));
+    if (!gf) return;
+    smEditingGfId = gf.id;
+    if ($("gfEditId")) $("gfEditId").value = String(gf.id);
+    if ($("gfName")) $("gfName").value = gf.name || "";
+    if ($("gfLat")) $("gfLat").value = gf.lat != null ? String(gf.lat) : "";
+    if ($("gfLon")) $("gfLon").value = gf.lon != null ? String(gf.lon) : "";
+    if ($("gfRadius")) $("gfRadius").value = String(gf.radius_m || 250);
+    if ($("gfSubmitBtn")) $("gfSubmitBtn").textContent = "Save";
+    $("gfCancelEditBtn")?.classList.remove("hidden");
+    $("gfName")?.focus();
+  });
   $("smGeofenceList").querySelectorAll("[data-del-gf]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit saved places.", "info");
     if (!await confirmDialog({ title: "Remove saved place?", body: "This geofence will be moved to Trash and can be restored.", confirmText: "Remove", destructive: true })) return;
@@ -1709,8 +1821,16 @@ function renderSmart() {
 function renderSmartHeatmaps(sm) {
   if (!sm?.heatmap) return;
   const pal = getChartPalette();
-  renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: pal.accent, borderRadius: 4 }], false, false, { y: " trips" });
-  renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: pal.ok, borderRadius: 5 }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
+  const totalHourTrips = (sm.heatmap.by_hour || []).reduce((s, h) => s + Number(h.trips || 0), 0);
+  const totalDayDist = (sm.heatmap.by_day || []).reduce((s, d) => s + Number(d.distance_km || 0), 0);
+  $("smHourEmpty")?.classList.toggle("hidden", totalHourTrips > 0);
+  $("smDayEmpty")?.classList.toggle("hidden", totalDayDist > 0);
+  if (totalHourTrips > 0) {
+    renderBarChart("smHour", "smHourChart", sm.heatmap.by_hour.map((h) => String(h.hour).padStart(2, "0")), [{ label: "Trips", data: sm.heatmap.by_hour.map((h) => h.trips), backgroundColor: pal.accent, borderRadius: 4 }], false, false, { y: " trips" });
+  }
+  if (totalDayDist > 0) {
+    renderBarChart("smDay", "smDayChart", sm.heatmap.by_day.map((d) => d.day), [{ label: state.unit === "imperial" ? "mi" : "km", data: sm.heatmap.by_day.map((d) => state.unit === "imperial" ? Number((d.distance_km * 0.621371).toFixed(1)) : d.distance_km), backgroundColor: pal.ok, borderRadius: 5 }], false, false, { y: state.unit === "imperial" ? " mi" : " km" });
+  }
 }
 
 function renderFuel() {
@@ -3742,7 +3862,7 @@ function dismissOnboarding() {
   try { localStorage.setItem("venue_onboarded", "1"); } catch {}
 }
 
-function openSettingsModal() {
+function openSettingsModal(opts = {}) {
   const s = state.data?.settings; if (!s) return;
   $("setParkedInt").value = s.parked_interval_s ?? 180;
   $("setDrivingInt").value = s.driving_interval_s; $("setIdleInt").value = s.idle_interval_s; $("setSleepInt").value = s.sleep_interval_s;
@@ -3771,7 +3891,7 @@ function openSettingsModal() {
   $("signOutBtn")?.classList.toggle("hidden", !canSignOut);
   $("revokeAllBtn")?.classList.toggle("hidden", !canSignOut);
   renderVehicleSwatches();
-  switchSettingsTab("sync");
+  switchSettingsTab(opts?.tab || "sync");
   updateSettingsDirty();
   openOverlay("settingsModal", { focusEl: $("closeSettingsBtn"), dirtyForms: ["settingsForm"] });
 }
@@ -4103,7 +4223,7 @@ function wireEvents() {
     const next = !isPrivacyMode();
     setPrivacyMode(next);
     closeQueue();
-    if (next) { forgetPack(); clearParkGeoCache(); }
+    if (next) { forgetPack(); clearParkGeoCache(); abortFeaturesRequests(); clearPrivacyFeatureOutputs(); }
     $("homePreview").close();
     clearLocationMaps();
     currentRoutePoints = [];
@@ -4132,6 +4252,8 @@ function wireEvents() {
   window.addEventListener("storage", event => {
     if (event.key === "venue_privacy") {
       closeQueue();
+      abortFeaturesRequests();
+      clearPrivacyFeatureOutputs();
       $("homePreview").close();
       clearLocationMaps();
       currentRoutePoints = [];
@@ -4207,6 +4329,7 @@ function wireEvents() {
     if (vehicle !== state.vehicleId && dirty &&
         !await confirmDialog({ title: "Switch vehicles?", body: "Unfinished form entries will be discarded when switching vehicles.", confirmText: "Switch & Discard", destructive: true })) return;
     if (!$("wakeConfirmModal").classList.contains("hidden")) closeWake();
+    abortFeaturesRequests();
     pendingSelection = {vehicle,period};
     $("tab-overview").setAttribute("aria-busy","true");
     updateCountdowns();
@@ -4403,16 +4526,56 @@ function wireEvents() {
   };
 
   $("viewActiveJourneyBtn").onclick = () => { const aj = state.data?.analytics?.active_journey; if (aj && connectedVehicle()) { switchTab("journeys"); loadTripDetail(aj.id, "bluelink"); } };
+  document.querySelectorAll("[data-sm-jump]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.smJump;
+      if (target === "calc") {
+        switchTab("reports");
+        setTimeout(() => $("calcMode")?.scrollIntoView?.({ behavior: "smooth", block: "center" }), 60);
+      } else {
+        openFeaturesSubTab("tools");
+        const idMap = { route: "rpDest", planner: "planDistKm", split: "splitTitle" };
+        setTimeout(() => { $(idMap[target])?.scrollIntoView?.({ behavior: "smooth", block: "center" }); $(idMap[target])?.focus?.(); }, 80);
+      }
+    });
+  });
+  $("smOwnershipWatchBody")?.addEventListener("click", (e) => {
+    const tabEl = e.target.closest?.("[data-sm-go-tab]");
+    if (tabEl) return switchTab(tabEl.dataset.smGoTab);
+    const fuelEl = e.target.closest?.("[data-sm-fuel-q]");
+    if (fuelEl) return jumpToFuelFilter(fuelEl.dataset.smFuelQ);
+  });
+  $("smRefuelLogBtn")?.addEventListener("click", () => openRefuelModal(null, false));
+  $("smScoreBtn")?.addEventListener("click", () => {
+    const det = $("smScoreDetail");
+    if (!det) return;
+    const willOpen = det.classList.contains("hidden");
+    det.classList.toggle("hidden", !willOpen);
+    $("smScoreBtn")?.setAttribute("aria-expanded", String(willOpen));
+  });
+  document.querySelectorAll("[data-budget-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if ($("setBudget")) {
+        $("setBudget").value = btn.dataset.budgetPreset || "0";
+        $("setBudget").dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+  });
+  $("mergeDismissBtn")?.addEventListener("click", () => {
+    smMergeDismissed = true;
+    $("mergeSuggestBanner")?.classList.add("hidden");
+  });
   $("applyQuickMergeBtn").onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to merge real trips.", "info");
     const btn = $("applyQuickMergeBtn");
     if (btn.disabled) return;
+    const gapMin = Math.max(6, Math.min(15, Number(btn.dataset.gapMin || 6)));
     btn.disabled = true;
     try {
-      const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ merge_stop_gap_min: 6 }) });
+      const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ merge_stop_gap_min: gapMin }) });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Short-stop trips merged.", "success"); }
+      if (r.ok && j.dashboard) { smMergeDismissed = false; applyDashboard(j.dashboard); showToast(`Short-stop trips merged (≤ ${gapMin}m).`, "success"); }
       else showToast(j.error || `Merge failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while merging trips.", "danger");
@@ -4423,26 +4586,56 @@ function wireEvents() {
   $("smHeatmapDetails")?.addEventListener("toggle", () => {
     if ($("smHeatmapDetails").open) renderSmartHeatmaps(state.data?.smart);
   });
+  $("gfUseCarBtn")?.addEventListener("click", () => {
+    if (demoMode) return showToast("Exit Demo Mode to use live vehicle GPS.", "info");
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode.", "info");
+    const lat = state.data?.latest?.lat;
+    const lon = state.data?.latest?.lon;
+    if (lat == null || lon == null) return showToast("No vehicle GPS fix available.", "warning");
+    if ($("gfLat")) $("gfLat").value = Number(lat).toFixed(6);
+    if ($("gfLon")) $("gfLon").value = Number(lon).toFixed(6);
+    showToast("Filled coordinates from latest car fix.", "info");
+  });
+  $("gfCancelEditBtn")?.addEventListener("click", resetGeofenceForm);
   $("geofenceForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real places.", "info");
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
-    if ($("gfName").value.trim().toLowerCase() === "home") {
-      if ($("gfLat").value !== "" || $("gfLon").value !== "") {
+    const name = $("gfName").value.trim();
+    if (!name) return showToast("Enter a place name.", "warning");
+    const rawLat = $("gfLat").value.trim();
+    const rawLon = $("gfLon").value.trim();
+    if ((rawLat === "") !== (rawLon === "")) {
+      return showToast("Enter both latitude and longitude, or leave both blank for car GPS.", "warning");
+    }
+    if (name.toLowerCase() === "home") {
+      if (rawLat !== "" || rawLon !== "") {
         showToast("Home must be confirmed from the live parked vehicle pin — opening preview.", "info");
       }
       return $("saveParkHomeBtn").click();
     }
-    const lat = $("gfLat").value !== "" ? $("gfLat").value : state.data?.latest?.lat;
-    const lon = $("gfLon").value !== "" ? $("gfLon").value : state.data?.latest?.lon;
-    if (lat == null || lon == null || lat === "" || lon === "") return showToast("Enter lat/lon manually.", "warning");
+    const lat = rawLat !== "" ? Number(rawLat) : Number(state.data?.latest?.lat);
+    const lon = rawLon !== "" ? Number(rawLon) : Number(state.data?.latest?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      return showToast("Enter valid latitude (-90..90) and longitude (-180..180).", "warning");
+    }
+    const radius_m = Math.max(50, Math.min(5000, Math.round(Number($("gfRadius")?.value || 250))));
     const btn = e.submitter || $("geofenceForm").querySelector("button[type='submit']");
     if (btn) btn.disabled = true;
     try {
-      const res = await smartWrite("/api/geofences", "POST", { name: $("gfName").value.trim(), lat: Number(lat), lon: Number(lon), radius_m: 250 }, showToast);
-      if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Saved place added.", "success"); $("geofenceForm").reset(); }
-      else if (res.queued) $("geofenceForm").reset();
-      else if (!res.ok) { showToast(res.json?.error || `Failed to save place (HTTP ${res.status}).`, "warning"); }
+      const editId = $("gfEditId")?.value || smEditingGfId;
+      const res = editId
+        ? await smartWrite(`/api/geofences/${editId}`, "PATCH", { name, lat, lon, radius_m }, showToast)
+        : await smartWrite("/api/geofences", "POST", { name, lat, lon, radius_m }, showToast);
+      if (res.json?.dashboard) {
+        applyDashboard(res.json.dashboard);
+        showToast(editId ? "Saved place updated." : "Saved place added.", "success");
+        resetGeofenceForm();
+      } else if (res.queued) {
+        resetGeofenceForm();
+      } else if (!res.ok) {
+        showToast(res.json?.error || `Failed to save place (HTTP ${res.status}).`, "warning");
+      }
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -4484,7 +4677,10 @@ function wireEvents() {
       btn.disabled = false;
     }
   });
-  $("openBudgetSettingsBtn")?.addEventListener("click", () => { openSettingsModal(); setTimeout(() => $("setBudget")?.focus(), 40); });
+  $("openBudgetSettingsBtn")?.addEventListener("click", () => {
+    openSettingsModal({ tab: "vehicle" });
+    setTimeout(() => { $("setBudget")?.scrollIntoView?.({ block: "center" }); $("setBudget")?.focus(); }, 60);
+  });
   $("closeRefuelModalBtn").onclick = () => void closeOverlay("refuelModal");
   const updateRefuelLiveEff = () => {
     const chip = $("refuelLiveEff");

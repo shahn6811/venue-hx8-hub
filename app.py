@@ -1971,6 +1971,37 @@ def api_geofence_create():
         return jsonify({"error": str(exc)}), 400
 
 
+@app.patch("/api/geofences/<int:gf_id>")
+def api_geofence_update(gf_id: int):
+    body = _json_dict()
+    existing = next((g for g in fuelio.list_geofences() if int(g["id"]) == gf_id), None)
+    if not existing:
+        return jsonify({"error": "Geofence not found."}), 404
+    eff_name = str(body.get("name") if "name" in body else existing.get("name") or "").strip()
+    if eff_name.casefold() == "home":
+        latest = store.get_dashboard_payload(limit_snapshots=1, light=True)["latest"]
+        try:
+            req_lat = float(body["lat"] if "lat" in body else existing["lat"])
+            req_lon = float(body["lon"] if "lon" in body else existing["lon"])
+            coords_match = (
+                math.isfinite(req_lat) and math.isfinite(req_lon)
+                and latest is not None and latest.get("lat") is not None and latest.get("lon") is not None
+                and abs(req_lat - float(latest["lat"])) <= 1e-6
+                and abs(req_lon - float(latest["lon"])) <= 1e-6
+            )
+        except (TypeError, ValueError):
+            coords_match = False
+        if not can_anchor(latest) or not coords_match:
+            return jsonify(error="Confirm a fresh, parked vehicle position before saving Home."), 409
+    try:
+        updated = fuelio.update_geofence(gf_id, body)
+        if not updated:
+            return jsonify({"error": "Geofence not found."}), 404
+        return jsonify({"geofence": updated, "dashboard": _build_dashboard()})
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @app.delete("/api/geofences/<int:gf_id>")
 def api_geofence_delete(gf_id: int):
     if not fuelio.delete_geofence(gf_id):
