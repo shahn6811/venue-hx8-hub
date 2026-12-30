@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import math
 import re
 from typing import Any, Dict, List, Optional
+from trip_rules import timed
 
 from telemetry_store import same_parking_session
 from time_utils import FMT, IST, parse_dt as _parse_dt
@@ -522,12 +523,12 @@ def compute_smart_insights(
     for t in trips:
         dt = _parse_dt(t.get("start_time"))
         dist = float(t.get("distance_km") or 0.0)
-        if dt:
+        if dt and timed(t):
             by_hour[dt.hour]["trips"] += 1
             by_hour[dt.hour]["distance_km"] = round(by_hour[dt.hour]["distance_km"] + dist, 1)
             by_dow[dt.weekday()]["trips"] += 1
             by_dow[dt.weekday()]["distance_km"] = round(by_dow[dt.weekday()]["distance_km"] + dist, 1)
-        sc = compute_driving_score(t, real_avg_kml)
+        sc = compute_driving_score(t, real_avg_kml) if timed(t) else None
         if sc is not None:
             scored_trips.append(sc)
         if (t.get("category_name") or "").lower() == "work":

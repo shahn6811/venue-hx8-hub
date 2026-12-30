@@ -85,7 +85,7 @@ export async function closeOverlay(id, { force = false, silent = false } = {}) {
   if (!el || el.classList.contains("hidden")) return true;
   const meta = overlayMeta.get(id) || {};
   if (!force && meta.dirtyForms?.length) {
-    const dirty = meta.dirtyForms.some((fid) => isFormDirty(fid));
+    const dirty = meta.isDirty ? meta.isDirty() : meta.dirtyForms.some((fid) => isFormDirty(fid));
     if (dirty) {
       const ok = await confirmDialog({
         title: "Discard unsaved changes?",

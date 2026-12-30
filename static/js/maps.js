@@ -427,7 +427,7 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
   invalidateMap("stations");
 }
 
-export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
+export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady, recorded = true) {
   stopPlayback();
   const version = ++routeVersion;
   const map = ensureMap("journey", "journeyMap");
@@ -467,26 +467,29 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
   }
   removeNoGps();
 
-  let routePoints = pts.map((p) => [p.lat, p.lon]);
-  let estimated = false;
+  const fixes = pts.map(p => [p.lat, p.lon]);
+  let routePoints = fixes;
+  let estimated = false, fallback = false;
   if (routePoints.length >= 2) {
     L.circleMarker(routePoints[0], { radius: 6, color: "#fff", fillColor: "#10b981", fillOpacity: 1 }).bindPopup("Start").addTo(layer);
     L.circleMarker(routePoints[routePoints.length - 1], { radius: 6, color: "#fff", fillColor: "#ef4444", fillOpacity: 1 }).bindPopup("End").addTo(layer);
-    if (onlineMaps() && routePoints.length <= 10) {
+    if (onlineMaps() && routePoints.length <= 10 && (recorded || source !== "bluelink")) {
       try {
         const rr = await fetch(`/api/journeys/${id}/route?source=${encodeURIComponent(source)}`);
         if (rr.ok) {
           const rj = await rr.json();
+          fallback = Boolean(rj.error);
           if (rj.points && rj.points.length >= 2) {
             routePoints = rj.points;
             estimated = Boolean(rj.estimated);
           }
-        }
-      } catch {}
+        } else fallback = true;
+      } catch { fallback = true; }
     }
     if (version !== routeVersion || isPrivacyMode() || state.selectedTrip?.id !== id || state.selectedTrip?.source !== source) return [];
-    L.polyline(routePoints, { color: estimated ? "#64748b" : "#6366f1", weight: 4, opacity: 0.92 })
-      .bindPopup(estimated ? "Estimated road route (OSRM)" : "GPS Breadcrumb Track").addTo(layer);
+    L.polyline(routePoints, { color: estimated ? "#64748b" : "#6366f1", weight: 4, opacity: 0.92,
+      dashArray: recorded && !estimated ? null : "6 8" })
+      .bindPopup(estimated ? "Estimated road route" : recorded ? "Recorded GPS" : "Endpoints only").addTo(layer);
     const fitOpts = { padding: [22, 22], maxZoom: 15, animate: false };
     lastViews.journey = { bounds: routePoints, options: fitOpts };
     map.fitBounds(routePoints, fitOpts);
@@ -496,11 +499,13 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
     map.setView(routePoints[0], 13);
   }
 
-  if (routePoints.length >= 2) {
+  // A road estimate may be drawn underneath the track. Only fixes drive the clock.
+  if (recorded && routePoints.length >= 2) {
+    routePoints = fixes;
     playbackMarker = L.circleMarker(routePoints[0], { radius: 7, color: "#fff", weight: 2, fillColor: "#f59e0b", fillOpacity: 1 }).addTo(layer);
   }
   setTimeout(() => map.invalidateSize(), 120);
-  if (onRouteReady) onRouteReady(routePoints, estimated, estimated ? [] : pts);
+  if (onRouteReady) onRouteReady(routePoints, estimated, recorded ? pts : [], fallback);
   return routePoints;
 }
 

@@ -1285,6 +1285,8 @@
                 <div class="text-[11px] text-muted trip-empty-sub">View its GPS trace, animated route playback, snapshots, and export GPX or JSON.</div>
               </div>
               <div id="journeyDetailPanel" class="hidden space-y-3">
+                <button type="button" class="btn md:hidden" id="tripResultsBack">Back to results</button>
+                <p id="routeEvidence" role="status" class="text-xs text-secondary"></p>
                 <div class="trip-map-frame">
                   <div id="journeyMap" class="fuel-map-frame"></div>
                 </div>
@@ -2329,12 +2331,12 @@
           <div><label for="tripEndName" class="text-muted block mb-1">To</label><input id="tripEndName" placeholder="End" class="app-input" /></div>
         </div>
         <div class="grid grid-cols-2 gap-2.5">
-          <div><label for="tripStartTime" class="text-muted block mb-1">Start Time (IST)</label><input id="tripStartTime" type="datetime-local" step="60" class="app-input tabular-nums" /></div>
-          <div><label for="tripEndTime" class="text-muted block mb-1">End Time (IST)</label><input id="tripEndTime" type="datetime-local" step="60" class="app-input tabular-nums" /></div>
+          <div><label for="tripStartTime" class="text-muted block mb-1">Start Time (IST)</label><input id="tripStartTime" type="datetime-local" step="1" class="app-input tabular-nums" /></div>
+          <div><label for="tripEndTime" class="text-muted block mb-1">End Time (IST)</label><input id="tripEndTime" type="datetime-local" step="1" class="app-input tabular-nums" /></div>
         </div>
         <div class="grid grid-cols-3 gap-2">
-          <div><label for="tripDistKm" class="text-muted block mb-1">Dist (km)</label><input id="tripDistKm" type="number" min="0" step="0.1" required placeholder="0.0" class="app-input tabular-nums" /></div>
-          <div><label for="tripDurMin" class="text-muted block mb-1">Min</label><input id="tripDurMin" type="number" min="0" step="1" placeholder="0" class="app-input tabular-nums" /></div>
+          <div><label for="tripDistKm" class="text-muted block mb-1">Dist (km)</label><input id="tripDistKm" type="number" min="0" step="0.01" required placeholder="0.0" class="app-input tabular-nums" /></div>
+          <div><label for="tripDurMin" class="text-muted block mb-1">Moving min</label><input id="tripDurMin" type="number" min="0" step="0.1" placeholder="Auto" class="app-input tabular-nums" /></div>
           <div><label for="tripCost" class="text-muted block mb-1">Cost ₹</label><input id="tripCost" type="number" min="0" step="0.01" placeholder="Auto" title="Leave blank to estimate from avg fuel cost; enter 0 for a free trip" class="app-input tabular-nums" /></div>
         </div>
         <div><label for="tripCategory" class="text-muted block mb-1">Category</label><select id="tripCategory" class="app-input"></select></div>
@@ -2514,7 +2516,7 @@ BLUELINK_PIN=your_pin</pre>
           <div><label for="setRefuelJump" class="text-muted block mb-1">Refuel Jump (4–50%)</label><input id="setRefuelJump" type="number" min="4" max="50" class="app-input tabular-nums" /><span class="settings-hint">Auto-detect draft refuel threshold</span></div>
           <div><label for="setLow12v" class="text-muted block mb-1">12V Alert (40–90%)</label><input id="setLow12v" type="number" min="40" max="90" class="app-input tabular-nums" /><span class="settings-hint">Flags low aux battery warning</span></div>
           <div><label for="setDustAlert" class="text-muted block mb-1">Fine Dust (30–500)</label><input id="setDustAlert" type="number" min="30" max="500" class="app-input tabular-nums" /><span class="settings-hint">Cabin PM2.5 warning level</span></div>
-          <div><label for="setMergeStop" class="text-muted block mb-1">Merge Stops ≤ (0–15 m)</label><input id="setMergeStop" type="number" min="0" max="15" class="app-input tabular-nums" /><span class="settings-hint">Combines quick locked stops</span></div>
+          <div><label for="setMergeStop" class="text-muted block mb-1">Merge Stops ≤ (0–15 m)</label><input id="setMergeStop" type="number" min="0" max="15" class="app-input tabular-nums" /><span class="settings-hint">Combines eligible short stops. Locked stops stay separate.</span></div>
           <div class="settings-section-hdr">Budget &amp; Business Mileage</div>
           <div><label for="setBudget" class="text-muted block mb-1">Monthly Budget ₹ (0–500k)</label><input id="setBudget" type="number" min="0" max="500000" step="100" class="app-input tabular-nums" /><div class="budget-preset-row"><button type="button" data-budget-preset="5000" class="btn btn-sm">₹5k</button><button type="button" data-budget-preset="8000" class="btn btn-sm">₹8k</button><button type="button" data-budget-preset="12000" class="btn btn-sm">₹12k</button></div></div>
           <div><label for="setWorkRate" class="text-muted block mb-1">Work Rate ₹/km (0–200)</label><input id="setWorkRate" type="number" min="0" max="200" step="0.5" class="app-input tabular-nums" /></div>
