@@ -4,7 +4,7 @@ import { initPWA, signOut, forgetPack, checkPack } from "./pwa.js";
 import { confirmQueueRemoval, clearQueue, smartWrite, uploadOnce, setQueueContext, closeQueue, setQueueDemoMode } from "./offline-queue.js";
 import { destroyChart, renderBarChart, renderDonutChart, renderLineChart } from "./charts.js";
 import { onlineMaps, clearLocationMaps, focusStationOnMap, formatPlaybackLabel, invalidateMap, recenterMap, renderFuelMap, renderHomePreviewMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
-import { abortTimelineRequest, loadAndRenderTimeline } from "./timeline.js";
+import { abortTimelineRequest, loadAndRenderTimeline, renderDemoTimeline } from "./timeline.js";
 import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 import { abortFeaturesRequests, clearPrivacyFeatureOutputs, openFeaturesSubTab, renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
@@ -1602,25 +1602,27 @@ function renderMainChart() {
 }
 
 function refreshTimeline() {
-  const isTlFiltered = (state.timelineKind && state.timelineKind !== "all") || Boolean(($("tlSearchInput")?.value || "").trim());
+  const qRaw = ($("tlSearchInput")?.value || "").trim();
+  const hasQ = Boolean(qRaw);
+  $("tlSearchClearBtn")?.classList.toggle("hidden", !hasQ);
+  $("tlSearchKbd")?.classList.toggle("hidden", hasQ);
+  const isTlFiltered = (state.timelineKind && state.timelineKind !== "all") || hasQ;
   $("tlClearFiltersBtn")?.classList.toggle("hidden", !isTlFiltered);
+  const handleTlTab = (t, focusId = "") => {
+    switchTab(t);
+    if (focusId) setTimeout(() => { const el = $(focusId); el?.scrollIntoView?.({ behavior: "smooth", block: "center" }); if (el?.tagName === "INPUT") el.focus(); }, 100);
+  };
   if (demoMode) {
     const host = $("timelineContainer");
-    const kind = state.timelineKind || "all";
-    const q = ($("tlSearchInput")?.value || "").trim().toLowerCase();
-    const demoItems = [
-      { kind: "trip", ico: "route", title: "Morning Airport Run", badge: "trip", badgeCls: "badge-ok", sub: `${fmtDist(34.6, 1)} · 52m · avg ${fmtSpeed(39.9)} · ${fmtINR(241.5)}` },
-      { kind: "fuel", ico: "fuel", title: "Petrol 95 Fill-Up", badge: "fuel", badgeCls: "", sub: `${fmtVol(29.8, 1)} · ${fmtINR(2882.26)} · ${fmtEcon(13.83)}` },
-      { kind: "tyre", ico: "disc", title: "Nitrogen Top-Up", badge: "tyre", badgeCls: "", sub: "FL 33 / FR 33 / RL 32 / RR 32 PSI" },
-    ].filter((it) => (kind === "all" || it.kind === kind) && (!q || `${it.title} ${it.sub} ${it.badge}`.toLowerCase().includes(q)));
-    if ($("timelineMeta")) $("timelineMeta").textContent = demoItems.length ? `Demo sample · ${demoItems.length} event${demoItems.length === 1 ? "" : "s"}` : "Demo sample · 0 events";
+    const count = host ? renderDemoTimeline(host, {
+      groupBy: state.timelineGroup,
+      kind: state.timelineKind || "all",
+      q: $("tlSearchInput")?.value || "",
+      onOpenTab: handleTlTab,
+    }) : 0;
+    if ($("timelineMeta")) $("timelineMeta").textContent = `Demo sample · ${count} event${count === 1 ? "" : "s"}`;
     if ($("tlPrevBtn")) $("tlPrevBtn").disabled = true;
     if ($("tlNextBtn")) $("tlNextBtn").disabled = true;
-    if (host) {
-      host.innerHTML = demoItems.length
-        ? `<div class="tl-group"><div class="micro-label mb-2">Today (Demo Sample)</div>${demoItems.map((it) => `<div class="tl-item"><span class="tl-dot ${it.kind}"></span><div class="card p-3.5 text-xs"><div class="flex justify-between"><strong class="text-primary flex items-center gap-2">${icon(it.ico, 14)} ${esc(it.title)}</strong><span class="badge ${it.badgeCls}">${esc(it.badge)}</span></div><div class="text-muted mt-1 tabular-nums">${esc(it.sub)}</div></div></div>`).join("")}</div>`
-        : `<div class="card p-8 text-center text-xs text-muted">No demo timeline entries match your filters.</div>`;
-    }
     return;
   }
   loadAndRenderTimeline({
@@ -1631,7 +1633,17 @@ function refreshTimeline() {
     limit: 50,
     vehicleId: state.vehicleId,
     onOpenTrip: (id, src) => { switchTab("journeys"); loadTripDetail(id, src); },
-    onOpenTab: (t) => switchTab(t),
+    onOpenFuel: (id) => {
+      const row = (state.data?.fuelio?.refuels || []).find((x) => Number(x.id) === Number(id));
+      if (row) openRefuelModal(row, false);
+      else switchTab("fuel");
+    },
+    onOpenCost: (id) => {
+      switchTab("costs");
+      const c = (state.data?.fuelio?.costs || []).find((x) => Number(x.id) === Number(id));
+      if (c) fillCostForm(c, false);
+    },
+    onOpenTab: handleTlTab,
     onResetPage: () => { state.timelineOffset = 0; refreshTimeline(); },
     onRetry: () => refreshTimeline(),
     onClearFilters: () => clearTimelineFilters((v) => document.querySelectorAll("[data-tl-kind]").forEach((p) => { const act = p.dataset.tlKind === v; p.classList.toggle("is-active", act); p.setAttribute("aria-pressed", String(act)); })),
@@ -4913,9 +4925,23 @@ function wireEvents() {
     syncTlLegend(p.dataset.tlKind);
     refreshTimeline();
   });
-  $("tlClearFiltersBtn")?.addEventListener("click", () => clearTimelineFilters(syncTlLegend));
+  let tlSearchTimer = null;
+  $("tlClearFiltersBtn")?.addEventListener("click", () => { clearTimeout(tlSearchTimer); clearTimelineFilters(syncTlLegend); });
+  $("tlSearchClearBtn")?.addEventListener("click", () => {
+    clearTimeout(tlSearchTimer);
+    if ($("tlSearchInput")) $("tlSearchInput").value = "";
+    state.timelineOffset = 0;
+    refreshTimeline();
+    $("tlSearchInput")?.focus();
+  });
   $("tlGroupSelect").onchange = (e) => { state.timelineGroup = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
-  $("tlSearchInput").oninput = debounce(() => { state.timelineOffset = 0; refreshTimeline(); }, 200);
+  $("tlSearchInput").oninput = () => {
+    const hasQ = Boolean(($("tlSearchInput")?.value || "").trim());
+    $("tlSearchClearBtn")?.classList.toggle("hidden", !hasQ);
+    $("tlSearchKbd")?.classList.toggle("hidden", hasQ);
+    clearTimeout(tlSearchTimer);
+    tlSearchTimer = setTimeout(() => { state.timelineOffset = 0; refreshTimeline(); }, 200);
+  };
   $("tlPrevBtn").onclick = () => { state.timelineOffset = Math.max(0, state.timelineOffset - 50); refreshTimeline(); $("tab-timeline")?.scrollIntoView?.({ behavior: "smooth", block: "start" }); };
   $("tlNextBtn").onclick = () => { state.timelineOffset += 50; refreshTimeline(); $("tab-timeline")?.scrollIntoView?.({ behavior: "smooth", block: "start" }); };
 
@@ -6373,6 +6399,16 @@ function wireEvents() {
     else if (k === "t") { e.preventDefault(); cycleTheme(); showToast("Theme updated.", "info"); }
     else if (k === "f") { e.preventDefault(); openRefuelModal(null, false); }
     else if (e.key === "?") { e.preventDefault(); openShortcutSheet(); }
+    else if ((k === "j" || k === "k") && state.activeTab === "timeline") {
+      const cards = Array.from(document.querySelectorAll("#timelineContainer .tl-event-card.is-clickable"));
+      if (cards.length) {
+        e.preventDefault();
+        const cur = cards.indexOf(document.activeElement);
+        const next = k === "j" ? Math.min(cards.length - 1, cur + 1) : Math.max(0, cur <= 0 ? 0 : cur - 1);
+        cards[next]?.focus();
+        cards[next]?.scrollIntoView({ block: "nearest" });
+      }
+    }
     else if ((k === "j" || k === "k") && state.activeTab === "journeys" && state.activeTripSub === "list") {
       const cards = Array.from(document.querySelectorAll("#tripsGroupedList [data-tid]"));
       if (cards.length) {
