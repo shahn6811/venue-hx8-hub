@@ -205,6 +205,19 @@ def render_report_html(
             f"<tr><td>{e(str(d.get('doc_type','')).upper())}</td><td>{e(str(d.get('title','')))}</td><td>{e(str(d.get('expiry_date') or '—'))}</td><td><span class='pill {'ok' if d.get('status') in ('valid', 'ok') else 'warn'}'>{e(str(d.get('status') or 'saved').upper())}</span></td></tr>"
             for d in docs
         ) or "<tr><td colspan='4'>No documents attached yet.</td></tr>"
+        dossier = (dash.get("india") or {}).get("resale_dossier") if (dash.get("feature_flags") or {}).get("resale_dossier") else None
+        dossier_html = ""
+        if isinstance(dossier, dict):
+            odo_pill = "<span class='pill ok'>VERIFIED MONOTONIC</span>" if dossier.get("odo_monotonic") else "<span class='pill warn'>CHECK JUMP</span>"
+            tyre_avg = f"{int(dossier['avg_days_between_tyre_checks'])}d avg gap" if dossier.get("avg_days_between_tyre_checks") is not None else "—"
+            dossier_html = f"""
+        <h2>Verified Ownership Continuity &amp; Buyer Dossier</h2>
+        <div class="grid">
+          <div class="box"><div class="lbl">Odometer Integrity</div><div class="val" style="font-size:13px">{odo_pill}</div><div style="font-size:11px;color:#64748b;margin-top:4px">{dossier.get('odo_points_checked', 0)} readings · max jump {dossier.get('max_odo_jump_km', 0)} km</div></div>
+          <div class="box"><div class="lbl">Tyre Care Cadence</div><div class="val">{dossier.get('tyre_check_count', 0)} checks</div><div style="font-size:11px;color:#64748b;margin-top:2px">{e(tyre_avg)}</div></div>
+          <div class="box"><div class="lbl">Compliance Status</div><div class="val">{dossier.get('doc_valid_count', 0)} valid</div><div style="font-size:11px;color:#64748b;margin-top:2px">{dossier.get('doc_expiring_count', 0)} soon · {dossier.get('doc_expired_count', 0)} expired</div></div>
+          <div class="box"><div class="lbl">ASC Visits Logged</div><div class="val">{dossier.get('service_count', 0)}</div><div style="font-size:11px;color:#64748b;margin-top:2px">{dossier.get('trusted_bunks_count', 0)} trusted/COCO pumps</div></div>
+        </div>"""
         body = f"""
         <div class="grid">
           <div class="box"><div class="lbl">Current Odometer</div><div class="val">{float(latest.get('odometer_km') or 0):,.1f} km</div></div>
@@ -213,6 +226,7 @@ def render_report_html(
           <div class="box"><div class="lbl">12V Battery</div><div class="val">{f"{latest['battery_12v_pct']}%" if latest.get('battery_12v_pct') is not None else '—'}</div></div>
         </div>
         <p style="font-size:12.5px;color:#334155">Verified ownership history compiled directly from timestamped fuel receipts, odometer logs, maintenance records, and Hyundai Bluelink telemetry. License plate {'included' if include_plate else 'omitted for privacy'}.</p>
+        {dossier_html}
         <h2>Glovebox &amp; Compliance Documents</h2>
         <table><thead><tr><th>Type</th><th>Document</th><th>Expiry</th><th>Status</th></tr></thead><tbody>{doc_rows}</tbody></table>
         <h2>Service &amp; Maintenance Records</h2>{_cost_table([c for c in costs if not c.get('is_income')])}

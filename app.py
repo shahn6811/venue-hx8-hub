@@ -44,6 +44,7 @@ from external_apis import (
     set_external_cache_backend,
 )
 from features import get_feature_flags, get_feature_registry_with_state, normalize_flags
+from india_features import compute_india_insights
 from fuelio_store import FuelioStore
 from logger_setup import setup_logger
 from notifier import (
@@ -838,6 +839,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     }
     ov = store.get_runtime_meta("ownership_value", {})
     payload["ownership_value"] = ov if isinstance(ov, dict) else {"purchase_price_inr": 0, "current_value_inr": 0}
+    payload["india"] = compute_india_insights(payload, store.get_runtime_meta)
     return payload
 
 
@@ -2563,6 +2565,98 @@ def api_service_brief():
 @app.get("/api/reports/catalog")
 def api_reports_catalog():
     return jsonify({"reports": REPORT_CATALOG})
+
+
+@app.post("/api/india/bunk-tag")
+def api_india_bunk_tag():
+    body = _json_dict()
+    station = str(body.get("station") or "").strip()
+    tag = str(body.get("tag") or "").strip().lower()
+    note = str(body.get("note") or "").strip()[:180]
+    if not station:
+        return jsonify({"error": "Station name is required."}), 400
+    if tag not in ("", "trusted", "coco", "pit_stop", "avoid", "clear"):
+        return jsonify({"error": "Invalid bunk tag."}), 400
+    tags = store.get_runtime_meta("bunk_tags", {})
+    if not isinstance(tags, dict):
+        tags = {}
+    key = station.casefold()
+    if tag in ("", "clear"):
+        tags.pop(key, None)
+    else:
+        tags[key] = {"station": station, "tag": tag, "note": note, "updated_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M")}
+    store.set_runtime_meta("bunk_tags", tags)
+    return jsonify({"ok": True, "bunk_tags": tags, "dashboard": _build_dashboard()})
+
+
+@app.post("/api/india/fastag-anchor")
+def api_india_fastag_anchor():
+    body = _json_dict()
+    try:
+        bal = float(body.get("balance_inr"))
+        if not math.isfinite(bal) or bal < -10000 or bal > 500000:
+            raise ValueError
+    except (ValueError, TypeError):
+        return jsonify({"error": "Enter a valid FASTag balance (-10000 to 500000)."}), 400
+    at = str(body.get("at") or datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")).strip()
+    anchor = {"balance_inr": round(bal, 2), "at": at}
+    store.set_runtime_meta("fastag_anchor", anchor)
+    return jsonify({"ok": True, "fastag_anchor": anchor, "dashboard": _build_dashboard()})
+
+
+@app.post("/api/india/baselines")
+def api_india_baselines():
+    body = _json_dict()
+    cur = store.get_runtime_meta("india_baselines", {})
+    if not isinstance(cur, dict):
+        cur = {}
+    try:
+        if "arai_kml" in body and body["arai_kml"] not in (None, ""):
+            v = float(body["arai_kml"])
+            if not math.isfinite(v) or v <= 0 or v > 60:
+                return jsonify({"error": "ARAI km/L must be between 1 and 60."}), 400
+            cur["arai_kml"] = round(v, 2)
+        if "cab_rate_per_km" in body and body["cab_rate_per_km"] not in (None, ""):
+            v = float(body["cab_rate_per_km"])
+            if not math.isfinite(v) or v <= 0 or v > 200:
+                return jsonify({"error": "Cab rate ₹/km must be between 1 and 200."}), 400
+            cur["cab_rate_per_km"] = round(v, 2)
+        if "fastag_low_inr" in body and body["fastag_low_inr"] not in (None, ""):
+            v = float(body["fastag_low_inr"])
+            if not math.isfinite(v) or v < 0 or v > 50000:
+                return jsonify({"error": "FASTag low threshold must be between 0 and 50000."}), 400
+            cur["fastag_low_inr"] = round(v, 0)
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid numeric value."}), 400
+    store.set_runtime_meta("india_baselines", cur)
+    return jsonify({"ok": True, "baselines": cur, "dashboard": _build_dashboard()})
+
+
+@app.post("/api/india/service-visit")
+def api_india_service_visit():
+    body = _json_dict()
+    cid = str(body.get("cost_id") or "").strip()
+    if not cid.isascii() or not cid.isdigit():
+        return jsonify({"error": "Valid numeric cost_id is required."}), 400
+    meta = store.get_runtime_meta("asc_meta", {})
+    if not isinstance(meta, dict):
+        meta = {}
+    est_raw = body.get("estimate_inr")
+    est_val = None
+    if est_raw not in (None, ""):
+        try:
+            est_val = round(float(est_raw), 2)
+            if not math.isfinite(est_val) or est_val < 0:
+                raise ValueError
+        except (ValueError, TypeError):
+            return jsonify({"error": "Estimate ₹ must be non-negative."}), 400
+    meta[cid] = {
+        "asc_name": str(body.get("asc_name") or "").strip()[:120],
+        "estimate_inr": est_val,
+        "warranty_covered": bool(body.get("warranty_covered")),
+    }
+    store.set_runtime_meta("asc_meta", meta)
+    return jsonify({"ok": True, "asc_meta": meta[cid], "dashboard": _build_dashboard()})
 
 
 @app.post("/api/ownership-value")

@@ -544,6 +544,10 @@
               </div>
             </div>
           </div>
+          <div data-flag="wash_care_counter" class="hidden card p-4 space-y-1.5">
+            <div class="micro-label">Since Last Wash &amp; Dust Care</div>
+            <div id="inWashCareBody" class="text-xs text-muted">Loading…</div>
+          </div>
         </section>
 
         <!-- ==================== TAB: CAR LIFE TIMELINE ==================== -->
@@ -822,6 +826,34 @@
               <h3 class="text-sm font-semibold text-primary">Ownership Watch &amp; Month-over-Month</h3>
               <div id="smOwnershipWatchBody" class="text-xs text-muted">Loading…</div>
             </div>
+            <div data-flag="seasonal_coach" class="hidden card p-5 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-primary">Seasonal Indian Care Coach</h3>
+                <span id="inSeasonalBadge" class="badge badge-accent">Season</span>
+              </div>
+              <div id="inSeasonalBody" class="text-xs text-muted">Loading…</div>
+            </div>
+            <div data-flag="e20_breakeven" class="hidden card p-5 space-y-2.5">
+              <h3 class="text-sm font-semibold text-primary">E20 vs. XP95 Break-Even Verdict</h3>
+              <div id="inE20Body" class="text-xs text-muted">Loading…</div>
+            </div>
+            <div data-flag="arai_cab_gauge" class="hidden card p-5 space-y-2.5 lg:col-span-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-primary">ARAI Claim &amp; Car-vs-Cab Reality Gauge</h3>
+                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                  <label for="inAraiInput" class="text-muted">ARAI</label>
+                  <input id="inAraiInput" type="number" min="1" max="60" step="0.1" value="18.3" class="app-input tabular-nums w-20" />
+                  <label for="inCabRateInput" class="text-muted">Cab ₹/km</label>
+                  <input id="inCabRateInput" type="number" min="1" max="200" step="0.5" value="18" class="app-input tabular-nums w-20" />
+                  <button id="inSaveBaselinesBtn" type="button" class="btn btn-sm">Save</button>
+                </div>
+              </div>
+              <div id="inAraiCabBody" class="text-xs text-muted">Loading…</div>
+            </div>
+            <div data-flag="pump_blackbox" class="hidden card p-5 space-y-2.5 lg:col-span-2">
+              <h3 class="text-sm font-semibold text-primary">Traffic-Adjusted Pump Quality Blackbox</h3>
+              <div id="inPumpBlackboxBody" class="text-xs text-muted">Loading…</div>
+            </div>
           </div>
         </section>
 
@@ -1056,6 +1088,25 @@
               <div class="overflow-x-auto"><table class="data-table"><thead><tr><th>Item</th><th>Category</th><th class="num">Odo</th><th class="num">Amount</th><th>Reminder</th><th></th></tr></thead><tbody id="costsTableBody"></tbody></table></div>
             </div>
           </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div data-flag="fastag_wallet" class="hidden card p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-primary">FASTag Wallet Balance</h3>
+                <div class="flex items-center gap-1.5">
+                  <input id="inFastagAnchorInput" type="number" step="1" aria-label="Current FASTag balance INR" placeholder="Set balance ₹" class="app-input tabular-nums w-28" />
+                  <button id="inFastagAnchorBtn" type="button" class="btn btn-sm">Anchor</button>
+                </div>
+              </div>
+              <div id="inFastagWalletBody" class="text-xs text-muted">Loading…</div>
+            </div>
+            <div data-flag="asc_bill_auditor" class="hidden card p-5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-primary">ASC Bill Auditor (Estimate vs Actual)</h3>
+                <input id="inAscName" aria-label="Authorized service center name" placeholder="ASC name (optional)" class="app-input w-40" />
+              </div>
+              <div id="inAscAuditBody" class="text-xs text-muted">Loading…</div>
+            </div>
+          </div>
         </section>
 
         <!-- ==================== TAB: PETROL STATIONS ==================== -->
@@ -1125,6 +1176,23 @@
                     <button id="favCancelBtn" type="button" class="hidden btn">Cancel</button>
                   </div>
                 </form>
+              </div>
+              <div data-flag="bunk_trust_tags" class="hidden card p-5 space-y-3">
+                <h3 class="text-sm font-semibold text-primary">Trusted / COCO Bunk Tags</h3>
+                <form id="inBunkTagForm" class="space-y-2 text-xs">
+                  <select id="inBunkStationSelect" aria-label="Select station to tag" class="app-input"></select>
+                  <div class="grid grid-cols-2 gap-2">
+                    <select id="inBunkTagSelect" aria-label="Bunk trust tag" class="app-input">
+                      <option value="trusted">Trusted</option>
+                      <option value="coco">COCO (Company-Owned)</option>
+                      <option value="pit_stop">Highway Pit Stop</option>
+                      <option value="avoid">Avoid</option>
+                    </select>
+                    <input id="inBunkTagNote" aria-label="Bunk tag note" placeholder="Washroom / quality note…" class="app-input" />
+                  </div>
+                  <button type="submit" class="btn btn-sm btn-primary w-full">Save Bunk Tag</button>
+                </form>
+                <div id="inBunkTagsList" class="space-y-1.5 text-xs"></div>
               </div>
             </div>
           </div>
@@ -1239,7 +1307,9 @@
                       <button id="tripTagPrivateBtn" type="button" class="subtab-btn" data-detail-cat="Private">Private</button>
                       <button id="tripTagWorkBtn" type="button" class="subtab-btn" data-detail-cat="Work">Work</button>
                     </div>
+                    <button id="inPostcardBtn" type="button" class="hidden btn btn-sm">Share Card</button>
                   </div>
+                  <div id="inTripTollBadge" class="hidden"></div>
                   <input id="journeyLabelInput" placeholder="Title / label" aria-label="Trip title" class="app-input" />
                   <textarea id="journeyNotesInput" rows="2" placeholder="Trip notes…" aria-label="Trip notes" class="app-input"></textarea>
                   <div class="flex justify-end">
@@ -1288,6 +1358,10 @@
               </div>
             </div>
           </div>
+          <div data-flag="highway_corridors" class="hidden card p-5 space-y-2.5">
+            <h3 class="text-sm font-semibold text-primary">Highway Corridor Profiles</h3>
+            <div id="inCorridorsBody" class="text-xs text-muted">Loading…</div>
+          </div>
         </section>
 
         <!-- ==================== TAB: DIGITAL GLOVEBOX & TYRE TRACKER ==================== -->
@@ -1307,6 +1381,7 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <span id="docSummaryBadge" class="hidden badge tabular-nums"></span>
                   <button id="vaultEmergencyBtn" type="button" class="btn btn-sm">Emergency Card →</button>
+                  <button id="openBreakdownBtnVault" type="button" data-flag="breakdown_mode" class="hidden btn btn-sm btn-danger">Breakdown</button>
                   <span class="badge">Online by default</span>
                 </div>
               </div>
@@ -1346,6 +1421,12 @@
                 <p class="text-[11px] text-muted mt-0.5">Store PDFs or photos securely in your glovebox</p>
               </div>
               <form id="docForm" class="trip-form text-xs">
+                <div data-flag="india_doc_presets" class="hidden flex flex-wrap gap-1.5" role="group" aria-label="Indian paperwork presets">
+                  <button type="button" class="btn btn-sm" data-doc-preset="puc6">PUC 6m</button>
+                  <button type="button" class="btn btn-sm" data-doc-preset="puc12">PUC 1y</button>
+                  <button type="button" class="btn btn-sm" data-doc-preset="ins">Insurance</button>
+                  <button type="button" class="btn btn-sm" data-doc-preset="fastag">FASTag KYC</button>
+                </div>
                 <input id="docEditId" type="hidden" />
                 <div><label for="docTitle" class="micro-label pump-label">Title</label><input id="docTitle" required placeholder="e.g. Comprehensive Insurance 2026-27" class="app-input" /></div>
                 <div><label for="docType" class="text-muted block mb-1">Type</label><select id="docType" class="app-input"><option>RC</option><option>Insurance</option><option>PUC</option><option>Warranty</option><option>Invoice</option><option>RSA</option><option>Service Bill</option><option>License</option><option>Other</option></select></div>
@@ -1495,6 +1576,16 @@
             </div>
             <div id="vehiclesListGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs"></div>
           </div>
+          <div data-flag="service_checklist" class="hidden card p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm font-semibold text-primary">Pre-Service ASC &amp; Pickup Checklist</h2>
+                <p class="text-[11px] text-muted">Saved locally on this device — zero cloud uploads.</p>
+              </div>
+              <button id="inChecklistResetBtn" type="button" class="btn btn-sm btn-ghost">Reset</button>
+            </div>
+            <div id="inChecklistBody"></div>
+          </div>
         </section>
 
         <!-- ==================== TAB: REPORTS, BACKUPS, CALCULATOR & ARCHIVE ==================== -->
@@ -1505,6 +1596,11 @@
               <button type="button" onclick="window.print()" class="btn btn-sm no-print hero-ghost-btn">Print / PDF</button>
             </div>
             <div id="yirStatsGrid" class="relative z-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5"></div>
+          </div>
+          <div id="inResaleNote" class="hidden card-subtle px-4 py-2.5 text-xs text-secondary">Verified Resale / Buyer Dossier is ON — Seller's Report PDF now includes odometer integrity, tyre cadence, compliance counts, and trusted bunk summary.</div>
+          <div data-flag="driving_streaks" class="hidden card p-5 space-y-3">
+            <h3 class="text-sm font-semibold text-primary">Driving Streaks &amp; 6-Month Fuel-Price Window</h3>
+            <div id="inStreaksBody" class="text-xs text-muted">Loading…</div>
           </div>
 
           <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -1969,6 +2065,37 @@
   </div>
 
   <!-- Mobile More Drawer (Bottom Sheet) -->
+  <div id="inPostcardModal" role="dialog" aria-modal="true" aria-labelledby="inPostcardTitle" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-3xl overflow-hidden">
+      <div class="pump-sheet-head">
+        <div>
+          <h3 id="inPostcardTitle" class="text-sm font-semibold text-primary">Shareable Road-Trip Card</h3>
+          <p class="text-[11px] text-muted mt-0.5">Generated locally on your device · Privacy Mode hides route pins &amp; title</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="downloadPostcardBtn" type="button" class="btn btn-primary btn-sm">Download PNG</button>
+          <button id="closePostcardBtn" type="button" class="btn btn-sm">Close</button>
+        </div>
+      </div>
+      <div class="p-4 overflow-x-auto">
+        <canvas id="inPostcardCanvas" width="800" height="440" role="img" aria-label="Road trip summary postcard" class="w-full max-w-[800px] rounded-xl border border-default"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div id="breakdownModal" role="dialog" aria-modal="true" aria-labelledby="breakdownTitle" class="hidden modal-backdrop breakdown-backdrop">
+    <div class="modal-panel max-w-md overflow-hidden breakdown-panel">
+      <div class="pump-sheet-head">
+        <div>
+          <h3 id="breakdownTitle" class="text-base font-bold text-danger">Roadside Breakdown Card</h3>
+          <p class="text-[11px] text-muted mt-0.5">High-contrast cached emergency info (0 car wakes)</p>
+        </div>
+        <button id="closeBreakdownBtn" type="button" class="btn btn-sm">Close</button>
+      </div>
+      <div id="breakdownBody" class="p-5 space-y-3"></div>
+    </div>
+  </div>
+
   <div id="moreDrawer" role="dialog" aria-modal="true" aria-label="More destinations" class="hidden modal-backdrop">
     <div class="modal-panel max-w-md overflow-hidden">
       <div class="sheet-drag-handle" aria-hidden="true"><span></span></div>
@@ -1992,6 +2119,10 @@
           <button id="drawerThemeBtn" type="button" class="drawer-quick-btn">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
             <span id="drawerThemeLabel">Theme</span>
+          </button>
+          <button id="openBreakdownBtnDrawer" type="button" data-flag="breakdown_mode" class="hidden drawer-quick-btn text-danger">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+            <span>SOS</span>
           </button>
           <button id="drawerInstallBtn" type="button" class="drawer-quick-btn">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
