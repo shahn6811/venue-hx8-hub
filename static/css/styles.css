@@ -3541,3 +3541,11 @@ dialog.shell-dialog .btn { min-height: 40px; }
   #journeyDetailPanel { scroll-margin-top: 112px; }
   #tripForm .grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Keep private editor values intact without exposing them on focus. */
+.fuel-private-note { display:none; }
+.location-private .fuel-private-note { display:block; }
+.location-private #refuelModal :is(#refuelStation,#refuelCity,#refuelNotes,#receiptTextInput,#refuelPrefillHint,#refuelPhotoInput,#refuelPhotoPreview,#refuelWeatherDesc) { display:none !important; }
+@media (max-width: 640px) {
+  #fuelSearchInput, #fuelCsvExportLink, #fuelCsvFilteredBtn { min-height:44px; }
+}

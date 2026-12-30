@@ -570,6 +570,17 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     sel.value = val;
     sel.classList.add("pump-autofilled");
   };
+  // Snapshot the editor before either asynchronous receipt request.
+  const receiptGuard = () => {
+    const form = $("refuelForm");
+    const photo = $("refuelPhotoInput")?.files?.[0];
+    const snapshot = () => JSON.stringify([form.dataset.session, $("receiptTextInput")?.value,
+      ...Array.from(form.elements, el => [el.value, el.checked])]);
+    const before = snapshot();
+    return () => !$("refuelModal").classList.contains("hidden") &&
+      !document.documentElement.classList.contains("location-private") &&
+      photo === $("refuelPhotoInput")?.files?.[0] && before === snapshot();
+  };
   const applyParsedReceipt = (p) => {
     const mark = (id, v) => {
       const el = $(id);
@@ -608,6 +619,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     if (!/^image\//i.test(file.type || "")) return showToast("OCR requires an image (JPG, PNG, or WebP).", "warning");
     const btn = $("receiptOcrBtn");
     if (btn) btn.disabled = true;
+    const current = receiptGuard();
     try {
       const fd = new FormData();
       fd.append("file", file);
@@ -615,6 +627,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.parsed) return showToast(j.error || "OCR could not read receipt.", "warning");
+      if (!current()) return showToast("Receipt paused. Review your edits and privacy settings before retrying.", "warning");
       applyParsedReceipt(j.parsed);
       showToast(`Scanned ${j.fields_found} field(s) via ${j.source} (${j.confidence}). Review highlighted fields!`, "success");
     } catch {
@@ -674,6 +687,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     const btn = $("parseReceiptBtn");
     if (btn?.disabled) return;
     if (btn) btn.disabled = true;
+    const current = receiptGuard();
     try {
       const r = await fetch("/api/receipt/parse", {
         method: "POST",
@@ -683,6 +697,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.parsed) return showToast(j.error || "Could not parse text.", "danger");
+      if (!current()) return showToast("Receipt paused. Review your edits and privacy settings before retrying.", "warning");
       applyParsedReceipt(j.parsed);
       showToast(`Parsed ${j.fields_found} field(s) (${j.confidence} confidence). Review highlighted fields!`, "success");
     } catch {

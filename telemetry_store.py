@@ -116,6 +116,15 @@ class _JourneyWrites:
                 conn.execute(sql, args)
 
 
+def matching_fill(conn, stamp, odo, vehicle_id):
+    if odo is None:
+        return False
+    return conn.execute("""SELECT 1 FROM refuel_events WHERE COALESCE(vehicle_id,1)=?
+        AND deleted_at IS NULL AND COALESCE(status,'confirmed')='confirmed'
+        AND ABS(odometer_km-?) < 0.5 AND ABS(strftime('%s',event_time)-strftime('%s',?)) <= 600
+        LIMIT 1""", (vehicle_id, odo, stamp)).fetchone() is not None
+
+
 class TelemetryStore:
     def __init__(self, db_path: Path, json_mirror_path: Optional[Path] = None, *, recovery=False) -> None:
         self.db_path = db_path
@@ -1478,7 +1487,7 @@ class TelemetryStore:
         rows = [
             dict(r)
             for r in conn.execute(
-                "SELECT vehicle_time, odometer_km, fuel_pct, range_km, lat, lon FROM telemetry_snapshots "
+                "SELECT vehicle_time, odometer_km, fuel_pct, range_km, lat, lon, location_time FROM telemetry_snapshots "
                 "WHERE fuel_pct IS NOT NULL ORDER BY vehicle_time ASC"
             ).fetchall()
         ]
@@ -1487,7 +1496,7 @@ class TelemetryStore:
         rcols = {r["name"] for r in conn.execute("PRAGMA table_info(refuel_events)").fetchall()}
         if "lat" in rcols and "lon" in rcols:
             for s in conn.execute(
-                "SELECT station, lat, lon FROM refuel_events WHERE station IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL AND deleted_at IS NULL"
+                "SELECT station, lat, lon FROM refuel_events WHERE station IS NOT NULL AND lat IS NOT NULL AND lon IS NOT NULL AND deleted_at IS NULL AND COALESCE(vehicle_id,1)=1 AND COALESCE(status,'confirmed')='confirmed'"
             ).fetchall():
                 known_stations.append({"name": s["station"], "lat": s["lat"], "lon": s["lon"]})
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fav_stations'").fetchone():
@@ -1511,13 +1520,20 @@ class TelemetryStore:
             return best_name
 
         has_draft_cols = "status" in rcols and "range_before_km" in rcols and "lat" in rcols
+        now = _parse_dt(_now_ist_str())
         for prev, curr in zip(rows, rows[1:]):
             t0, t1 = _parse_dt(prev["vehicle_time"]), _parse_dt(curr["vehicle_time"])
-            if t0 and t1 and (t1 - t0).total_seconds() > 48 * 3600:
+            if not t0 or not t1 or not 0 < (t1 - t0).total_seconds() <= 48 * 3600 or t1 > now:
                 continue
             jump = curr["fuel_pct"] - prev["fuel_pct"]
             if jump >= threshold:
-                nearest = _nearest_station(curr.get("lat"), curr.get("lon"))
+                if has_draft_cols and matching_fill(conn, curr["vehicle_time"], curr.get("odometer_km"), 1):
+                    continue
+                fix = _parse_dt(curr.get("location_time"))
+                lat, lon = curr.get("lat"), curr.get("lon")
+                if not fix or abs((fix - t1).total_seconds()) > 600:
+                    lat = lon = None
+                nearest = _nearest_station(lat, lon)
                 if has_draft_cols:
                     cur = conn.execute(
                         """
@@ -1536,8 +1552,7 @@ class TelemetryStore:
                             jump,
                             prev.get("range_km"),
                             curr.get("range_km"),
-                            curr.get("lat"),
-                            curr.get("lon"),
+                            lat, lon,
                             nearest,
                         ),
                     )
@@ -1689,11 +1704,11 @@ class TelemetryStore:
         self._sync_json_mirror()
         return row
 
-    def delete_refuel(self, refuel_id: int) -> bool:
+    def delete_refuel(self, refuel_id: int, revision: int = 0) -> bool:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
-                "UPDATE refuel_events SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-                (_now_ist_str(), refuel_id),
+                "UPDATE refuel_events SET deleted_at = ?, edit_revision=edit_revision+1 WHERE id = ? AND deleted_at IS NULL AND edit_revision=? AND COALESCE(status,'confirmed')='confirmed'",
+                (_now_ist_str(), refuel_id, revision),
             )
             return cur.rowcount > 0
 
@@ -1868,7 +1883,7 @@ class TelemetryStore:
         distance = sum(r["cycle_distance_km"] for r in valid)
         litres = sum(r["cycle_liters"] for r in valid)
         total_spend = sum(r.get("effective_cost_inr") or 0 for r in cycles)
-        priced = [r for r in valid if r["cycle_cost_inr"] > 0]
+        priced = [r for r in valid if r.get("cycle_cost_inr") is not None]
         priced_km = sum(r["cycle_distance_km"] for r in priced)
 
         # Parked 12V drain tracking
@@ -2108,7 +2123,7 @@ class TelemetryStore:
             r = conn.execute("SELECT * FROM telemetry_snapshots WHERE id = ?", (snapshot_id,)).fetchone()
             return self._row_to_snapshot_dict(r, include_raw=True) if r else None
 
-    def export_csv(self, kind: str = "snapshots", vehicle_id: Optional[int] = None) -> str:
+    def export_csv(self, kind: str = "snapshots", vehicle_id: Optional[int] = None, *, private=False) -> str:
         buf = io.StringIO()
         with self._lock, self._connect() as conn:
             if kind == "journeys":
@@ -2127,6 +2142,10 @@ class TelemetryStore:
                     params = (int(vehicle_id),)
                 sql += " ORDER BY event_time DESC"
                 rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+                if private:
+                    for row in rows:
+                        for field in ("lat", "lon", "station", "city", "notes"):
+                            row[field] = None
                 fields = [
                     "id", "vehicle_id", "event_time", "source", "odometer_km", "fuel_before_pct",
                     "fuel_after_pct", "added_pct", "liters_actual", "cost_inr", "discount",

@@ -20,6 +20,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import threading
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,9 +29,44 @@ import uuid
 from config import DEFAULT_SETTINGS
 from db_manager import write_once, connect_sqlite, get_db_lock
 from fuelio_importer import fuel_type_label, parse_fuelio_csv
+from telemetry_store import matching_fill
 from trip_rules import EDIT_FIELDS, check_coordinates, check_revision, expire_active, timed, trip_times, TripConflict
 
 logger = logging.getLogger("venue_hub")
+
+
+def fuel_time(value):
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?", value):
+        raise ValueError("Use YYYY-MM-DD HH:MM for the fill time.")
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    local = dt.astimezone(IST) if dt.tzinfo else dt.replace(tzinfo=IST)
+    if local > _now_ist() + timedelta(minutes=5):
+        raise ValueError("Fill time cannot be in the future.")
+    return local.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def validate_purchase(liters, cost, price):
+    if cost is None and liters is None:
+        raise ValueError("Provide litres or total cost.")
+    for value in (liters, cost, price):
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise ValueError("Invalid purchase amount.")
+    if liters == 0 or price == 0:
+        raise ValueError("Volume and price must be positive.")
+    # Allow half a display unit of rounding on both two-decimal inputs.
+    if liters and price and cost is not None and abs(liters * price - cost) > .01 + .005 * (price + liters):
+        raise ValueError("Total before discount must match litres times unit price.")
+
+
+def validate_odometer(conn, vid, stamp, odo, skip=None):
+    if odo is None or odo < 0 or not math.isfinite(odo):
+        raise ValueError("A valid odometer reading is required.")
+    bad = conn.execute("""SELECT 1 FROM refuel_events WHERE COALESCE(vehicle_id,1)=?
+        AND deleted_at IS NULL AND COALESCE(status,'confirmed')='confirmed' AND id<>?
+        AND ((event_time<? AND odometer_km>?) OR (event_time>? AND odometer_km<?)) LIMIT 1""",
+        (vid, skip or -1, stamp, odo, stamp, odo)).fetchone()
+    if bad:
+        raise ValueError("Odometer conflicts with an earlier or later fill.")
 
 
 def _opt_nonneg(payload: Dict[str, Any], key: str) -> Optional[float]:
@@ -361,7 +397,7 @@ class FuelioStore:
         except Exception as exc:
             logger.warning("Auto-import of Fuelio seed CSV failed: %s", exc)
 
-    def import_fuelio_csv(self, csv_text: str, vehicle_id: int = 1) -> Dict[str, Any]:
+    def import_fuelio_csv(self, csv_text: str, vehicle_id: int = 1, *, preview=False) -> Dict[str, Any]:
         parsed = parse_fuelio_csv(csv_text)
         counts = {
             "vehicles_updated": 0,
@@ -371,45 +407,70 @@ class FuelioStore:
             "stations_imported": 0,
         }
         with self._lock, self._connect() as conn:
-            if parsed["vehicles"]:
-                v = parsed["vehicles"][0]
-                existing = conn.execute("SELECT id FROM vehicles WHERE id = ?", (vehicle_id,)).fetchone()
-                if existing:
-                    conn.execute(
-                        "UPDATE vehicles SET name=?, model=?, year=?, plate=?, tank_capacity_l=?, insurance=?, description=? WHERE id=?",
-                        (v["name"], v["model"], v["year"], v["plate"], v["tank_capacity_l"], v["insurance"], v["description"], vehicle_id),
-                    )
-                else:
-                    conn.execute(
-                        "INSERT INTO vehicles (id, name, make, model, year, plate, tank_capacity_l, fuel_type_default, insurance, description, is_active) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
-                        (vehicle_id, v["name"], "Hyundai", v["model"], v["year"], v["plate"], v["tank_capacity_l"], v["fuel_type_default"], v["insurance"], v["description"]),
-                    )
-                counts["vehicles_updated"] += 1
+            car = conn.execute("SELECT tank_capacity_l FROM vehicles WHERE id=?", (vehicle_id,)).fetchone()
+            if not car:
+                raise ValueError("Select an existing vehicle.")
+            if not any(parsed[k] for k in ("logs", "trips", "costs", "fav_stations")):
+                raise ValueError("No recognised history sections.")
+            # History imports never overwrite vehicle profiles.
+            counts["duplicates"] = 0
+            statements = []
+            counters = []
+
+            def stage(counter, sql, params):
+                statements.append((sql, params))
+                counters.append(counter)
 
             for cat in parsed["cost_categories"]:
                 color = cat["color"] if cat["color"] and cat["color"].lower() != "#000000" else "#64748B"
-                conn.execute(
+                stage(None,
                     "INSERT INTO cost_categories (id, name, priority, color) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, priority=excluded.priority, color=excluded.color",
+                    "ON CONFLICT(id) DO NOTHING",
                     (cat["id"], cat["name"], cat["priority"], color),
                 )
 
             for tc in parsed["trip_categories"]:
-                conn.execute(
+                stage(None,
                     "INSERT INTO trip_categories (id, name, guid) VALUES (?, ?, ?) "
-                    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, guid=excluded.guid",
+                    "ON CONFLICT(id) DO NOTHING",
                     (tc["id"], tc["name"], tc.get("guid")),
                 )
 
-            for log in parsed["logs"]:
-                dup = conn.execute(
-                    "SELECT id FROM refuel_events WHERE event_time = ? AND ABS(COALESCE(odometer_km,0) - ?) < 0.5",
-                    (log["event_time"], log["odometer_km"]),
-                ).fetchone()
+            existing = conn.execute(
+                "SELECT * FROM refuel_events WHERE COALESCE(vehicle_id,1)=?", (vehicle_id,)
+            ).fetchall()
+            by_reading = {(r["event_time"], r["odometer_km"]): r for r in existing}
+            by_uid = {r["fuelio_uid"]: r for r in existing if r["fuelio_uid"]}
+            timeline = [(r["event_time"], r["odometer_km"]) for r in existing
+                        if not r["deleted_at"] and r["status"] == "confirmed" and r["odometer_km"] is not None]
+            for index, log in enumerate(parsed["logs"], 1):
+                try:
+                    stamp = log["event_time"] = fuel_time(log["event_time"])
+                    odo = log["odometer_km"]
+                    validate_purchase(log["liters_actual"], log["cost_inr"], log["price_per_l"])
+                    if odo < 0 or not math.isfinite(odo):
+                        raise ValueError("Invalid odometer.")
+                    if car[0] and (log["liters_actual"] or 0) > car[0]:
+                        raise ValueError("Volume exceeds tank capacity.")
+                    lat, lon = log["lat"], log["lon"]
+                    if (lat is None) != (lon is None) or (lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180)):
+                        raise ValueError("Invalid coordinates.")
+                except ValueError as exc:
+                    raise ValueError(f"Fill {index}: {exc}") from exc
+                dup = by_reading.get((stamp, odo)) or by_uid.get(log["fuelio_uid"])
                 if dup:
+                    if dup["deleted_at"] or dup["status"] != "confirmed" or any(
+                        dup[k] != log[k] for k in ("event_time", "odometer_km", "liters_actual", "cost_inr", "full_tank", "missed_prev")
+                    ):
+                        raise ValueError("Conflicting fill in import. Review existing and deleted fills.")
+                    counts["duplicates"] += 1
                     continue
-                conn.execute(
+                pending = dict(log, status="confirmed", deleted_at=None)
+                by_reading[(stamp, odo)] = pending
+                if log["fuelio_uid"]:
+                    by_uid[log["fuelio_uid"]] = pending
+                timeline.append((stamp, odo))
+                stage("refuels_imported",
                     """
                     INSERT INTO refuel_events (
                         vehicle_id, event_time, source, source_snapshot_time, odometer_km,
@@ -419,18 +480,20 @@ class FuelioStore:
                     ) VALUES (?, ?, 'fuelio', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        vehicle_id, log["event_time"], f"fuelio:{log['event_time']}", log["odometer_km"],
+                        vehicle_id, stamp, f"fuelio:{vehicle_id}:{stamp}:{odo}", odo,
                         log["liters_actual"], log["cost_inr"], log["price_per_l"], log["full_tank"],
                         log["missed_prev"], log["fuel_type"], log["fuel_type_code"], log["lat"], log["lon"],
                         log["city"], log["station"], log["notes"], log["weather_temp_c"],
                         log["exclude_distance"], log["fuelio_uid"],
                     ),
                 )
-                counts["refuels_imported"] += 1
+            ordered = sorted(timeline)
+            if any(b[1] < a[1] for a, b in zip(ordered, ordered[1:])):
+                raise ValueError("Odometer decreases in the combined history.")
 
             for c in parsed["costs"]:
                 guid = c.get("external_guid") or f"fcost:{c['event_time']}:{c['title']}"
-                cur = conn.execute(
+                stage("costs_imported",
                     """
                     INSERT OR IGNORE INTO costs (
                         vehicle_id, title, event_time, odometer_km, category_id, amount, is_income,
@@ -443,11 +506,10 @@ class FuelioStore:
                         c["remind_odo"], c["remind_date"], guid,
                     ),
                 )
-                counts["costs_imported"] += cur.rowcount
 
             for t in parsed["trips"]:
                 guid = t.get("external_guid") or f"ftrip:{t['start_time']}:{t['distance_km']}"
-                cur = conn.execute(
+                stage("trips_imported",
                     """
                     INSERT OR IGNORE INTO external_trips (
                         vehicle_id, source, title, start_name, start_lat, start_lon, start_time,
@@ -464,7 +526,6 @@ class FuelioStore:
                         t["notes"], guid,
                     ),
                 )
-                counts["trips_imported"] += cur.rowcount
 
             for s in parsed["fav_stations"]:
                 dup = conn.execute(
@@ -473,12 +534,24 @@ class FuelioStore:
                 ).fetchone()
                 if dup:
                     continue
-                conn.execute(
+                stage("stations_imported",
                     "INSERT INTO fav_stations (name, brand, lat, lon, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                     (s["name"], s.get("brand"), s["lat"], s["lon"], s.get("description"), _now_str()),
                 )
-                counts["stations_imported"] += 1
 
+            if preview:
+                for name in counters:
+                    if name:
+                        counts[name] += 1
+                return counts
+            if hasattr(conn, "execute_batch"):
+                results = conn.execute_batch(statements)
+                changes = [item["affected_row_count"] for item in results]
+            else:
+                changes = [conn.execute(sql, args).rowcount for sql, args in statements]
+            for name, changed in zip(counters, changes):
+                if name:
+                    counts[name] += changed
         return counts
 
     # ------------------------------------------------------------------
@@ -541,6 +614,16 @@ class FuelioStore:
             r["cycle_distance_km"] = None
             r["status_badge"] = "partial" if full_flag == 0 else "full"
 
+            if first:
+                high_water = None
+            rollback = odo is not None and high_water is not None and odo < high_water
+            if odo is not None:
+                high_water = max(odo, high_water or 0)
+            if rollback or odo is None or not liters or liters <= 0:
+                r["status_badge"] = "invalid_delta" if rollback else "incomplete"
+                last_full_idx = None
+                partial_liters = partial_cost = excluded_km = 0.0
+                continue
             if missed:
                 r["status_badge"] = "missed_prev"
                 last_full_idx = None
@@ -563,20 +646,27 @@ class FuelioStore:
                     if odo is not None and prev_full.get("odometer_km") is not None and liters is not None and liters > 0:
                         dist = odo - prev_full["odometer_km"] - excluded_km - (r.get("exclude_distance") or 0.0)
                         total_l = partial_liters + liters
-                        total_c = partial_cost + (r.get("effective_cost_inr") or 0.0)
+                        cost = r["effective_cost_inr"]
+                        total_c = partial_cost + cost if partial_cost is not None and cost is not None else None
                         if dist > 0 and total_l > 0:
                             r["computed_kml"] = round(dist / total_l, 2)
                             r["cycle_start_time"] = prev_full["event_time"]
                             r["cycle_distance_km"] = round(dist, 1)
                             r["cycle_liters"] = round(total_l, 2)
-                            r["cycle_cost_inr"] = round(total_c, 2)
+                            r["cycle_cost_inr"] = round(total_c, 2) if total_c is not None else None
+                            # The closing purchase belongs to the NEXT drive.
+                            used = rows[last_full_idx:i]
+                            grades = {x["fuel_type"] for x in used}
+                            r["cycle_grade"] = next(iter(grades)) if len(grades) == 1 else None
+                            r["cycle_stations"] = list(dict.fromkeys(x.get("station") for x in used))
                             last_full_idx = i
                             excluded_km = 0.0
                             partial_liters = 0.0
                             partial_cost = 0.0
                             prev_was_missed = False
                         else:
-                            # Invalid non-positive odometer delta: preserve prior anchor & partial liters/cost.
+                            last_full_idx = None
+                            partial_liters = partial_cost = excluded_km = 0.0
                             r["status_badge"] = "invalid_delta"
                     else:
                         r["status_badge"] = "incomplete"
@@ -584,7 +674,8 @@ class FuelioStore:
                 if liters is not None and liters > 0:
                     partial_liters += liters
                     excluded_km += r.get("exclude_distance") or 0.0
-                    partial_cost += (r.get("effective_cost_inr") or 0.0)
+                    cost = r["effective_cost_inr"]
+                    partial_cost = partial_cost + cost if partial_cost is not None and cost is not None else None
                     r["status_badge"] = "partial"
                 else:
                     r["status_badge"] = "incomplete"
@@ -920,17 +1011,17 @@ class FuelioStore:
             if latest_odo_km is not None:
                 odo_vals.append(latest_odo_km)
             span_km = round(max(odo_vals) - min(odo_vals), 1) if len(odo_vals) >= 2 else 0.0
-            cycle_spend = sum((r.get("cycle_cost_inr") if r.get("cycle_cost_inr") is not None else (r.get("effective_cost_inr") or 0.0)) for r in valid_cycles)
-            if tot_cycle_km > 0:
-                fuel_cost_per_km = round(cycle_spend / tot_cycle_km, 2)
-            elif span_km > 0 and len(refuels) >= 2:
-                # Exclude baseline initial fill spend (newest-first list)
-                fuel_cost_per_km = round(sum((r.get("effective_cost_inr") or 0.0) for r in refuels[:-1]) / span_km, 2)
-            else:
-                fuel_cost_per_km = est_cost_per_km
+            priced = [r for r in valid_cycles if r.get("cycle_cost_inr") is not None]
+            priced_km = sum(r["cycle_distance_km"] for r in priced)
+            cycle_spend = sum(r["cycle_cost_inr"] for r in priced)
+            fuel_cost_per_km = round(cycle_spend / priced_km, 2) if priced_km else None
             all_fill_spend_per_km = round(total_fuel_spend / span_km, 2) if span_km > 0 else fuel_cost_per_km
             non_fuel_cost_per_km = round((total_other_expense - total_income) / span_km, 2) if span_km > 0 else 0.0
-            base_fuel_cpk = fuel_cost_per_km if fuel_cost_per_km is not None else (all_fill_spend_per_km if span_km > 0 else None)
+            base_fuel_cpk = fuel_cost_per_km
+            if not valid_cycles and span_km > 0 and all(r["effective_cost_inr"] is not None for r in refuels):
+                # Ownership estimates use the span only when no cycle can be measured.
+                purchases = refuels[:-1] if len(refuels) >= 2 else refuels
+                base_fuel_cpk = sum(r["effective_cost_inr"] for r in purchases) / span_km
             # Aligned TCO: equals fuel_cost_per_km identically when full cycles exist and no non-fuel expenses are logged!
             tco_per_km = round(base_fuel_cpk + non_fuel_cost_per_km, 2) if base_fuel_cpk is not None else None
 
@@ -1056,6 +1147,7 @@ class FuelioStore:
                 "total_other_expense": total_other_expense,
                 "total_income": total_income,
                 "fuel_cost_per_km": fuel_cost_per_km,
+                "priced_cycles": len(priced), "measured_cycles": len(valid_cycles),
                 "non_fuel_cost_per_km": non_fuel_cost_per_km,
                 "all_fill_spend_per_km": all_fill_spend_per_km,
                 "tco_per_km": tco_per_km,
@@ -1210,11 +1302,11 @@ class FuelioStore:
     # ------------------------------------------------------------------
     # CRUD helpers
     # ------------------------------------------------------------------
-    def dismiss_draft_refuel(self, refuel_id: int) -> bool:
+    def dismiss_draft_refuel(self, refuel_id: int, revision: int = 0) -> bool:
         with self._lock, self._connect() as conn:
             cur = conn.execute(
-                "UPDATE refuel_events SET status = 'dismissed' WHERE id = ? AND status = 'draft' AND deleted_at IS NULL",
-                (refuel_id,),
+                "UPDATE refuel_events SET status = 'dismissed', edit_revision=edit_revision+1 WHERE id = ? AND status = 'draft' AND source='auto' AND deleted_at IS NULL AND edit_revision=?",
+                (refuel_id, revision),
             )
             return cur.rowcount > 0
 
@@ -1253,13 +1345,19 @@ class FuelioStore:
         with self._lock, self._connect() as conn:
             return conn.execute(sql, (target_id,)).fetchone() is not None
 
-    def save_refuel_full(self, payload: Dict[str, Any], refuel_id: Optional[int] = None, *, operation=None, attachment=None) -> Dict[str, Any]:
+    def save_refuel_full(self, payload: Dict[str, Any], refuel_id: Optional[int] = None, *, operation=None, attachment=None, confirming=False) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
             existing = None
             if refuel_id is not None:
                 existing = conn.execute("SELECT * FROM refuel_events WHERE id = ? AND deleted_at IS NULL", (refuel_id,)).fetchone()
                 if not existing:
                     raise LookupError("Refuel record not found.")
+
+                expected = "draft" if confirming else "confirmed"
+                if (existing["status"] or "confirmed") != expected or (confirming and existing["source"] != "auto"):
+                    raise sqlite3.IntegrityError("Fill state changed")
+                if str(payload.get("edit_revision")) != str(existing["edit_revision"]):
+                    raise sqlite3.IntegrityError("Fill changed")
 
             def _has(k: str) -> bool:
                 return k in payload
@@ -1281,6 +1379,8 @@ class FuelioStore:
             else:
                 discount = _opt_nonneg(payload, "discount") or 0.0
 
+            if existing is not None and (_has("cost_inr") or _has("liters_actual")) and not _has("price_per_l") and cost is not None and liters:
+                price = None
             if liters is not None and liters == 0:
                 raise ValueError("liters_actual must be greater than 0.")
             if price is not None and price == 0:
@@ -1291,8 +1391,7 @@ class FuelioStore:
                 price = round(cost / liters, 2)
             if liters is None and cost is not None and cost > 0 and price is not None and price > 0:
                 liters = round(cost / price, 2)
-            if liters is None and cost is None and price is None:
-                raise ValueError("Provide at least liters_actual, cost_inr, or price_per_l.")
+            validate_purchase(liters, cost, price)
             if discount > 0 and cost is None:
                 raise ValueError("discount requires cost_inr.")
             if cost is not None and discount > cost:
@@ -1302,10 +1401,7 @@ class FuelioStore:
                 event_time = str(existing["event_time"]).strip()
             else:
                 event_time = str(payload.get("event_time") or _now_str()).strip()
-            if len(event_time) == 16:
-                event_time += ":00"
-            if _parse_dt(event_time) is None:
-                raise ValueError("event_time must be a valid YYYY-MM-DD HH:MM:SS date/time.")
+            event_time = fuel_time(event_time)
 
             odo = existing["odometer_km"] if (existing is not None and not _has("odometer_km")) else _opt_nonneg(payload, "odometer_km")
             has_fb = _has("fuel_before_pct") and payload.get("fuel_before_pct") not in (None, "")
@@ -1350,8 +1446,24 @@ class FuelioStore:
             vid_raw = payload.get("vehicle_id")
             vid = int(vid_raw) if vid_raw not in (None, "") else None
 
+            if existing and vid is not None and vid != (existing["vehicle_id"] or 1):
+                raise ValueError("Cannot move a fill to another vehicle.")
+            eff_vid = vid if vid is not None else ((existing["vehicle_id"] or 1) if existing else 1)
+            car = conn.execute("SELECT tank_capacity_l FROM vehicles WHERE id=?", (eff_vid,)).fetchone()
+            if not car:
+                raise ValueError("Unknown vehicle.")
+            if liters and car[0] and liters > car[0] and str(payload.get("allow_over_capacity")) != "1":
+                raise ValueError("Volume exceeds tank capacity. Confirm the extra volume.")
+            if (lat is None) != (lon is None):
+                raise ValueError("Provide both coordinates or clear both.")
+            validate_odometer(conn, eff_vid, event_time, odo, refuel_id)
+            before = fb if has_fb or not existing else existing["fuel_before_pct"]
+            after = fa if has_fa or not existing else existing["fuel_after_pct"]
+            if before is not None and after is not None and after < before:
+                raise ValueError("Fuel level cannot decrease after a fill.")
+            if confirming and matching_fill(conn, event_time, odo, eff_vid):
+                raise ValueError("A matching fill exists. Review it before dismissing this suggestion.")
             if refuel_id is not None:
-                eff_vid = vid if vid is not None else (existing["vehicle_id"] or 1)
                 eff_fb = fb if has_fb else existing["fuel_before_pct"]
                 eff_fa = fa if has_fa else existing["fuel_after_pct"]
                 eff_added = (eff_fa - eff_fb) if (eff_fa is not None and eff_fb is not None) else existing["added_pct"]
@@ -1362,7 +1474,7 @@ class FuelioStore:
                         added_pct=?, liters_actual=?, cost_inr=?, price_per_l=?, discount=?,
                         full_tank=?, missed_prev=?, fuel_type=?, lat=?, lon=?, city=?,
                         station=?, notes=?, weather_temp_c=?, weather_desc=?, status='confirmed', edit_revision=edit_revision+1
-                    WHERE id=? AND deleted_at IS NULL AND edit_revision=COALESCE(?,edit_revision)
+                    WHERE id=? AND deleted_at IS NULL AND edit_revision=? AND COALESCE(status,'confirmed')=?
                     """,
                     (
                         eff_vid, event_time, odo, eff_fb, eff_fa,
@@ -1372,7 +1484,7 @@ class FuelioStore:
                         round(price, 2) if price is not None else None,
                         round(discount, 2),
                         full_tank, missed_prev, f_type, lat, lon, city,
-                        station, notes, w_temp, w_desc, refuel_id, payload.get("edit_revision"),
+                        station, notes, w_temp, w_desc, refuel_id, payload.get("edit_revision"), expected,
                     ),
                     attachment=attachment, target_id=refuel_id,
                 )

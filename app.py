@@ -1504,7 +1504,8 @@ def _save_refuel_payload(refuel_id: int | None = None):
             (db_mgr.uploads_dir / stored).write_bytes(raw_bytes)
         attachment = (stored, orig, safe_mime, datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
     try:
-        row = fuelio.save_refuel_full(body, refuel_id=refuel_id, operation=g.operation, attachment=attachment)
+        row = fuelio.save_refuel_full(body, refuel_id=refuel_id, operation=g.operation, attachment=attachment,
+                                      confirming=request.endpoint == "api_refuel_confirm")
         return row
     except Exception:
         if attachment:
@@ -1516,7 +1517,7 @@ def _save_refuel_payload(refuel_id: int | None = None):
 def api_refuel_create():
     try:
         row = _save_refuel_payload(refuel_id=None)
-        return jsonify({"refuel": row, "dashboard": _build_dashboard()}), 201
+        return jsonify({"refuel": row, "dashboard": _build_dashboard(vehicle_id=row["vehicle_id"])}), 201
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -1525,7 +1526,7 @@ def api_refuel_create():
 def api_refuel_update(refuel_id: int):
     try:
         row = _save_refuel_payload(refuel_id=refuel_id)
-        return jsonify({"refuel": row, "dashboard": _build_dashboard()})
+        return jsonify({"refuel": row, "dashboard": _build_dashboard(vehicle_id=row["vehicle_id"])})
     except LookupError as exc:
         return jsonify({"error": str(exc)}), 404
     except (ValueError, TypeError) as exc:
@@ -1536,7 +1537,7 @@ def api_refuel_update(refuel_id: int):
 def api_refuel_confirm(refuel_id: int):
     try:
         row = _save_refuel_payload(refuel_id=refuel_id)
-        return jsonify({"refuel": row, "dashboard": _build_dashboard()})
+        return jsonify({"refuel": row, "dashboard": _build_dashboard(vehicle_id=row["vehicle_id"])})
     except LookupError as exc:
         return jsonify({"error": str(exc)}), 404
     except (ValueError, TypeError) as exc:
@@ -1545,16 +1546,18 @@ def api_refuel_confirm(refuel_id: int):
 
 @app.post("/api/refuels/<int:refuel_id>/dismiss")
 def api_refuel_dismiss(refuel_id: int):
-    if not fuelio.dismiss_draft_refuel(refuel_id):
-        return jsonify({"error": "Draft refuel not found."}), 404
+    if not fuelio.dismiss_draft_refuel(refuel_id, request.args.get("revision", -1)):
+        return jsonify(error="Suggestion changed. Refresh and review."), 409
     return jsonify({"ok": True, "dashboard": _build_dashboard()})
 
 
 @app.delete("/api/refuels/<int:refuel_id>")
 def api_refuel_delete(refuel_id: int):
-    if not store.delete_refuel(refuel_id):
-        return jsonify({"error": "Refuel not found."}), 404
-    return jsonify({"ok": True, "dashboard": _build_dashboard()})
+    with store._connect() as conn:
+        target = conn.execute("SELECT vehicle_id FROM refuel_events WHERE id=?", (refuel_id,)).fetchone()
+    if not target or not store.delete_refuel(refuel_id, request.args.get("revision", -1)):
+        return jsonify(error="Fill changed. Refresh and review."), 409
+    return jsonify({"ok": True, "dashboard": _build_dashboard(vehicle_id=target[0])})
 
 
 @app.post("/api/weather")
@@ -2105,8 +2108,20 @@ def api_fuelio_import():
     if not text.strip():
         return jsonify({"error": "Empty CSV file."}), 400
     try:
-        counts = fuelio.import_fuelio_csv(text)
-        return jsonify({"ok": True, "counts": counts, "dashboard": _build_dashboard()})
+        target = (request.form if request.files else _json_dict()).get("vehicle_id")
+        if not str(target).isascii() or not str(target).isdigit():
+            return jsonify(error="Choose a vehicle before importing."), 400
+        preview = request.args.get("preview") == "1"
+        counts = fuelio.import_fuelio_csv(text, vehicle_id=int(target), preview=preview)
+        if preview:
+            return jsonify(ok=True, counts=counts)
+        return jsonify({"ok": True, "counts": counts, "dashboard": _build_dashboard(vehicle_id=int(target))})
+    except ValueError as exc:
+        message = str(exc)
+        if message.startswith(("Fill ", "Missing date in fill", "Invalid odometer in fill", "Invalid amount in fill",
+                               "Repeated history", "Conflicting fill", "Odometer decreases", "No recognised history")):
+            return jsonify(error=message), 400
+        return jsonify(error="Check the destination vehicle and history format."), 400
     except Exception as exc:
         logger.warning("CSV import failed: %s", type(exc).__name__)
         return jsonify({"error": "Import failed — check CSV format and try again."}), 400
@@ -2858,8 +2873,15 @@ def api_export_csv(kind: str):
     vid = None
     if kind == "refuels":
         raw_vid = (request.args.get("vehicle_id") or "").strip()
-        if raw_vid.isascii() and raw_vid.isdigit():
-            vid = int(raw_vid)
+        if not raw_vid.isascii() or not raw_vid.isdigit() or len(raw_vid) > 18:
+            return jsonify(error="Select a vehicle for export."), 400
+        vid = int(raw_vid)
+        with fuelio._connect() as conn:
+            if not conn.execute("SELECT 1 FROM vehicles WHERE id=?", (vid,)).fetchone():
+                return jsonify(error="Unknown vehicle."), 400
+        if request.args.get("private") == "1":
+            return Response(store.export_csv(kind, vehicle_id=vid, private=True),
+                            mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=refuels-private.csv"})
     return Response(store.export_csv(kind, vehicle_id=vid), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="venue_{kind}.csv"'})
 
 

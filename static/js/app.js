@@ -529,7 +529,7 @@ function switchTab(tab, pushUrl = true) {
   if (tab === "overview") invalidateMap("overview");
   if (tab === "timeline") refreshTimeline();
   if (tab === "smart") renderSmart();
-  if (tab === "fuel" && state.activeFuelSub === "map") { renderFuelMap(state.data?.fuelio?.refuels); invalidateMap("fuel"); }
+  if (tab === "fuel" && state.activeFuelSub === "map") { renderFuelMap(getFilteredFuelRows(state.data?.fuelio?.refuels || [])); invalidateMap("fuel"); }
   if (tab === "stations") { renderStationsMap(state.data?.fuelio?.visited_stations, state.data?.fuelio?.fav_stations, stationLatestGps(), isPrivacyMode() ? [] : lastOsmResults, isPrivacyMode() ? [] : lastOsmRouteCoords); invalidateMap("stations"); }
   if (tab === "journeys") invalidateMap("journey");
   if (tab === "reports") loadSnapshotsPage();
@@ -827,7 +827,7 @@ function renderDraftRefuelsBanner() {
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <button type="button" class="btn btn-primary btn-sm" data-confirm-draft="${d.id}">Confirm Fill-Up</button>
-        <button type="button" class="btn btn-sm btn-ghost" data-dismiss-draft="${d.id}">Dismiss</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-revision="${d.edit_revision ?? 0}" data-dismiss-draft="${d.id}">Dismiss</button>
       </div>
     </div>`;
   }).join("");
@@ -839,7 +839,7 @@ function renderDraftRefuelsBanner() {
     if (b.disabled) return;
     b.disabled = true;
     try {
-      const r = await fetch(`/api/refuels/${b.dataset.dismissDraft}/dismiss`, { method: "POST" });
+      const r = await fetch(`/api/refuels/${b.dataset.dismissDraft}/dismiss?revision=${b.dataset.revision}`, { method: "POST" });
       if (r.status === 401 && !demoMode) {
         window.location.href = "/login";
         return;
@@ -1908,7 +1908,8 @@ function renderFuel() {
   const activeFilter = state.fuelFilter || "all";
   document.querySelectorAll("[data-fuel-filter]").forEach((b) => b.classList.toggle("is-active", b.dataset.fuelFilter === activeFilter));
   if ($("fuelCsvExportLink")) {
-    $("fuelCsvExportLink").href = `/api/export/csv/refuels?vehicle_id=${encodeURIComponent(state.vehicleId || 1)}`;
+    $("fuelCsvExportLink").href = fuelExportUrl();
+    $("fuelCsvExportLink").textContent = priv ? "Private CSV" : "Full CSV";
   }
   const allRefuels = f.refuels || [];
   const q = ($("fuelSearchInput").value || "").trim().toLowerCase();
@@ -2017,7 +2018,7 @@ function renderFuel() {
             <div class="fuel-card-notes min-w-0 flex-1">${cleanNotes ? esc(cleanNotes) : "—"}</div>
             <div class="flex items-center gap-1 shrink-0">
               <button type="button" class="btn btn-sm btn-ghost" data-edit-refuel="${r.id}" aria-label="Edit fill-up ${esc(rowLbl)}">Edit / Receipt</button>
-              <button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-del-refuel="${r.id}" aria-label="Delete fill-up ${esc(rowLbl)}">Delete</button>
+              <button type="button" class="btn btn-sm btn-ghost btn-ghost-danger" data-revision="${r.edit_revision ?? 0}" data-del-refuel="${r.id}" aria-label="Delete fill-up ${esc(rowLbl)}">Delete</button>
             </div>
           </div>
         </article>`;
@@ -2048,7 +2049,7 @@ function renderFuel() {
     if (b.disabled) return;
     b.disabled = true;
     try {
-      const r = await fetch(`/api/refuels/${b.dataset.delRefuel}`, { method: "DELETE" });
+        const r = await fetch(`/api/refuels/${b.dataset.delRefuel}?revision=${b.dataset.revision}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) { applyDashboard(j.dashboard); undoDeleteToast("Fill-up moved to Trash.", "refuel_events", b.dataset.delRefuel); }
@@ -2076,11 +2077,19 @@ function renderFuel() {
     const brand = priv ? "Masked" : detectFuelBrand(r.station);
     const b = (brandMap[brand] = brandMap[brand] || { brand, fills: 0, dist: 0, liters: 0, spend: 0, priceSum: 0, priceCnt: 0 });
     b.fills += 1;
-    b.spend += Number(r.effective_cost_inr ?? r.cost_inr ?? 0);
+    b.pricedKm ??= 0;
     if (Number(r.price_per_l) > 0) { b.priceSum += Number(r.price_per_l); b.priceCnt += 1; }
-    if (r.computed_kml != null && r.distance_since_prev_km > 0 && r.liters_actual > 0) {
-      b.dist += Number(r.distance_since_prev_km);
-      b.liters += Number(r.liters_actual);
+  }
+  for (const r of allRefuels) {
+    const brandsUsed = new Set((r.cycle_stations || []).map(s => detectFuelBrand(s || "")));
+    if (brandsUsed.size !== 1 || !r.cycle_distance_km || !r.cycle_liters) continue;
+    const b = brandMap[[...brandsUsed][0]];
+    if (!b) continue;
+    b.dist += r.cycle_distance_km;
+    b.liters += r.cycle_liters;
+    if (r.cycle_cost_inr != null) {
+      b.pricedKm += r.cycle_distance_km;
+      b.spend += r.cycle_cost_inr;
     }
   }
   const brands = Object.values(brandMap)
@@ -2089,7 +2098,7 @@ function renderFuel() {
       ...b,
       avgKml: b.liters > 0 && b.dist > 0 ? b.dist / b.liters : null,
       avgPrice: b.priceCnt > 0 ? b.priceSum / b.priceCnt : null,
-      cpk: b.dist > 0 ? b.spend / b.dist : null,
+      cpk: b.pricedKm > 0 ? b.spend / b.pricedKm : null,
     }))
     .sort((a, b) => (b.avgKml ?? -1) - (a.avgKml ?? -1));
   const brandHtml = !priv && brands.length
@@ -2106,7 +2115,7 @@ function renderFuel() {
     fuelStatCard("Best / Worst", fmtEcon(st.best_kml), `Worst ${fmtEcon(st.worst_kml)}`),
     fuelStatCard("Fill-Ups", `${st.fill_count ?? 0}`, `${fmtVol(st.total_fuel_liters, 1)} total`),
     fuelStatCard("Total Spend", fmtINR(st.total_fuel_spend), avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : "—"),
-    fuelStatCard("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", state.unit === "imperial" ? "Actual spend per mi" : "Actual spend per km"),
+    fuelStatCard("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", `${st.priced_cycles ?? 0} of ${st.measured_cycles ?? 0} cycles with known cost`),
     `<button type="button" id="fuelCompareGradesBtn" class="fuel-compare-cta"><div><div class="micro-label">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-1">Compare 91 vs 95 vs E20</div><div class="text-[11px] text-muted mt-0.5">Real-world economy &amp; ₹/km in Smart Insights</div></div><span class="text-accent font-semibold text-base shrink-0" aria-hidden="true">→</span></button>`,
     brandHtml,
   ].join("");
@@ -2116,6 +2125,10 @@ function renderFuel() {
   });
   if (state.activeFuelSub === "charts") renderFuelCharts(refuels);
   if (state.activeFuelSub === "map") renderFuelMap(refuels);
+}
+
+function fuelExportUrl() {
+  return `/api/export/csv/refuels?vehicle_id=${encodeURIComponent(state.vehicleId || 1)}&private=${isPrivacyMode() ? 1 : 0}`;
 }
 
 function renderFuelCharts(filteredRows = null) {
@@ -2138,7 +2151,19 @@ function renderFuelCharts(filteredRows = null) {
     $("fuelEffFullEmpty")?.classList.remove("hidden");
     destroyChart("fuelEffFull");
   }
-  const mo = state.data?.fuelio?.trends?.monthly || [];
+  const monthly = new Map(), prices = new Map();
+  if (isFiltered) for (const r of [...rows].reverse()) {
+    const key = r.event_time.slice(0,7);
+    if (!monthly.has(key)) monthly.set(key, {month:key, fuel_spend:0, fuel_liters:0});
+    const month = monthly.get(key);
+    month.fuel_spend += r.effective_cost_inr ?? 0;
+    month.fuel_liters += r.liters_actual ?? 0;
+    if (r.price_per_l != null) {
+      if (!prices.has(r.fuel_type)) prices.set(r.fuel_type, {fuel_type:r.fuel_type, points:[]});
+      prices.get(r.fuel_type).points.push({date:r.event_time, price:r.price_per_l});
+    }
+  }
+  const mo = isFiltered ? [...monthly.values()] : state.data?.fuelio?.trends?.monthly || [];
   if (mo.length) {
     $("fuelMonthlyEmpty")?.classList.add("hidden");
     $("fuelMonthlyChart")?.setAttribute("aria-label", `Monthly fuel spend and liters chart across ${mo.length} months`);
@@ -2151,7 +2176,7 @@ function renderFuelCharts(filteredRows = null) {
     destroyChart("fuelMonthly");
   }
   // Upgrade #11: Multi-grade price overlay chart
-  const pTypes = (state.data?.fuelio?.trends?.price_by_type || []).filter((t) => (t.points || []).length > 0);
+  const pTypes = isFiltered ? [...prices.values()] : (state.data?.fuelio?.trends?.price_by_type || []).filter(t => t.points?.length);
   if (pTypes.length) {
     const allDates = [...new Set(pTypes.flatMap((t) => t.points.map((p) => String(p.date || "").slice(0, 10))))].sort();
     const colors = [pal.accent, pal.ok, pal.warn, "#ec4899", "#06b6d4"];
@@ -3449,7 +3474,7 @@ function syncReportExportLinks() {
   if (demoMode) return;
   const vid = state.vehicleId ? String(state.vehicleId) : "";
   const fuelLink = $("rptFuelCsvLink");
-  if (fuelLink) fuelLink.href = vid ? `/api/export/csv/refuels?vehicle_id=${encodeURIComponent(vid)}` : "/api/export/csv/refuels";
+  if (fuelLink) fuelLink.href = fuelExportUrl();
   const costsLink = $("rptCostsCsvLink");
   if (costsLink) costsLink.href = vid ? `/api/export/csv/costs?vehicle_id=${encodeURIComponent(vid)}` : "/api/export/csv/costs";
   const tripsTile = $("rptTripsCsvTile");
@@ -3635,6 +3660,8 @@ function renderRefuelAttachments(row, isDraft) {
 function openRefuelModal(row = null, isDraft = false) {
   if (!state.data || pendingSelection) return showToast("Wait for a confirmed vehicle.", "warning");
   $("refuelForm").reset();
+  $("refuelForm").dataset.vehicle = row?.vehicle_id || state.vehicleId || 1;
+  $("refuelForm").dataset.session = String(Number($("refuelForm").dataset.session || 0) + 1);
   $("refuelEditId").value = row ? row.id : "";
   $("refuelEditId").dataset.revision = row?.edit_revision ?? 0;
   $("refuelIsDraft").value = isDraft ? "1" : "0";
@@ -5068,13 +5095,15 @@ function wireEvents() {
       chip.classList.add("hidden");
       return;
     }
-    const prior = (state.data?.fuelio?.refuels || [])
-      .filter((r) => r.odometer_km != null && Number(r.odometer_km) < odoVal && String(r.id) !== String(editId))
-      .sort((a, b) => Number(b.odometer_km) - Number(a.odometer_km));
+    const when = parseIstMs($("refuelTime").value);
+    const records = state.data?.fuelio?.refuels || [];
+    const prior = records.filter(r => String(r.id) !== String(editId) && parseIstMs(r.event_time) < when)
+      .sort((a,b) => parseIstMs(b.event_time) - parseIstMs(a.event_time));
+    let excluded = records.find(r => String(r.id) === String(editId))?.exclude_distance || 0;
     let partialLiters = 0;
     let anchor = null;
     for (const r of prior) {
-      if (r.missed_prev || r.status_badge === "missed_prev") {
+      if (r.missed_prev || ["missed_prev","incomplete","invalid_delta"].includes(r.status_badge) || r.odometer_km > odoVal) {
         anchor = null;
         break;
       }
@@ -5082,14 +5111,16 @@ function wireEvents() {
         anchor = r;
         break;
       }
-      if (r.liters_actual != null && Number(r.liters_actual) > 0) partialLiters += Number(r.liters_actual);
+      excluded += r.exclude_distance || 0;
+      if (r.liters_actual > 0) partialLiters += Number(r.liters_actual);
     }
     const totalL = lVal + partialLiters;
     if (!anchor || totalL <= 0 || odoVal <= Number(anchor.odometer_km)) {
       chip.classList.add("hidden");
       return;
     }
-    const km = odoVal - Number(anchor.odometer_km);
+    const km = odoVal - Number(anchor.odometer_km) - excluded;
+    if (km <= 0) return chip.classList.add("hidden");
     chip.textContent = `Est. ${fmtEcon(km / totalL)} (+${fmtDist(km, 0)})`;
     chip.className = "badge badge-ok ml-auto tabular-nums";
   };
@@ -5107,13 +5138,13 @@ function wireEvents() {
     const rows = getFilteredFuelRows(state.data?.fuelio?.refuels || []);
     if (!rows.length) return showToast("No filtered rows to export.", "info");
     const priv = isPrivacyMode();
-    const hdr = ["event_time", "odometer_km", "liters_actual", "price_per_l", "cost_inr", "discount", "fuel_type", "full_tank", "computed_kml", "station", "city", "notes"];
+    const hdr = ["event_time", "odometer_km", "liters_actual", "price_per_l", "cost_inr", "discount", "fuel_type", "full_tank", "missed_prev", "cycle_start_time", "cycle_distance_km", "cycle_liters", "computed_kml", "station", "city", "notes"];
     const lines = [hdr.join(",")];
     for (const r of rows) {
       lines.push([
         csvSafeCell(r.event_time), csvSafeCell(r.odometer_km), csvSafeCell(r.liters_actual),
         csvSafeCell(r.price_per_l), csvSafeCell(r.cost_inr), csvSafeCell(r.discount ?? 0),
-        csvSafeCell(r.fuel_type), csvSafeCell(r.full_tank), csvSafeCell(r.computed_kml ?? ""),
+        csvSafeCell(r.fuel_type), csvSafeCell(r.full_tank), csvSafeCell(Number(r.missed_prev)), csvSafeCell(r.cycle_start_time || ""), csvSafeCell(r.cycle_distance_km ?? ""), csvSafeCell(r.cycle_liters ?? ""), csvSafeCell(r.computed_kml ?? ""),
         csvSafeCell(priv ? maskStation(r.station) : (r.station || "")),
         csvSafeCell(priv ? "" : (r.city || "")),
         csvSafeCell(priv ? "" : (r.notes || "")),
@@ -5137,10 +5168,19 @@ function wireEvents() {
     if (!last) return;
     if (last.station && !isPrivacyMode()) $("refuelStation").value = last.station;
     if (last.city && !isPrivacyMode()) $("refuelCity").value = last.city;
-    if (last.fuel_type) $("refuelType").value = last.fuel_type;
-    if (last.price_per_l != null) $("refuelPrice").value = Number(last.price_per_l).toFixed(2);
-    if (last.cost_inr != null && !$("refuelCost").value) $("refuelCost").value = last.cost_inr;
-    if (last.liters_actual != null && !$("refuelLiters").value) $("refuelLiters").value = last.liters_actual;
+    const grade = $("refuelType");
+    if (last.fuel_type) {
+      if (![...grade.options].some(o => o.value === last.fuel_type)) {
+        const option = new Option(last.fuel_type, last.fuel_type);
+        option.dataset.customGrade = "1";
+        grade.add(option);
+      }
+      grade.value = last.fuel_type;
+    }
+    if (last.price_per_l != null) {
+      $("refuelPrice").value = Number(last.price_per_l).toFixed(2);
+      $("refuelPrice").dispatchEvent(new Event("input"));
+    }
     updateRefuelLiveEff();
     showToast("Repeated last station, grade & price.", "info");
   });
@@ -5192,10 +5232,12 @@ function wireEvents() {
     updateRefuelLiveEff();
   };
   $("refuelTime")?.addEventListener("input", () => {
+    updateRefuelLiveEff();
     const fixTs = $("refuelForm").dataset.autoFix;
     if (fixTs) {
       const diff = Math.abs(parseIstMs($("refuelTime").value) - parseIstMs(fixTs));
       if (Number.isFinite(diff) && diff > 1800000) {
+        $("refuelLat").value = $("refuelLon").value = "";
         $("refuelForm").dataset.autoFix = "";
         $("refuelFixNote").textContent = "Cleared auto GPS fix because fill-up time differs from latest fix.";
       }
@@ -5218,30 +5260,9 @@ function wireEvents() {
     } catch { showToast("Weather service unreachable.", "danger"); }
     finally { btn.disabled = false; }
   };
-  $("refuelPhotoInput").onchange = async (e) => {
-    const f = e.target.files[0], rid = $("refuelEditId").value, isDraft = $("refuelIsDraft").value === "1";
-    // On create or draft-confirm, keep the photo queued so it submits atomically with the form
-    if (!f || !rid || isDraft) return;
-    if (demoMode) { e.target.value = ""; return showToast("Exit Demo Mode to upload receipts.", "info"); }
-    e.target.disabled = true;
-    try {
-      const fd = new FormData(); fd.append("file", f); fd.append("target_type", "refuel"); fd.append("target_id", rid);
-      const r = await fetch("/api/attachments", { method: "POST", body: fd });
-      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-      const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) {
-        applyDashboard(j.dashboard);
-        renderRefuelAttachments(j.dashboard.fuelio.refuels.find((x) => x.id === Number(rid)), false);
-        showToast("Receipt attached.", "success");
-      } else {
-        showToast(j.error || `Upload failed (HTTP ${r.status}).`, "danger");
-      }
-    } catch {
-      showToast("Network error while uploading receipt.", "danger");
-    } finally {
-      e.target.disabled = false;
-      e.target.value = "";
-    }
+  // Keep edits and receipt attachments in the same revision-checked save.
+  $("refuelPhotoInput").onchange = () => {
+    if ($("refuelPhotoInput").files.length) showToast("Receipt will attach when you save.", "info");
   };
   $("refuelOdo")?.addEventListener("invalid", () => {
     const details = $("refuelOdo").closest("details");
@@ -5265,7 +5286,9 @@ function wireEvents() {
       showToast("Removed the previous GPS fix. Saving without location.", "info");
     }
     const costVal = $("refuelCost").value.trim(), litVal = $("refuelLiters").value.trim(), priceVal = $("refuelPrice").value.trim();
-    if (!costVal && !litVal && !priceVal) return showToast("Enter at least Total Cost (₹) or Fuel (L).", "warning");
+    if (!costVal && !litVal) return showToast("Enter total cost or litres.", "warning");
+    if (pendingSelection || String(state.vehicleId || 1) !== $("refuelForm").dataset.vehicle)
+      return showToast("Return to the original vehicle to save.", "warning");
     if (costVal !== "" && (!Number.isFinite(Number(costVal)) || Number(costVal) < 0)) return showToast("Total Cost cannot be negative.", "warning");
     if (litVal !== "" && (!Number.isFinite(Number(litVal)) || Number(litVal) <= 0)) return showToast("Fuel Volume must be greater than 0 L.", "warning");
     if (priceVal !== "" && (!Number.isFinite(Number(priceVal)) || Number(priceVal) <= 0)) return showToast("Price/L must be greater than 0.", "warning");
@@ -5284,9 +5307,12 @@ function wireEvents() {
     try {
       const id = $("refuelEditId").value;
       const isDraft = $("refuelIsDraft").value === "1";
-      const existingRow = (id && !isDraft) ? (state.data?.fuelio?.refuels || []).find((x) => String(x.id) === String(id)) : null;
+      const vehicle = $("refuelForm").dataset.vehicle;
+      const tank = state.data?.fuelio?.vehicles?.find(v => String(v.id) === vehicle)?.tank_capacity_l;
+      const over = tank && Number(litVal) > tank;
+      if (over && !await confirmDialog({title:"Above tank capacity", body:`Confirm ${litVal} L for a ${tank} L tank, including any additional containers.`, confirmText:"Confirm volume"})) return;
       const body = {
-        vehicle_id: existingRow?.vehicle_id || state.vehicleId,
+        vehicle_id: Number(vehicle), allow_over_capacity: over ? 1 : 0,
         ...(id ? {edit_revision:Number($("refuelEditId").dataset.revision)} : {}),
         odometer_km: $("refuelOdo").value, event_time: $("refuelTime").value, liters_actual: litVal,
         fuel_type: $("refuelType").value, price_per_l: priceVal, cost_inr: costVal,
@@ -5307,7 +5333,7 @@ function wireEvents() {
           return;
         }
         const fd = new FormData();
-        Object.entries(body).forEach(([k, v]) => { if (v !== null && v !== undefined) fd.append(k, String(v)); });
+        Object.entries(body).forEach(([k, v]) => { if (v !== undefined) fd.append(k, String(v ?? "")); });
         fd.append("file", file);
         const r = await uploadOnce(url, method, fd);
         const j = r.json;
@@ -6050,7 +6076,15 @@ function wireEvents() {
     if (!f) return showToast("Choose a CSV backup file first.", "warning");
     const btn = $("importFuelioBtn"); btn.disabled = true;
     try {
-      const fd = new FormData(); fd.append("file", f);
+      const vehicle = state.data?.fuelio?.vehicles?.find(v => String(v.id) === String(state.vehicleId || 1));
+      if (!vehicle || pendingSelection) return showToast("Select a vehicle first.", "warning");
+      const fd = new FormData(); fd.append("file", f); fd.append("vehicle_id", String(vehicle.id));
+      const preview = await fetch("/api/fuelio/import?preview=1", {method:"POST", body:fd});
+      const plan = await preview.json();
+      if (!preview.ok || !plan.counts) return showToast(plan.error || "Check history format.", "warning");
+      const counts = plan.counts;
+      if (!await confirmDialog({title:"Import history", body:`Add ${counts.refuels_imported} fills to ${vehicle.name} (#${vehicle.id})? ${counts.duplicates} duplicate fills skipped. Up to ${counts.trips_imported} trips, ${counts.costs_imported} costs and ${counts.stations_imported} saved stations. Vehicle details stay unchanged.`, confirmText:"Import history"})) return;
+      if (pendingSelection || String(vehicle.id) !== String(state.vehicleId || 1)) return showToast("Vehicle changed. Review the import again.", "warning");
       const r = await fetch("/api/fuelio/import", { method: "POST", body: fd });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
