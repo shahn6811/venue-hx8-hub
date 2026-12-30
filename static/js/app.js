@@ -2805,13 +2805,20 @@ function renderTrips() {
                 t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : "",
               ].filter(Boolean);
         const catName = getTripCategoryName(t);
+        const isMinorGap = isRec && Number(t.distance_km || 0) < 1.0;
+        const clusterBadge = t.cluster_count >= 2
+          ? `<span class="badge">${t.cluster_count}×${t.cluster_delta_min != null ? ` · ${t.cluster_delta_min > 0 ? `+${t.cluster_delta_min}m` : `${t.cluster_delta_min}m`}` : ""}</span>`
+          : "";
+        const canQuickTag = !isGap && !priv && !demoMode;
         return `
-        <button type="button" aria-pressed="${selected}" class="trip-card ${selected ? "is-selected" : ""} text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" data-tone="${tone}">
+        <div class="trip-card-shell">
+        <button type="button" aria-pressed="${selected}" class="trip-card ${selected ? "is-selected" : ""} ${isMinorGap ? "is-minor-gap" : ""} text-xs" data-tid="${t.id}" data-tsrc="${esc(t.source)}" data-tone="${tone}">
           <div class="flex justify-between items-center gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-muted tabular-nums font-semibold">${esc(String(t.start_time || "").slice(11, 16))}</span>
-              <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
+              <span class="badge ${badgeCls}">${esc(isMinorGap ? "Minor gap" : badgeTxt)}</span>
               ${catName && catName !== "Private" ? `<span class="badge badge-accent">${esc(catName)}</span>` : ""}
+              ${clusterBadge}
             </div>
             <span class="badge badge-accent tabular-nums shrink-0">${fmtDist(t.distance_km, 1)}</span>
           </div>
@@ -2820,8 +2827,10 @@ function renderTrips() {
             ${t.trip_cost != null ? `<span class="text-xs font-semibold text-secondary tabular-nums shrink-0">${fmtINR(t.trip_cost)}${t.trip_cost_estimated ? " est" : ""}</span>` : ""}
           </div>
           ${(t.start_name || t.end_name) ? `<div class="trip-route-track"><div class="trip-route-stop">${esc(fromTxt)}</div><div class="trip-route-stop is-end">${esc(toTxt)}</div></div>` : ""}
-          <div class="trip-meta-row">${metaParts.join("")}</div>
-        </button>`;
+          <div class="trip-meta-row" ${canQuickTag ? 'style="padding-right:64px"' : ""}>${metaParts.join("")}</div>
+        </button>
+        ${canQuickTag ? `<button type="button" class="trip-quick-cat ${catName === "Work" ? "is-work" : ""}" data-quick-cat-tid="${t.id}" data-quick-cat-src="${esc(t.source)}" data-quick-cat-cur="${esc(catName)}" title="Toggle Work / Private">${catName === "Work" ? "Work" : "Private"}</button>` : ""}
+        </div>`;
       }).join("")}
     </div>`;
   }).join("") || `<div class="trip-empty-state"><span class="text-xs text-muted">${emptyMsg}</span></div>`;
@@ -2829,6 +2838,30 @@ function renderTrips() {
     listScroll = $("tripsGroupedList").scrollTop;
     resultScroll = window.scrollY;
     loadTripDetail(Number(el.dataset.tid), el.dataset.tsrc, true);
+  });
+  $("tripsGroupedList").querySelectorAll("[data-quick-cat-tid]").forEach((btn) => btn.onclick = async (ev) => {
+    ev.stopPropagation();
+    const tid = Number(btn.dataset.quickCatTid);
+    const tsrc = btn.dataset.quickCatSrc;
+    const nextCat = btn.dataset.quickCatCur === "Work" ? "Private" : "Work";
+    if (tsrc === "bluelink") {
+      setBluelinkTripCat(tid, nextCat);
+      if (state.selectedTrip?.id === tid && state.selectedTrip?.source === "bluelink") syncDetailCategoryButtons(nextCat);
+      renderTrips();
+      showToast(`Tagged as ${nextCat} (local).`, "success");
+      return;
+    }
+    const cats = state.data?.fuelio?.trip_categories || [];
+    const target = cats.find((c) => c.name.toLowerCase() === nextCat.toLowerCase());
+    if (!target || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await fetch(`/api/journeys/${tid}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: tsrc, category_id: target.id }) });
+      const res = await r.json().catch(() => ({}));
+      if (r.ok && res.dashboard) { applyDashboard(res.dashboard); showToast(`Tagged as ${nextCat}.`, "success"); }
+      else showToast(res.error || "Could not update tag.", "warning");
+    } catch { showToast("Network error updating tag.", "danger"); }
+    finally { btn.disabled = false; }
   });
   const hiddenBar = $("hiddenTripsBar");
   const hiddenRows = f.hidden_trips || [];
@@ -2987,6 +3020,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
       <div class="trip-metric-val">${esc(value)}</div>
       ${sub ? `<div class="text-[10.5px] text-muted mt-0.5 tabular-nums">${esc(sub)}</div>` : ""}
     </div>`;
+  const listTrip = (state.data?.fuelio?.trips || []).find((x) => x.id === id && x.source === source) || {};
   $("journeyMetricsGrid").innerHTML = [
     tripMetric("Distance", fmtDist(j.distance_km, 2), distSub),
     tripMetric("Duration", isGap ? "Gap span" : (j.duration_min != null ? fmtDur(j.duration_min) : "—")),
@@ -2994,6 +3028,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
     tripMetric("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", tripCostSub),
     tripMetric("MID / Fuel", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—", estLiters != null ? `~${fmtVol(estLiters, 2)} · ${co2Kg.toFixed(1)} kg CO₂` : ""),
     tripMetric(source === "bluelink" ? "GPS fixes" : "Endpoints", `${(j.points || []).length}`, j.route_source === "phone" ? "phone track" : ""),
+    ...(listTrip.cluster_count >= 2 ? [tripMetric("Repeat Run", `${listTrip.cluster_count}× · ${listTrip.cluster_avg_min != null ? fmtDur(listTrip.cluster_avg_min) : "—"}`, [listTrip.cluster_delta_min != null ? (listTrip.cluster_delta_min > 0 ? `+${listTrip.cluster_delta_min}m slower` : listTrip.cluster_delta_min < 0 ? `${listTrip.cluster_delta_min}m faster` : "right on avg") : "", listTrip.cluster_avg_kml ? `avg ${fmtEcon(listTrip.cluster_avg_kml)}` : ""].filter(Boolean).join(" · "))] : []),
   ].join("");
   currentTripSnaps = j.snapshots || [];
   $("journeySnapshotsWrap").classList.toggle("hidden", priv || !currentTripSnaps.length);
@@ -3014,6 +3049,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
     if (pts.length) $("routeEvidence").textContent = (est ? (recorded ? `Estimated road - replay uses recorded ${srcTag.toLowerCase()} fixes` : "Estimated road route") :
       recorded ? `Recorded GPS (${srcTag})` : "Endpoints only") + (fallback ? " - Road estimate unavailable" : "");
     pb.classList.toggle("hidden", pts.length < 2 || !recorded);
+    $("playSpeedLegend")?.classList.toggle("hidden", !(recorded && !est && metaPts?.some((p) => Number.isFinite(Number(p.gps_speed_kmh)))));
     $("playSlider").max = Math.max(0, pts.length - 1);
     $("playSlider").value = 0;
     $("playStatusLabel").textContent = recorded ? pts.length + (srcTag === "Phone" ? " Phone GPS fixes" : " GPS fixes") : "";

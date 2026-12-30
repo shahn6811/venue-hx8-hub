@@ -850,6 +850,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     else:
         payload["live_phone_trip"] = None
     _attach_geofence_place_names(payload.get("fuelio", {}).get("trips") or [], geofences)
+    _attach_commute_clusters(payload.get("fuelio", {}).get("trips") or [])
     return payload
 
 
@@ -915,6 +916,70 @@ def _attach_geofence_place_names(trips: list[dict[str, Any]], geofences: list[di
         if sn_final and en_final and sn_final.casefold() != en_final.casefold() and is_generic:
             t["title"] = f"{sn_final} → {en_final}"
             t["title_auto"] = True
+
+
+def _attach_commute_clusters(trips: list[dict[str, Any]], radius_m: float = 350.0) -> None:
+    """Group repeat drives sharing start/end within radius_m (pure local math, ₹0, zero DB writes)."""
+    clusters: list[dict[str, Any]] = []
+    for t in trips:
+        if t.get("status") == "recovered" or t.get("quality") in ("sparse", "recovered"):
+            continue
+        dist = float(t.get("distance_km") or 0.0)
+        if dist < 0.5:
+            continue
+        try:
+            slat, slon = float(t["start_lat"]), float(t["start_lon"])
+            elat, elon = float(t["end_lat"]), float(t["end_lon"])
+            if not all(math.isfinite(x) for x in (slat, slon, elat, elon)):
+                continue
+            if (abs(slat) < 1e-6 and abs(slon) < 1e-6) or (abs(elat) < 1e-6 and abs(elon) < 1e-6):
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        hit = None
+        for cl in clusters:
+            if (
+                _haversine_m(slat, slon, cl["slat"], cl["slon"]) <= radius_m
+                and _haversine_m(elat, elon, cl["elat"], cl["elon"]) <= radius_m
+            ):
+                hit = cl
+                break
+        if hit is None:
+            hit = {
+                "id": len(clusters) + 1,
+                "slat": slat, "slon": slon, "elat": elat, "elon": elon,
+                "items": [],
+            }
+            clusters.append(hit)
+        hit["items"].append(t)
+
+    for cl in clusters:
+        items = cl["items"]
+        if len(items) < 2:
+            continue
+        durs = [float(x["duration_min"]) for x in items if x.get("duration_min") is not None and float(x["duration_min"]) >= 1.0]
+        kmls = [float(x["trip_avg_kml"]) for x in items if x.get("trip_avg_kml") is not None and float(x["trip_avg_kml"]) > 0]
+        avg_min = round(sum(durs) / len(durs), 1) if durs else None
+        avg_kml = round(sum(kmls) / len(kmls), 1) if kmls else None
+        best_kml = round(max(kmls), 1) if kmls else None
+        label = next(
+            (
+                f"{x['start_name']} → {x['end_name']}"
+                for x in items
+                if x.get("start_name") and x.get("end_name")
+                and str(x["start_name"]).casefold() != str(x["end_name"]).casefold()
+            ),
+            f"Repeat route #{cl['id']}",
+        )
+        for x in items:
+            cur_min = float(x["duration_min"]) if x.get("duration_min") is not None and float(x["duration_min"]) >= 1.0 else None
+            x["cluster_id"] = cl["id"]
+            x["cluster_count"] = len(items)
+            x["cluster_label"] = label
+            x["cluster_avg_min"] = avg_min
+            x["cluster_avg_kml"] = avg_kml
+            x["cluster_best_kml"] = best_kml
+            x["cluster_delta_min"] = round(cur_min - avg_min) if (cur_min is not None and avg_min is not None) else None
 
 
 # -------------------- PWA Root-Scope Routes --------------------

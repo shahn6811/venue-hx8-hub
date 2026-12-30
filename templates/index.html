@@ -1324,6 +1324,12 @@
                   </select>
                   <input id="playSlider" type="range" min="0" max="10" value="0" aria-label="Route playback progress" class="flex-1 min-w-[100px]" />
                   <span id="playStatusLabel" class="badge tabular-nums">—</span>
+                  <div id="playSpeedLegend" class="trip-speed-legend" aria-hidden="true">
+                    <span><i style="background:#f59e0b"></i>Slow &lt;15</span>
+                    <span><i style="background:#6366f1"></i>City 15–45</span>
+                    <span><i style="background:#10b981"></i>Hwy 45+</span>
+                    <span><i class="is-stop" style="background:#f59e0b"></i>Stop ≥2m</span>
+                  </div>
                 </div>
                 <div id="journeyMetricsGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs"></div>
                 <div class="card-subtle p-3 space-y-2">

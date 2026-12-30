@@ -492,9 +492,64 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady, re
       } catch { fallback = true; }
     }
     if (version !== routeVersion || isPrivacyMode() || state.selectedTrip?.id !== id || state.selectedTrip?.source !== source) return [];
-    L.polyline(routePoints, { color: estimated ? "#64748b" : "#6366f1", weight: 4, opacity: 0.92,
-      dashArray: recorded && !estimated ? null : "6 8" })
-      .bindPopup(estimated ? "Estimated road route" : recorded ? "Recorded GPS" : "Endpoints only").addTo(layer);
+    const speedBucketColor = (kmh) => {
+      if (kmh < 15) return "#f59e0b";
+      if (kmh < 45) return "#6366f1";
+      return "#10b981";
+    };
+    const hasSpeedData = recorded && !estimated && pts.length >= 2 && pts.some((p) => Number.isFinite(Number(p.gps_speed_kmh)));
+    if (hasSpeedData) {
+      // Group contiguous equal-color segments into minimal Leaflet polylines for 60fps rendering.
+      let segColor = null;
+      let segCoords = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        let spd = Number.isFinite(Number(b.gps_speed_kmh)) ? Number(b.gps_speed_kmh) : NaN;
+        if (!Number.isFinite(spd)) {
+          const dtS = (_parseLocalMs(b.location_time) - _parseLocalMs(a.location_time)) / 1000;
+          spd = dtS > 0 ? Math.min(180, (approxMeters(a.lat, a.lon, b.lat, b.lon) / 1000) / (dtS / 3600)) : 25;
+        }
+        const col = speedBucketColor(spd);
+        if (col !== segColor) {
+          if (segCoords.length >= 2) {
+            L.polyline(segCoords, { color: segColor, weight: 4.2, opacity: 0.94 }).bindPopup("Recorded GPS (speed-colored)").addTo(layer);
+          }
+          segColor = col;
+          segCoords = [[a.lat, a.lon], [b.lat, b.lon]];
+        } else {
+          segCoords.push([b.lat, b.lon]);
+        }
+      }
+      if (segCoords.length >= 2) {
+        L.polyline(segCoords, { color: segColor, weight: 4.2, opacity: 0.94 }).bindPopup("Recorded GPS (speed-colored)").addTo(layer);
+      }
+      // Drop subtle dwell markers wherever vehicle stayed within 40m (or <2 km/h) for >= 2 min (max 12 pins).
+      let stopStartIdx = -1;
+      let stopPins = 0;
+      for (let i = 0; i < pts.length && stopPins < 12; i++) {
+        const isStopped = Number(pts[i].gps_speed_kmh ?? 99) < 2;
+        if (isStopped && stopStartIdx === -1) {
+          stopStartIdx = i;
+        } else if ((!isStopped || i === pts.length - 1) && stopStartIdx !== -1) {
+          const endIdx = isStopped ? i : i - 1;
+          const anchor = pts[stopStartIdx];
+          const moved = approxMeters(anchor.lat, anchor.lon, pts[endIdx].lat, pts[endIdx].lon);
+          const dwellS = (_parseLocalMs(pts[endIdx].location_time) - _parseLocalMs(anchor.location_time)) / 1000;
+          if (dwellS >= 120 && moved <= 45) {
+            stopPins += 1;
+            const mins = Math.max(2, Math.round(dwellS / 60));
+            L.circleMarker([anchor.lat, anchor.lon], {
+              radius: 5, color: "#fff", weight: 1.5, fillColor: "#f59e0b", fillOpacity: 0.95,
+            }).bindPopup(`Stopped · ${mins} min`).addTo(layer);
+          }
+          stopStartIdx = -1;
+        }
+      }
+    } else {
+      L.polyline(routePoints, { color: estimated ? "#64748b" : "#6366f1", weight: 4, opacity: 0.92,
+        dashArray: recorded && !estimated ? null : "6 8" })
+        .bindPopup(estimated ? "Estimated road route" : recorded ? "Recorded GPS" : "Endpoints only").addTo(layer);
+    }
     const fitOpts = { padding: [22, 22], maxZoom: 15, animate: false };
     lastViews.journey = { bounds: routePoints, options: fitOpts };
     map.fitBounds(routePoints, fitOpts);
