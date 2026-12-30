@@ -312,7 +312,7 @@
           </div>
 
           <!-- Tier 1: Purposeful 3-Column Bento Hero Telemetry -->
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="home-hero-grid grid grid-cols-1 lg:grid-cols-12 gap-4">
             <!-- Hero Card A: Fuel & Real Range (5 cols) -->
             <div class="card card-hover hero-card hero-fuel p-5 lg:col-span-5 flex flex-col justify-between gap-4">
               <div class="flex items-start justify-between gap-3">
@@ -492,7 +492,7 @@
               <div class="flex items-start justify-between gap-2">
                 <div><div class="micro-label">Fuel Consumption Trend</div><div id="trendEffMeta" class="text-xs text-muted mt-0.5 tabular-nums">—</div></div>
               </div>
-              <div class="h-[190px] relative"><canvas id="trendConsumptionChart" role="img" aria-label="Fuel consumption trend chart"></canvas><div id="trendEffEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">Need 2 full fill-ups to plot trend.</div></div>
+              <div id="trendEffWrap" class="home-trend-chart-wrap h-[190px] relative"><canvas id="trendConsumptionChart" role="img" aria-label="Fuel consumption trend chart"></canvas><div id="trendEffEmpty" class="hidden absolute inset-0 flex items-center justify-center text-center px-3 text-xs text-muted pointer-events-none">Log 2 full fill-ups to plot your consumption trend.</div></div>
             </div>
             <div class="card p-5 space-y-2.5">
               <div class="flex items-start justify-between gap-2">
@@ -502,7 +502,7 @@
                 </div>
                 <select id="trendPriceTypeSelect" class="app-input home-select hidden" aria-label="Fuel grade"></select>
               </div>
-              <div class="h-[190px] relative"><canvas id="trendPriceChart" role="img" aria-label="Fuel price trend chart"></canvas><div id="trendPriceEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No fuel price history yet.</div></div>
+              <div id="trendPriceWrap" class="home-trend-chart-wrap h-[190px] relative"><canvas id="trendPriceChart" role="img" aria-label="Fuel price trend chart"></canvas><div id="trendPriceEmpty" class="hidden absolute inset-0 flex items-center justify-center text-center px-3 text-xs text-muted pointer-events-none">Log a fill-up with price/L to track fuel price shifts.</div></div>
             </div>
           </div>
 

@@ -301,6 +301,10 @@ function updateMoreAlertDot() {
   dot.classList.toggle("hidden", !(priv || off || hasErr || alerts));
 }
 
+function setFabScrollHidden(hidden) {
+  document.querySelector(".mob-fab-wrap")?.classList.toggle("is-scroll-hidden", Boolean(hidden));
+}
+
 function closeFabMenu() {
   $("mobileFabMenu")?.classList.add("hidden");
   $("mobileQuickFab")?.setAttribute("aria-expanded", "false");
@@ -520,6 +524,7 @@ function switchTab(tab, pushUrl = true) {
     } catch {}
   }
   closeFabMenu();
+  setFabScrollHidden(false);
   void closeOverlay("moreDrawer", { force: true, silent: true });
   $("freshnessPopover")?.classList.add("hidden");
   $("freshnessPopover")?.classList.remove("is-mobile-open");
@@ -1337,6 +1342,7 @@ function renderOverview() {
 
   const pal = getChartPalette();
   const effPts = f.trends?.consumption_points || [];
+  $("trendEffWrap")?.classList.toggle("is-empty", !effPts.length);
   if (effPts.length) {
     $("trendEffEmpty")?.classList.add("hidden");
     $("trendEffMeta").textContent = `Last ${fmtEcon(fStats.last_kml)} · Avg ${fmtEcon(fStats.weighted_avg_kml)}`;
@@ -1468,7 +1474,9 @@ function renderPriceTrendChart() {
   const types = state.data?.fuelio?.trends?.price_by_type || [];
   const chosen = types.find((t) => t.fuel_type === $("trendPriceTypeSelect").value) || types[0];
   const deltaEl = $("trendPriceDeltaPill");
-  if (!chosen || !(chosen.points || []).length) {
+  const hasPricePts = Boolean(chosen && (chosen.points || []).length);
+  $("trendPriceWrap")?.classList.toggle("is-empty", !hasPricePts);
+  if (!hasPricePts) {
     if ($("trendPriceMeta")) $("trendPriceMeta").textContent = "Awaiting priced fill-ups";
     deltaEl?.classList.add("hidden");
     $("trendPriceEmpty")?.classList.remove("hidden");
@@ -4625,10 +4633,24 @@ function wireEvents() {
     e.stopPropagation();
     const menu = $("mobileFabMenu");
     if (!menu) return;
+    setFabScrollHidden(false);
     const willOpen = menu.classList.contains("hidden");
     menu.classList.toggle("hidden", !willOpen);
     $("mobileQuickFab").setAttribute("aria-expanded", String(willOpen));
   });
+  let lastFabScrollY = window.scrollY || 0;
+  window.addEventListener("scroll", () => {
+    const curY = window.scrollY || 0;
+    const menuOpen = !$("mobileFabMenu")?.classList.contains("hidden");
+    const nearTop = curY <= 80;
+    const nearBottom = curY + window.innerHeight >= document.documentElement.scrollHeight - 60;
+    if (menuOpen || nearTop || nearBottom || curY - lastFabScrollY < -6) {
+      setFabScrollHidden(false);
+    } else if (curY - lastFabScrollY > 10) {
+      setFabScrollHidden(true);
+    }
+    lastFabScrollY = curY;
+  }, { passive: true });
   document.querySelectorAll("[data-fab-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
       closeFabMenu();

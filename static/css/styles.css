@@ -829,17 +829,45 @@ body.sidebar-resizing .sidebar-resizer::after {
 @media (max-width: 767px) {
   .quick-strip {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
     gap: 6px;
+    padding-bottom: 2px;
   }
+  .quick-strip::-webkit-scrollbar { display: none; }
   .quick-strip .btn { min-height: 44px; padding: 6px 12px; white-space: nowrap; line-height: 1.25; }
-  .quick-strip #quickParkMapsBtn { flex: 1 1 auto; }
+  .quick-strip .home-layout-toggles { margin-left: 0; flex: 0 0 auto; }
+  #tab-overview :is(.active-journey-banner, .live-phone-banner) { padding: 10px 12px; gap: 8px; }
+  #draftRefuelsBanner .fuel-draft-banner { padding: 10px 12px; gap: 8px; }
   #vehicleSelect, #tab-overview select { min-height: 44px; min-width: 44px; max-width: 100%; }
   #vehicleSelect { max-width: 112px; }
   #mobileSync { min-height: 44px; white-space: normal; }
   #kpiEcon { white-space: nowrap; font-size: clamp(16px, 5vw, 22px); }
   #kpiEconSub { max-width: 46%; }
-  .quick-strip > * { flex-shrink: 0; }
+  .quick-strip > * { flex: 0 0 auto; }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  #tab-overview .home-hero-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #tab-overview .home-hero-grid > .hero-batt {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: 10px 18px;
+    align-items: center;
+  }
+  .home-hero-grid > .hero-batt > #kpiBatterySparkWrap { grid-column: 1; }
+  .home-hero-grid > .hero-batt > .hero-divider {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    border-top: 0;
+    border-left: 1px solid var(--border);
+    padding-top: 0;
+    padding-left: 16px;
+    align-self: stretch;
+    align-content: center;
+  }
 }
 .hero-card {
   position: relative;
@@ -3409,6 +3437,12 @@ dialog.shell-dialog .btn { min-height: 40px; }
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+}
+.mob-fab-wrap.is-scroll-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(18px) scale(0.92);
 }
 .mob-fab-btn {
   width: 50px;
@@ -3541,6 +3575,8 @@ dialog.shell-dialog .btn { min-height: 40px; }
   .alert-row-btn { min-height: 44px; }
 }
 .alert-row-btn:hover { transform: translateY(-1px); filter: brightness(1.04); }
+.home-trend-chart-wrap.is-empty { height: 76px; }
+.home-trend-chart-wrap.is-empty canvas { visibility: hidden; }
 .home-layout-toggles .is-active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--border-accent); }
 #tab-overview.home-compact #homeChartsBlock,
 #tab-overview.home-compact #yirBannerCard { display: none; }
