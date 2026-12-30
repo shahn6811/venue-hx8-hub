@@ -184,13 +184,13 @@
               </svg>
               <span class="hide-sm">Refresh</span>
             </button>
-            <button id="autoPollToggleBtn" type="button" class="refresh-auto hide-sm" title="Pause or resume background cloud polling">Auto: ON</button>
+            <button id="autoPollToggleBtn" type="button" class="refresh-auto hide-sm" aria-pressed="false" title="Pause or resume background cloud polling">Auto</button>
           </div>
 
           <!-- Guarded Amber-Outlined Wake Car Action -->
           <button id="forceWakeBtn" type="button" class="btn btn-wake hide-sm" aria-haspopup="dialog" title="Wake vehicle modem for live pull (uses 12V battery)">
             <svg class="ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7Z"/></svg>
-            <span id="forceWakeText">Wake Car</span>
+            <span id="forceWakeText">Wake car</span>
           </button>
 
           <!-- Compact Utility Cluster (secondary icons fold into More Drawer on <=640px) -->
@@ -256,7 +256,7 @@
 
         <!-- ==================== TAB: HOME (BENTO AUTOMOTIVE COCKPIT) ==================== -->
         <section id="tab-overview" aria-label="Home overview" class="space-y-4">
-          <div id="homeEmptyRetry" class="hidden card home-empty-retry p-4 flex flex-wrap items-center justify-between gap-3">
+          <div id="homeEmptyRetry" role="alert" class="hidden card home-empty-retry p-4 flex flex-wrap items-center justify-between gap-3">
             <div class="text-xs text-primary"><strong>Could not load vehicle telemetry.</strong> Check your connection and retry.</div>
             <button id="homeRetryBtn" type="button" class="btn btn-primary btn-sm">Retry</button>
           </div>
@@ -290,7 +290,7 @@
               <button id="homeCompactBtn" type="button" class="btn btn-sm btn-ghost" aria-pressed="false" title="Toggle compact Home density">Compact</button>
             </div>
           </div>
-          <div id="activeJourneyBanner" class="hidden card active-journey-banner p-4 flex flex-wrap items-center justify-between gap-3">
+          <div id="activeJourneyBanner" role="status" aria-live="polite" class="hidden card active-journey-banner p-4 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
               <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 pulse-dot"></span>
               <div>
@@ -300,15 +300,15 @@
             </div>
             <button id="viewActiveJourneyBtn" type="button" class="btn btn-ok btn-sm">View Trip</button>
           </div>
-          <div id="livePhoneTripBanner" class="hidden card active-journey-banner p-4 flex flex-wrap items-center justify-between gap-3">
+          <div id="livePhoneTripBanner" role="status" aria-live="polite" class="hidden card live-phone-banner p-4 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
-              <span class="w-2.5 h-2.5 rounded-full bg-indigo-500 pulse-dot"></span>
+              <span class="w-2.5 h-2.5 rounded-full live-phone-dot pulse-dot shrink-0"></span>
               <div>
                 <div class="flex items-center gap-2"><span class="text-sm font-semibold text-accent">Live Phone Drive</span><span id="livePhoneTripBadge" class="badge badge-accent">Live</span></div>
                 <div id="livePhoneTripSummary" class="text-xs text-secondary tabular-nums">—</div>
               </div>
             </div>
-            <a href="/phone-gps" class="btn btn-sm btn-primary">Live Map →</a>
+            <a href="/phone-gps" class="btn btn-sm btn-primary shrink-0">Live Map →</a>
           </div>
 
           <!-- Tier 1: Purposeful 3-Column Bento Hero Telemetry -->
@@ -328,9 +328,8 @@
                     <div class="micro-label">MID vs Real</div>
                     <span id="kpiRangeDeltaPill" class="hidden badge tabular-nums range-delta-pill"></span>
                   </div>
-                  <div class="flex flex-col items-end 2xl:flex-row 2xl:items-center gap-0.5 2xl:gap-2 mt-1.5 tabular-nums text-xs">
+                  <div class="flex flex-col items-end gap-0.5 mt-1.5 tabular-nums text-xs">
                     <span class="text-muted whitespace-nowrap">MID <strong id="kpiMidDteMini" class="text-secondary">—</strong></span>
-                    <span class="text-muted hidden 2xl:inline">·</span>
                     <span class="text-ok font-semibold whitespace-nowrap">Real <strong id="kpiRealDteMini">—</strong></span>
                   </div>
                 </div>
@@ -398,7 +397,7 @@
                 <div id="kpiLocationTile" class="ctx-tile">
                   <div id="kpiCtx2Label" class="text-[10px] uppercase tracking-wider text-muted font-semibold">Location</div>
                   <div id="kpiDust" class="font-semibold text-primary tabular-nums mt-0.5 ctx-loc-val">—</div>
-                  <div id="kpiDustSub" class="text-[10px] text-muted leading-tight mt-0.5">—</div>
+                  <div id="kpiDustSub" class="text-[10px] text-muted leading-tight mt-0.5 tabular-nums">—</div>
                 </div>
               </div>
             </div>
@@ -406,18 +405,18 @@
 
           <!-- Next Action Ownership Radar (Budget + Service + Document Expiry) -->
           <div id="homeActionRadar" class="action-radar-grid">
-            <button type="button" class="card card-hover p-3.5 text-left" data-goto="costs">
+            <button id="radarBudgetCard" type="button" class="card card-hover home-radar-card p-3.5 text-left" data-goto="costs">
               <div class="micro-label">Monthly Budget Pace</div>
               <div id="radarBudgetVal" class="kpi-num text-base text-primary mt-1 tabular-nums">—</div>
               <div class="freshness-sla mt-1.5" aria-hidden="true"><div id="radarBudgetBar" class="freshness-sla-fill"></div></div>
               <div id="radarBudgetSub" class="text-[11px] text-muted mt-1 tabular-nums">Set budget in Settings</div>
             </button>
-            <button type="button" class="card card-hover p-3.5 text-left" data-goto="health">
+            <button id="radarServiceCard" type="button" class="card card-hover home-radar-card p-3.5 text-left" data-goto="health">
               <div class="micro-label">Next Service Due</div>
               <div id="radarServiceVal" class="kpi-num text-base text-primary mt-1 tabular-nums truncate">—</div>
               <div id="radarServiceSub" class="text-[11px] text-muted mt-1 tabular-nums">Add service baseline</div>
             </button>
-            <button type="button" class="card card-hover p-3.5 text-left" data-goto="vault">
+            <button id="radarDocCard" type="button" class="card card-hover home-radar-card p-3.5 text-left" data-goto="vault">
               <div class="micro-label">Soonest Doc Expiry</div>
               <div id="radarDocVal" class="kpi-num text-base text-primary mt-1 tabular-nums truncate">—</div>
               <div id="radarDocSub" class="text-[11px] text-muted mt-1 tabular-nums">No expiring docs</div>
@@ -464,7 +463,7 @@
               </div>
               <div class="grid grid-cols-2 gap-3 text-xs flex-1">
                 <div class="card-subtle p-3.5"><div class="micro-label">Avg Consumption</div><div id="homeFuelAvg" class="kpi-num text-xl text-accent mt-1">—</div><div id="homeFuelRange" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div></div>
-                <div class="card-subtle p-3.5"><div class="micro-label">Last Fuel Price</div><div id="homeLastPrice" class="kpi-num text-xl text-ok mt-1">—</div><div id="homeLastPriceMeta" class="text-[11px] text-muted mt-0.5">—</div></div>
+                <div class="card-subtle p-3.5"><div class="micro-label">Last Fuel Price</div><div id="homeLastPrice" class="kpi-num text-xl text-ok mt-1">—</div><div id="homeLastPriceMeta" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div></div>
                 <div class="card-subtle p-3.5"><div class="micro-label">Total Fuel Spend</div><div id="homeFuelSpend" class="kpi-num text-lg text-primary mt-1">—</div><div id="homeFuelLiters" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div></div>
                 <div class="card-subtle p-3.5"><div class="micro-label">Cost / km</div><div id="homeCostKm" class="kpi-num text-lg text-primary mt-1">—</div><div id="homeTcoKm" class="text-[11px] text-muted mt-0.5 tabular-nums">—</div></div>
               </div>
@@ -476,7 +475,7 @@
                   <h2 class="text-sm font-semibold text-primary">Trip Log</h2>
                   <div id="homeTripCoverage" class="text-[11px] text-muted tabular-nums">—</div>
                 </div>
-                <select id="homePeriodSelect" class="app-input home-select" aria-label="Trip summary period"></select>
+                <select id="homePeriodSelect" class="app-input home-select hidden" aria-label="Trip summary period"></select>
               </div>
               <div class="grid grid-cols-2 gap-3 text-xs flex-1">
                 <div class="card-subtle p-3.5 flex flex-col justify-between"><span class="micro-label">Total Trips</span><strong id="homeTripCount" class="kpi-num text-2xl text-primary mt-1">0</strong></div>
@@ -501,7 +500,7 @@
                   <div class="flex flex-wrap items-center gap-1.5"><div class="micro-label">Fuel Price Trend</div><span id="trendPriceDeltaPill" class="hidden badge tabular-nums"></span></div>
                   <div id="trendPriceMeta" class="text-xs text-muted mt-0.5 tabular-nums">—</div>
                 </div>
-                <select id="trendPriceTypeSelect" class="app-input home-select" aria-label="Fuel grade"></select>
+                <select id="trendPriceTypeSelect" class="app-input home-select hidden" aria-label="Fuel grade"></select>
               </div>
               <div class="h-[190px] relative"><canvas id="trendPriceChart" role="img" aria-label="Fuel price trend chart"></canvas><div id="trendPriceEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No fuel price history yet.</div></div>
             </div>
@@ -513,7 +512,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 class="text-sm font-semibold text-primary">Live Vehicle Telemetry</h2>
-                  <p class="text-xs text-muted mt-0.5">Smoothed fuel % filters tank slosh; raw readings shown dashed <span id="mainChartMeta" class="tabular-nums"></span></p>
+                  <p class="text-xs text-muted mt-0.5"><span id="mainChartSubtitle">Smoothed fuel % filters tank slosh; raw readings shown dashed</span> <span id="mainChartMeta" class="tabular-nums"></span></p>
                 </div>
                 <div class="flex gap-2">
                   <select id="chartMetricSelect" class="app-input home-select" aria-label="Telemetry metric">
@@ -534,7 +533,7 @@
             <div id="homeMapCard" class="card p-5 space-y-2.5 flex flex-col">
               <div class="flex items-center justify-between gap-2">
                 <div class="min-w-0">
-                  <h2 class="text-sm font-semibold text-primary">GPS history</h2>
+                  <h2 class="text-sm font-semibold text-primary">GPS History</h2>
                   <span id="miniMapMeta" class="text-[11px] text-muted tabular-nums">—</span>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
