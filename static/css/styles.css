@@ -3781,6 +3781,34 @@ dialog.shell-dialog .btn { min-height: 40px; }
   color: var(--accent);
 }
 .trip-quick-cat:hover { border-color: var(--accent); color: var(--text-primary); }
+.trip-gap-group {
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-2);
+  padding: 6px 10px;
+}
+.trip-gap-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.trip-gap-summary::-webkit-details-marker { display: none; }
+.trip-gap-hint { font-size: 10.5px; color: var(--accent-text); }
+.trip-gap-group[open] .trip-gap-hint { display: none; }
+.trip-gap-group[open] .trip-gap-summary::after { content: "Hide"; font-size: 10.5px; color: var(--accent-text); }
+.trip-gap-summary:hover { color: var(--text); }
+.trip-log-gap-btn { border-color: var(--border-accent); color: var(--accent-text); }
+@media (max-width: 767px) {
+  .trip-gap-summary { min-height: 44px; }
+  #tab-journeys .trip-card-shell:has(.trip-log-gap-btn) .trip-meta-row { padding-right: 102px !important; }
+}
 .trip-speed-legend {
   display: flex;
   flex-wrap: wrap;
