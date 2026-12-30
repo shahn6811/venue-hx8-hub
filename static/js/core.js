@@ -1,9 +1,13 @@
+const VALID_TRIP_FILTERS = new Set(["all", "bluelink", "phone", "manual", "work", "private", "sparse", "recovered", "gps"]);
+const savedTripFilter = (() => { try { const v = localStorage.getItem("venue_trip_filter") || "all"; return VALID_TRIP_FILTERS.has(v) ? v : "all"; } catch { return "all"; } })();
+
 export const state = {
   data: null,
   unit: localStorage.getItem("venue_unit") || "metric",
   activeTab: "overview",
   activeFuelSub: "list",
   activeTripSub: "list",
+  tripFilter: savedTripFilter,
   period: localStorage.getItem("venue_period") || "all",
   vehicleId: null,
   costCatFilter: "all",
