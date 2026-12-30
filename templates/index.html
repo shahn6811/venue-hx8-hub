@@ -300,6 +300,16 @@
             </div>
             <button id="viewActiveJourneyBtn" type="button" class="btn btn-ok btn-sm">View Trip</button>
           </div>
+          <div id="livePhoneTripBanner" class="hidden card active-journey-banner p-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <span class="w-2.5 h-2.5 rounded-full bg-indigo-500 pulse-dot"></span>
+              <div>
+                <div class="flex items-center gap-2"><span class="text-sm font-semibold text-accent">Live Phone Drive</span><span id="livePhoneTripBadge" class="badge badge-accent">Live</span></div>
+                <div id="livePhoneTripSummary" class="text-xs text-secondary tabular-nums">—</div>
+              </div>
+            </div>
+            <a href="/phone-gps" class="btn btn-sm btn-primary">Live Map →</a>
+          </div>
 
           <!-- Tier 1: Purposeful 3-Column Bento Hero Telemetry -->
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1252,6 +1262,16 @@
                 <button type="button" class="trip-filter-chip" data-trip-filter="sparse">Sparse</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="recovered">Poll Gap</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="gps">Has GPS</button>
+              </div>
+              <div id="livePhoneTripBannerLog" class="hidden card active-journey-banner p-3 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="w-2 h-2 rounded-full bg-indigo-500 pulse-dot shrink-0"></span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-accent">Live Phone Drive</div>
+                    <div id="livePhoneTripLogSummary" class="text-[11px] text-secondary tabular-nums truncate">—</div>
+                  </div>
+                </div>
+                <a href="/phone-gps" class="btn btn-sm btn-primary shrink-0">Open Live →</a>
               </div>
               <div id="tripFilteredBar" class="hidden fuel-filtered-bar tabular-nums">
                 <span id="tripFilteredText"></span>

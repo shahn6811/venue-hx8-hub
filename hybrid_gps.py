@@ -85,3 +85,39 @@ def read_track(db, selected=None, offset=0):
                       "stale" if age > 45000 else "live")
     return {"now": now, "more": more, "vehicle": dict(vehicle) if vehicle and not (selected or offset) else None, "trips": trips,
             "current": current, "route": route}
+
+
+def read_live_phone_trip(db, max_age_ms=180000):
+    """Return active unended phone GPS trip summary if latest fix is recent (<=3 min)."""
+    now = int(time.time() * 1000)
+    since = now - max_age_ms
+    with db._lock, db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='phone_fixes'").fetchone():
+            return None
+        row = conn.execute(
+            """SELECT trip, min(t) AS start_ms, max(t) AS last_ms, max(ended) AS ended, count(*) AS fixes
+               FROM phone_fixes
+               GROUP BY trip
+               HAVING max(t) >= ? AND max(ended) = 0
+               ORDER BY max(t) DESC LIMIT 1""",
+            (since,),
+        ).fetchone()
+        if not row:
+            return None
+        last_fix = conn.execute(
+            "SELECT lat, lon, speed, accuracy FROM phone_fixes WHERE trip = ? ORDER BY t DESC LIMIT 1",
+            (row["trip"],),
+        ).fetchone()
+    age_ms = max(0, now - int(row["last_ms"]))
+    return {
+        "trip": row["trip"],
+        "state": "live" if age_ms <= 45000 else "recent",
+        "start_ms": int(row["start_ms"]),
+        "last_ms": int(row["last_ms"]),
+        "age_s": int(age_ms // 1000),
+        "elapsed_min": round(max(0.0, (int(row["last_ms"]) - int(row["start_ms"])) / 60000.0), 1),
+        "fixes": int(row["fixes"]),
+        "last_speed_kmh": round(float(last_fix["speed"] or 0.0), 1) if last_fix else None,
+        "last_lat": last_fix["lat"] if last_fix else None,
+        "last_lon": last_fix["lon"] if last_fix else None,
+    }

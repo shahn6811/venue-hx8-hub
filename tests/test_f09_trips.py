@@ -435,3 +435,76 @@ def test_phone_fixes_jump_filter_avg_speed_and_accuracy(tmp_path, monkeypatch):
     assert j["avg_speed_kmh"] == 30.0
     detail = c.get(f"/api/journeys/{j['id']}?source=bluelink").get_json()
     assert detail["points"][0]["accuracy_m"] == 6.0
+
+
+def test_upgrades_1_3_5_live_phone_only_and_geofence_naming(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    import time
+    from time_utils import IST
+    from hybrid_gps import read_live_phone_trip
+
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    # Seed a Bluelink snapshot 6h ago so rebuild_journeys runs without skipping
+    old_t = (datetime.now(IST) - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
+    now_ms = int(time.time() * 1000)
+    with hub_app.store._connect() as conn:
+        conn.execute(
+            "INSERT INTO telemetry_snapshots (vehicle_time, fetched_at, source, odometer_km, wheel_speed_kmh, ignition1)"
+            " VALUES (?, ?, 'cached', 1000.0, 0.0, 0)",
+            (old_t, old_t),
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS phone_fixes ("
+            "  trip TEXT NOT NULL, t INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,"
+            "  accuracy REAL NOT NULL DEFAULT 0, speed REAL NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (trip, t))"
+        )
+        # Unmatched live phone drive (~1.4 km over 2 min, active right now)
+        conn.executemany(
+            "INSERT INTO phone_fixes (trip, t, lat, lon, accuracy, speed, ended) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("gps_live_only_01", now_ms - 120_000, 19.0760, 72.8777, 5.0, 28.0, 0),
+                ("gps_live_only_01", now_ms - 60_000, 19.0820, 72.8777, 5.0, 35.0, 0),
+                ("gps_live_only_01", now_ms - 10_000, 19.0890, 72.8777, 5.0, 42.0, 0),
+            ],
+        )
+
+    # Upgrade #1: live_phone_trip reader returns active live drive
+    live = read_live_phone_trip(hub_app.db_mgr)
+    assert live is not None
+    assert live["trip"] == "gps_live_only_01"
+    assert live["state"] == "live"
+    assert live["fixes"] == 3
+    assert live["last_speed_kmh"] == 42.0
+
+    # Upgrade #3: unmatched phone trip surfaces as standalone phone_only journey
+    hub_app.store.rebuild_journeys()
+    rows = _history()
+    assert len(rows) == 1
+    assert rows[0]["quality"] == "phone_only"
+    assert rows[0]["route_source"] == "phone"
+    assert rows[0]["start_odo_km"] is None
+    assert rows[0]["distance_km"] >= 1.0
+
+    # Upgrade #5: saved geofences auto-name start/end & generic title locally
+    trips_sample = [
+        {"title": "Phone GPS Drive (+1.4 km)", "start_name": None, "end_name": None,
+         "start_lat": 19.0760, "start_lon": 72.8777, "end_lat": 19.0890, "end_lon": 72.8777},
+        {"title": "Custom Roadtrip", "start_name": None, "end_name": None,
+         "start_lat": 19.0760, "start_lon": 72.8777, "end_lat": 19.0890, "end_lon": 72.8777},
+    ]
+    gfs = [
+        {"name": "Home", "lat": 19.0760, "lon": 72.8777, "radius_m": 250},
+        {"name": "Office", "lat": 19.0890, "lon": 72.8777, "radius_m": 250},
+    ]
+    hub_app._attach_geofence_place_names(trips_sample, gfs)
+    assert trips_sample[0]["start_name"] == "Home"
+    assert trips_sample[0]["end_name"] == "Office"
+    assert trips_sample[0]["title"] == "Home → Office"
+    assert trips_sample[1]["title"] == "Custom Roadtrip"  # never overwrites custom user title
+
+    # Dashboard exposes live_phone_trip ONLY when hybrid_gps flag is ON
+    assert c.get("/api/dashboard").get_json()["live_phone_trip"] is None
+    c.post("/api/features", json={"flags": {"hybrid_gps": True}})
+    dash_on = c.get("/api/dashboard").get_json()
+    assert dash_on["live_phone_trip"]["trip"] == "gps_live_only_01"

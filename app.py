@@ -67,7 +67,7 @@ from smart_features import (
     render_service_brief_html,
 )
 from itsdangerous import BadData, URLSafeTimedSerializer
-from hybrid_gps import read_track, save_points, prune_tracks
+from hybrid_gps import read_live_phone_trip, read_track, save_points, prune_tracks
 from telemetry_store import TelemetryStore
 from time_utils import IST
 from trip_rules import TripConflict, revision
@@ -845,7 +845,76 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     ov = store.get_runtime_meta("ownership_value", {})
     payload["ownership_value"] = ov if isinstance(ov, dict) else {"purchase_price_inr": 0, "current_value_inr": 0}
     payload["india"] = compute_india_insights(payload, store.get_runtime_meta)
+    if payload["feature_flags"].get("hybrid_gps"):
+        payload["live_phone_trip"] = read_live_phone_trip(db_mgr)
+    else:
+        payload["live_phone_trip"] = None
+    _attach_geofence_place_names(payload.get("fuelio", {}).get("trips") or [], geofences)
     return payload
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    rad = math.pi / 180.0
+    a = math.sin(((lat1 - lat2) * rad) / 2.0) ** 2 + (
+        math.cos(lat1 * rad) * math.cos(lat2 * rad) * math.sin(((lon1 - lon2) * rad) / 2.0) ** 2
+    )
+    return 12_742_000.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _attach_geofence_place_names(trips: list[dict[str, Any]], geofences: list[dict[str, Any]]) -> None:
+    """Pure local haversine matching against saved geofences (₹0, zero external APIs, no DB writes)."""
+    valid_gfs = []
+    for g in geofences or []:
+        try:
+            name = str(g.get("name") or "").strip()
+            lat, lon = float(g["lat"]), float(g["lon"])
+            radius = max(150.0, float(g.get("radius_m") or 250.0))
+            if name and math.isfinite(lat) and math.isfinite(lon):
+                valid_gfs.append((name, lat, lon, radius))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not valid_gfs:
+        return
+
+    def _nearest(lat_raw: Any, lon_raw: Any) -> str | None:
+        try:
+            lat, lon = float(lat_raw), float(lon_raw)
+            if not (math.isfinite(lat) and math.isfinite(lon)) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+                return None
+        except (TypeError, ValueError):
+            return None
+        best_name = None
+        best_d = float("inf")
+        for name, glat, glon, rad in valid_gfs:
+            d = _haversine_m(lat, lon, glat, glon)
+            if d <= rad and d < best_d:
+                best_d = d
+                best_name = name
+        return best_name
+
+    for t in trips:
+        if not t.get("start_name"):
+            sn = _nearest(t.get("start_lat"), t.get("start_lon"))
+            if sn:
+                t["start_name"] = sn
+                t["start_name_auto"] = True
+        if not t.get("end_name"):
+            en = _nearest(t.get("end_lat"), t.get("end_lon"))
+            if en:
+                t["end_name"] = en
+                t["end_name_auto"] = True
+        sn_final = str(t.get("start_name") or "").strip()
+        en_final = str(t.get("end_name") or "").strip()
+        cur_title = str(t.get("title") or "").strip()
+        is_generic = (
+            not cur_title
+            or cur_title.startswith("Venue Drive #")
+            or cur_title.startswith("Phone GPS Drive")
+            or cur_title.startswith("Drive #")
+        )
+        if sn_final and en_final and sn_final.casefold() != en_final.casefold() and is_generic:
+            t["title"] = f"{sn_final} → {en_final}"
+            t["title_auto"] = True
 
 
 # -------------------- PWA Root-Scope Routes --------------------
