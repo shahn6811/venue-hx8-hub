@@ -125,7 +125,7 @@ function computeDemoTripPlan(dist, roundTrip, bufferPct) {
   const avgKml = Number(fStats.weighted_avg_kml || state.data?.smart?.range_comparison?.avg_kml_used || 10.5);
   const lastPrice = Number(fStats.last_fuel_price || 102);
   const tankCap = Number(state.data?.settings?.tank_capacity_l || 45);
-  const fuelPct = Number(state.data?.latest?.fuel_level_pct ?? 50);
+  const fuelPct = Number(state.data?.latest?.fuel_pct_smoothed ?? state.data?.latest?.fuel_pct ?? 50);
   const fuelNow = Math.max(0, (tankCap * fuelPct) / 100);
   const needed = avgKml > 0 ? totalKm / avgKml : 0;
   const required = needed * (1 + bufferPct / 100);

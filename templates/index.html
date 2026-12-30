@@ -679,7 +679,7 @@
                 <div id="smDrainRisk" class="text-base font-semibold text-ok">—</div>
                 <div id="smWakeSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
               </div>
-              <span class="badge badge-ok w-fit">Cloud-cached safe</span>
+              <span id="smSafetyBadge" class="badge badge-ok w-fit">Cloud-cached safe</span>
             </div>
           </div>
 
@@ -716,7 +716,7 @@
                   <div id="smDriftVal" class="kpi-num text-xl text-primary mt-2">—</div>
                   <div id="smDriftSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
                 </div>
-                <button id="smScoreBtn" type="button" class="sm-score-btn" aria-expanded="false" aria-controls="smScoreDetail" aria-label="Toggle driving score breakdown">
+                <button id="smScoreBtn" type="button" class="sm-score-btn" title="Click for driving score breakdown" aria-expanded="false" aria-controls="smScoreDetail" aria-label="Toggle driving score breakdown">
                   <svg class="w-16 h-16 smart-score-ring" data-state="none" viewBox="0 0 64 64" aria-hidden="true">
                     <circle cx="32" cy="32" r="26" fill="none" stroke="var(--ring-track)" stroke-width="5.5" />
                     <circle id="smScoreRing" class="sm-score-arc" cx="32" cy="32" r="26" fill="none" stroke="var(--accent)" stroke-width="5.5" stroke-linecap="round" transform="rotate(-90 32 32)" stroke-dasharray="163.36" stroke-dashoffset="163.36" />
@@ -797,13 +797,13 @@
                 <button id="gfUseCarBtn" type="button" class="btn btn-sm">Use Car GPS</button>
               </div>
               <div id="smGeofenceList" class="space-y-2 text-xs"></div>
-              <form id="geofenceForm" class="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-3 border-t border-default text-xs">
+              <form id="geofenceForm" class="sm-gf-form pt-3 border-t border-default text-xs">
                 <input id="gfEditId" type="hidden" value="" />
-                <input id="gfName" required aria-label="Place name" placeholder="Home / Office" class="app-input sm:col-span-2" />
+                <input id="gfName" required aria-label="Place name" placeholder="Home / Office" class="app-input sm-gf-name" />
                 <input id="gfLat" type="number" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Lat (auto)" class="app-input tabular-nums" />
                 <input id="gfLon" type="number" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Lon (auto)" class="app-input tabular-nums" />
                 <input id="gfRadius" type="number" step="10" min="50" max="5000" value="250" aria-label="Radius in meters" placeholder="Radius (m)" class="app-input tabular-nums" />
-                <div class="flex gap-1.5 col-span-2 sm:col-span-1">
+                <div class="flex gap-1.5 sm-gf-btns">
                   <button id="gfSubmitBtn" type="submit" class="btn btn-primary flex-1">+ Save</button>
                   <button id="gfCancelEditBtn" type="button" class="hidden btn btn-ghost btn-sm" aria-label="Cancel edit">Cancel</button>
                 </div>
@@ -828,7 +828,7 @@
               <h3 class="text-sm font-semibold text-primary">City vs Mixed vs Highway Mix</h3>
               <div id="smCityHighwayBody" class="space-y-2.5 text-xs text-muted">Loading…</div>
             </div>
-            <div data-flag="air_quality_compare" class="hidden card p-5 space-y-2.5">
+            <div data-flag="air_quality_compare" class="hidden card p-5 space-y-2.5 lg:col-span-2">
               <div class="flex items-center justify-between gap-2">
                 <h3 class="text-sm font-semibold text-primary">Outside AQI vs Cabin PM2.5</h3>
                 <button id="refreshAqiBtn" type="button" class="btn btn-sm">Check AQI</button>
@@ -854,10 +854,10 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <h3 class="text-sm font-semibold text-primary">ARAI Claim &amp; Car-vs-Cab Reality Gauge</h3>
                 <div class="flex flex-wrap items-center gap-1.5 text-xs">
-                  <label for="inAraiInput" class="text-muted">ARAI</label>
-                  <input id="inAraiInput" type="number" min="1" max="60" step="0.1" value="18.3" class="app-input tabular-nums w-20" />
-                  <label for="inCabRateInput" class="text-muted">Cab ₹/km</label>
-                  <input id="inCabRateInput" type="number" min="1" max="200" step="0.5" value="18" class="app-input tabular-nums w-20" />
+                  <label for="inAraiInput" class="text-muted whitespace-nowrap">ARAI</label>
+                  <input id="inAraiInput" type="number" min="1" max="60" step="0.1" value="18.3" class="app-input tabular-nums in-inline-num" />
+                  <label for="inCabRateInput" class="text-muted whitespace-nowrap">Cab ₹/km</label>
+                  <input id="inCabRateInput" type="number" min="1" max="200" step="0.5" value="18" class="app-input tabular-nums in-inline-num" />
                   <button id="inSaveBaselinesBtn" type="button" class="btn btn-sm">Save</button>
                 </div>
               </div>
