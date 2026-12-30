@@ -162,7 +162,7 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
         "key": "geo_resilience",
         "label": "Resilient Geo, Mirrors & Dark Tiles",
         "group": "System",
-        "description": "Free-only: persistent DB cache, Overpass mirror fallback, CartoDB Dark/Light tiles, and optional free-tier GEOAPIFY_API_KEY / LOCATIONIQ_API_KEY (no card). Needs Online maps ON.",
+        "description": "Free-only: persistent DB cache, Overpass mirror fallback, themed OpenStreetMap Dark/Light tiles, and optional free-tier GEOAPIFY_API_KEY / LOCATIONIQ_API_KEY (no card). Needs Online maps ON.",
         "default": False,
         "applies_to": "Both",
     },

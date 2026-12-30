@@ -178,7 +178,6 @@ def _get_integration_status() -> dict[str, bool]:
     return {
         "open_meteo_aqi": True,
         "overpass_mirrors": True,
-        "carto_tiles": True,
         "geoapify": bool(os.environ.get("GEOAPIFY_API_KEY", "").strip()),
         "locationiq": bool(os.environ.get("LOCATIONIQ_API_KEY", "").strip()),
         "ors": bool(os.environ.get("ORS_API_KEY", "").strip()),
@@ -683,7 +682,7 @@ def _optimize_response(resp: Response) -> Response:
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; "
             "font-src 'self' data:; "
             "connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'self'"
