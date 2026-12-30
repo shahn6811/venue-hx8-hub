@@ -3,8 +3,8 @@ import { cycleTheme, getChartPalette, initTheme, onThemeChange } from "./theme.j
 import { initPWA, signOut, forgetPack, checkPack } from "./pwa.js";
 import { confirmQueueRemoval, clearQueue, smartWrite, uploadOnce, setQueueContext, closeQueue, setQueueDemoMode } from "./offline-queue.js";
 import { destroyChart, renderBarChart, renderDonutChart, renderLineChart } from "./charts.js";
-import { onlineMaps, clearLocationMaps, formatPlaybackLabel, invalidateMap, recenterMap, renderFuelMap, renderHomePreviewMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
-import { loadAndRenderTimeline } from "./timeline.js";
+import { onlineMaps, clearLocationMaps, focusStationOnMap, formatPlaybackLabel, invalidateMap, recenterMap, renderFuelMap, renderHomePreviewMap, renderJourneyPlaybackMap, renderOverviewMap, renderStationsMap, setPlaybackIndex, stopPlayback, togglePlayback } from "./maps.js";
+import { abortTimelineRequest, loadAndRenderTimeline } from "./timeline.js";
 import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 import { abortFeaturesRequests, clearPrivacyFeatureOutputs, openFeaturesSubTab, renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
@@ -169,6 +169,37 @@ let smPumpBound = false;
 let smRenderPumpFn = null;
 let smMergeDismissed = false;
 let smEditingGfId = null;
+let stationSearchAbort = null;
+let visitedSort = "visits";
+
+function abortStationSearch() {
+  try { stationSearchAbort?.abort(); } catch {}
+  stationSearchAbort = null;
+}
+
+function getFilteredCosts(allCosts) {
+  const priv = isPrivacyMode();
+  const typeFilter = state.costTypeFilter || "all";
+  const q = ($("costSearchInput")?.value || "").trim().toLowerCase();
+  return (allCosts || []).filter((c) => {
+    if (state.costCatFilter !== "all" && String(c.category_id) !== state.costCatFilter) return false;
+    if (typeFilter === "expense" && c.is_income) return false;
+    if (typeFilter === "income" && !c.is_income) return false;
+    if (typeFilter === "recurring" && !(c.repeat_odo || c.repeat_months || c.remind_odo != null || c.remind_date)) return false;
+    if (!q) return true;
+    const hay = `${priv ? "" : `${c.title || ""} ${c.notes || ""}`} ${c.category_name || ""} ${c.event_time || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function clearTimelineFilters(syncLegendFn) {
+  state.timelineKind = "all";
+  state.timelineOffset = 0;
+  if ($("tlKindSelect")) $("tlKindSelect").value = "all";
+  if ($("tlSearchInput")) $("tlSearchInput").value = "";
+  syncLegendFn?.("all");
+  refreshTimeline();
+}
 
 function jumpToFuelFilter(query) {
   if (!query || isPrivacyMode()) return;
@@ -1433,6 +1464,8 @@ function renderMainChart() {
 }
 
 function refreshTimeline() {
+  const isTlFiltered = (state.timelineKind && state.timelineKind !== "all") || Boolean(($("tlSearchInput")?.value || "").trim());
+  $("tlClearFiltersBtn")?.classList.toggle("hidden", !isTlFiltered);
   if (demoMode) {
     const host = $("timelineContainer");
     const kind = state.timelineKind || "all";
@@ -1460,7 +1493,11 @@ function refreshTimeline() {
     limit: 50,
     vehicleId: state.vehicleId,
     onOpenTrip: (id, src) => { switchTab("journeys"); loadTripDetail(id, src); },
-  }).then(() => applyPrivacyMaskToDom());
+    onOpenTab: (t) => switchTab(t),
+    onResetPage: () => { state.timelineOffset = 0; refreshTimeline(); },
+    onRetry: () => refreshTimeline(),
+    onClearFilters: () => clearTimelineFilters((v) => document.querySelectorAll("[data-tl-kind]").forEach((p) => { const act = p.dataset.tlKind === v; p.classList.toggle("is-active", act); p.setAttribute("aria-pressed", String(act)); })),
+  }).then(() => applyPrivacyMaskToDom()).catch(() => {});
 }
 
 function renderSmart() {
@@ -2170,26 +2207,27 @@ function renderCosts() {
     if (prevCat && cats.some((c) => String(c.id) === prevCat)) catSel.value = prevCat;
   }
   const typeFilter = state.costTypeFilter || "all";
-  document.querySelectorAll("[data-cost-type]").forEach((b) => b.classList.toggle("is-active", b.dataset.costType === typeFilter));
-  $("costCatFilterChips").innerHTML = [`<button type="button" class="subtab-btn ${state.costCatFilter === "all" ? "active" : ""}" data-cf="all">All</button>`, ...cats.map((c) => `<button type="button" class="subtab-btn ${state.costCatFilter === String(c.id) ? "active" : ""}" data-cf="${c.id}">${esc(c.name)}</button>`)].join("");
+  document.querySelectorAll("[data-cost-type]").forEach((b) => {
+    const active = b.dataset.costType === typeFilter;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  $("costCatFilterChips").innerHTML = [`<button type="button" class="subtab-btn ${state.costCatFilter === "all" ? "active" : ""}" aria-pressed="${state.costCatFilter === "all"}" data-cf="all">All</button>`, ...cats.map((c) => `<button type="button" class="subtab-btn ${state.costCatFilter === String(c.id) ? "active" : ""}" aria-pressed="${state.costCatFilter === String(c.id)}" data-cf="${c.id}">${esc(c.name)}</button>`)].join("");
   $("costCatFilterChips").querySelectorAll("[data-cf]").forEach((b) => b.onclick = () => { state.costCatFilter = b.dataset.cf; renderCosts(); });
   const q = ($("costSearchInput")?.value || "").trim().toLowerCase();
   const allCosts = f.costs || [];
-  const rows = allCosts.filter((c) => {
-    if (state.costCatFilter !== "all" && String(c.category_id) !== state.costCatFilter) return false;
-    if (typeFilter === "expense" && c.is_income) return false;
-    if (typeFilter === "income" && !c.is_income) return false;
-    if (typeFilter === "recurring" && !(c.repeat_odo || c.repeat_months || c.remind_odo != null || c.remind_date)) return false;
-    if (!q) return true;
-    const hay = `${priv ? "" : `${c.title || ""} ${c.notes || ""}`} ${c.category_name || ""} ${c.event_time || ""}`.toLowerCase();
-    return hay.includes(q);
-  });
+  const rows = getFilteredCosts(allCosts);
   const filtered = Boolean(q || state.costCatFilter !== "all" || typeFilter !== "all");
+  const filteredTotal = rows.reduce((sum, c) => sum + (c.is_income ? -Number(c.amount || 0) : Number(c.amount || 0)), 0);
   if ($("costMatchCount")) $("costMatchCount").textContent = filtered ? `${rows.length} of ${allCosts.length}` : (allCosts.length ? `${allCosts.length} total` : "");
+  $("costFilteredBar")?.classList.toggle("hidden", !filtered);
+  if (filtered && $("costFilteredText")) $("costFilteredText").textContent = `${rows.length} matching · Net ${fmtINR(filteredTotal)}${priv ? " · Search excludes masked titles" : ""}`;
+  $("costCsvFilteredBtn")?.classList.toggle("hidden", !filtered || !rows.length || demoMode);
   $("costsTableBody").innerHTML = rows.map((c) => {
     const remParts = [];
     if (c.remind_date) remParts.push(esc(c.remind_date));
     if (c.remind_odo != null) remParts.push(esc(fmtDist(c.remind_odo, 0)));
+    const isRecurring = Boolean(c.repeat_odo || c.repeat_months);
     const dotCol = /^#[0-9a-fA-F]{3,8}$/.test(String(catColorMap[String(c.category_id)] || "")) ? catColorMap[String(c.category_id)] : "var(--accent)";
     const titleTxt = priv ? maskText(c.title || "") : (c.title || "");
     const noteTxt = !priv && c.notes ? String(c.notes).trim() : "";
@@ -2197,41 +2235,56 @@ function renderCosts() {
     return `
     <tr>
       <td>
-        <div class="flex flex-wrap items-center gap-1.5"><strong class="text-primary font-medium">${esc(titleTxt)}</strong>${attCnt ? `<span class="badge tabular-nums">${icon("paperclip", 10)} ${attCnt}</span>` : ""}</div>
+        <div class="flex flex-wrap items-center gap-1.5"><strong class="text-primary font-medium">${esc(titleTxt)}</strong>${isRecurring ? '<span class="badge badge-accent">Recurring</span>' : ""}${attCnt ? `<span class="badge tabular-nums">${icon("paperclip", 10)} ${attCnt}</span>` : ""}</div>
         <div class="text-[11px] text-muted tabular-nums">${esc(c.event_time)}${noteTxt ? ` · ${esc(noteTxt)}` : ""}</div>
       </td>
-      <td><span class="badge"><span class="cost-cat-dot" style="background:${dotCol}"></span>${esc(c.category_name)}</span></td>
+      <td><button type="button" class="badge cursor-pointer" data-cost-cat-jump="${c.category_id}" aria-label="Filter by ${esc(c.category_name)}"><span class="cost-cat-dot" style="background:${dotCol}"></span>${esc(c.category_name)}</button></td>
       <td class="num">${c.odometer_km != null ? fmtDist(c.odometer_km, 0) : "—"}</td>
       <td class="num font-semibold ${c.is_income ? "text-ok" : "text-primary"}">${c.is_income ? `<span class="badge badge-ok tabular-nums">+${fmtINR(c.amount)}</span>` : fmtINR(c.amount)}</td>
       <td class="text-[11px] text-muted tabular-nums">${remParts.length ? `<span class="badge tabular-nums">${remParts.join(" · ")}</span>` : "—"}</td>
       <td class="num whitespace-nowrap">
-        <button type="button" data-edit-cost="${c.id}" class="btn btn-sm btn-ghost">Edit</button>
-        <button type="button" data-del-cost="${c.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+        <button type="button" data-dup-cost="${c.id}" class="btn btn-sm btn-ghost" aria-label="Duplicate ${esc(titleTxt)}">Dup</button>
+        <button type="button" data-edit-cost="${c.id}" class="btn btn-sm btn-ghost" aria-label="Edit ${esc(titleTxt)}">Edit</button>
+        <button type="button" data-del-cost="${c.id}" class="btn btn-sm btn-ghost btn-ghost-danger" aria-label="Delete ${esc(titleTxt)}">Delete</button>
       </td>
     </tr>`;
   }).join("") || `<tr><td colspan="6" class="py-8 text-center text-muted">${!filtered ? "No cost entries yet." : "No matching cost entries."}</td></tr>`;
-  $("costsTableBody").querySelectorAll("[data-edit-cost]").forEach((b) => b.onclick = () => {
-    const c = f.costs.find((x) => x.id === Number(b.dataset.editCost));
-    if (!c) return;
-    $("costEditId").value = c.id;
-    $("costEditId").dataset.revision = c.edit_revision ?? 0;
-    if ($("costFormTitle")) $("costFormTitle").textContent = `Edit Cost #${c.id}`;
-    if ($("costSubmitBtn")) $("costSubmitBtn").textContent = "Update Entry";
+  $("costsTableBody").querySelectorAll("[data-cost-cat-jump]").forEach((b) => b.onclick = () => {
+    const cid = String(b.dataset.costCatJump);
+    state.costCatFilter = state.costCatFilter === cid ? "all" : cid;
+    renderCosts();
+  });
+  const fillCostForm = (c, isDup) => {
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit or duplicate cost entries.", "info");
+    $("costEditId").value = isDup ? "" : c.id;
+    $("costEditId").dataset.revision = isDup ? "0" : (c.edit_revision ?? 0);
+    if ($("costFormTitle")) $("costFormTitle").textContent = isDup ? "Duplicate Cost" : `Edit Cost #${c.id}`;
+    if ($("costSubmitBtn")) $("costSubmitBtn").textContent = isDup ? "Save Entry" : "Update Entry";
     $("costTitle").value = c.title || "";
     $("costCategory").value = c.category_id || 1;
     $("costIsIncome").value = c.is_income ? "1" : "0";
     $("costAmount").value = c.amount ?? "";
-    $("costOdo").value = c.odometer_km ?? "";
-    $("costTime").value = toLocalInputVal(c.event_time);
+    $("costOdo").value = isDup ? (state.data?.latest?.odometer_km ?? "") : (c.odometer_km ?? "");
+    $("costTime").value = isDup ? "" : toLocalInputVal(c.event_time);
     $("costRepeatOdo").value = c.repeat_odo || 0;
     $("costRepeatMonths").value = c.repeat_months || 0;
     $("costRemindOdo").value = c.remind_odo ?? "";
     $("costRemindDate").value = c.remind_date || "";
     $("costNotes").value = c.notes || "";
-    const det = $("costForm")?.querySelector("details");
-    if (det) det.open = true;
+    const hasMore = Boolean(c.repeat_odo || c.repeat_months || c.remind_odo != null || c.remind_date || c.notes);
+    $("costMoreBadge")?.classList.toggle("hidden", !hasMore);
+    const det = $("costMoreDetails") || $("costForm")?.querySelector("details");
+    if (det && hasMore) det.open = true;
     $("costCancelBtn").classList.remove("hidden");
     $("costTitle").focus();
+  };
+  $("costsTableBody").querySelectorAll("[data-dup-cost]").forEach((b) => b.onclick = () => {
+    const c = f.costs.find((x) => x.id === Number(b.dataset.dupCost));
+    if (c) fillCostForm(c, true);
+  });
+  $("costsTableBody").querySelectorAll("[data-edit-cost]").forEach((b) => b.onclick = () => {
+    const c = f.costs.find((x) => x.id === Number(b.dataset.editCost));
+    if (c) fillCostForm(c, false);
   });
   $("costsTableBody").querySelectorAll("[data-del-cost]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete cost entries.", "info");
@@ -2340,32 +2393,64 @@ function renderOsmResultsList(list, isRoute = false) {
 
 function renderStations() {
   const f = state.data.fuelio;
+  const priv = isPrivacyMode();
   const favs = f.fav_stations || [];
-  $("visitedStationsList").innerHTML = (f.visited_stations || []).length
-    ? (f.visited_stations || []).map((s) => `
-    <div class="st-row-card">
+  const visitedSorted = (f.visited_stations || []).slice();
+  if (visitedSort === "price") {
+    visitedSorted.sort((a, b) => (a.last_price_l == null) - (b.last_price_l == null) || ((a.last_price_l ?? 9999) - (b.last_price_l ?? 9999)));
+  } else if (visitedSort === "kml") {
+    visitedSorted.sort((a, b) => (a.avg_kml == null) - (b.avg_kml == null) || ((b.avg_kml ?? 0) - (a.avg_kml ?? 0)));
+  } else {
+    visitedSorted.sort((a, b) => Number(b.visits || 0) - Number(a.visits || 0));
+  }
+  $("visitedStationsList").innerHTML = visitedSorted.length
+    ? visitedSorted.map((s) => {
+      const hasPin = !priv && s.lat != null && s.lon != null;
+      return `
+    <div class="st-row-card ${hasPin ? "is-clickable" : ""}" ${hasPin ? `data-pan-lat="${s.lat}" data-pan-lon="${s.lon}"` : ""}>
       <div class="min-w-0">
         <div class="font-medium text-primary truncate">${esc(maskStation(s.name))}${s.is_favorite ? ' <span class="badge badge-warn">Fav</span>' : ""}</div>
         <div class="text-[11px] text-muted tabular-nums mt-0.5">${s.visits}× · ${fmtVol(s.total_liters, 1)}${s.avg_kml != null ? ` · ${fmtEcon(s.avg_kml)}` : ""}</div>
       </div>
-      <span class="badge ${s.last_price_l != null ? "badge-ok" : ""} tabular-nums shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
-    </div>`).join("")
+      <div class="flex items-center gap-1.5 shrink-0">
+        <span class="badge ${s.last_price_l != null ? "badge-ok" : ""} tabular-nums">${fmtPricePerVol(s.last_price_l)}</span>
+        ${priv ? "" : `<button type="button" class="btn btn-sm btn-ghost" data-st-fill="${esc(s.name)}" data-st-price="${s.last_price_l ?? ""}" aria-label="Log fill-up at ${esc(s.name)}">+ Fill</button>`}
+      </div>
+    </div>`;
+    }).join("")
     : '<div class="text-muted py-2">No visited stations yet.</div>';
   $("favStationsList").innerHTML = favs.map((s) => {
+    const hasPin = !priv && s.lat != null && s.lon != null;
     const meta = [s.brand ? esc(s.brand) : "", s.last_price_l != null ? esc(fmtPricePerVol(s.last_price_l)) : "", (s.lat == null || s.lon == null) ? "No GPS pin" : ""].filter(Boolean).join(" · ");
+    const maskedName = maskStation(s.name);
     return `
-    <div class="st-row-card">
+    <div class="st-row-card ${hasPin ? "is-clickable" : ""}" ${hasPin ? `data-pan-lat="${s.lat}" data-pan-lon="${s.lon}"` : ""}>
       <div class="min-w-0">
-        <div class="font-medium text-primary truncate">${esc(maskStation(s.name))}</div>
+        <div class="font-medium text-primary truncate">${esc(maskedName)}</div>
         ${meta ? `<div class="text-[11px] text-muted tabular-nums mt-0.5 truncate">${meta}</div>` : ""}
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        <button type="button" data-edit-fav="${s.id}" class="btn btn-sm btn-ghost">Edit</button>
-        <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger">Delete</button>
+        ${priv ? "" : `<button type="button" class="btn btn-sm btn-ghost" data-st-fill="${esc(s.name)}" data-st-price="${s.last_price_l ?? ""}" aria-label="Log fill-up at ${esc(maskedName)}">+ Fill</button>`}
+        <button type="button" data-edit-fav="${s.id}" class="btn btn-sm btn-ghost" aria-label="Edit ${esc(maskedName)}">Edit</button>
+        <button type="button" data-del-fav="${s.id}" class="btn btn-sm btn-ghost btn-ghost-danger" aria-label="Delete ${esc(maskedName)}">Delete</button>
       </div>
     </div>`;
   }).join("") || '<div class="text-muted py-2">No favorites yet.</div>';
+  ["visitedStationsList", "favStationsList"].forEach((hostId) => {
+    $(hostId)?.querySelectorAll("[data-st-fill]").forEach((b) => b.onclick = (e) => {
+      e.stopPropagation();
+      if (isPrivacyMode()) return showToast("Exit Privacy Mode to prefill station details.", "info");
+      openRefuelModal(null, false);
+      if ($("refuelStation")) $("refuelStation").value = b.dataset.stFill || "";
+      if (b.dataset.stPrice && $("refuelPrice")) $("refuelPrice").value = b.dataset.stPrice;
+    });
+    $(hostId)?.querySelectorAll("[data-pan-lat]").forEach((el) => el.onclick = (e) => {
+      if (e.target.closest?.("button")) return;
+      focusStationOnMap(el.dataset.panLat, el.dataset.panLon);
+    });
+  });
   $("favStationsList").querySelectorAll("[data-edit-fav]").forEach((b) => b.onclick = () => {
+    if (isPrivacyMode()) return showToast("Exit Privacy Mode to edit favorite stations.", "info");
     const s = favs.find((x) => String(x.id) === String(b.dataset.editFav));
     if (!s) return;
     if ($("favEditId")) $("favEditId").value = s.id;
@@ -2402,21 +2487,23 @@ function renderStations() {
   const rts = (f.trips || []).filter((t) => t.start_lat != null || t.point_count > 0);
   const rtSel = $("onRouteTripSelect");
   if (rtSel) {
-    const rtSig = rts.map((t) => `${t.uid}:${t.start_time}:${t.title}`).join("|");
+    const rtSig = `${priv ? "P" : "U"}|` + rts.map((t) => `${t.uid}:${t.start_time}:${t.title}`).join("|");
     if (rtSel.dataset.optSig !== rtSig) {
       const prevRt = rtSel.value;
       rtSel.innerHTML = rts.length
-        ? rts.map((t) => `<option value="${esc(t.uid)}">${esc(String(t.start_time || "").slice(0, 10))} — ${esc(t.title)}</option>`).join("")
+        ? rts.map((t) => `<option value="${esc(t.uid)}">${esc(String(t.start_time || "").slice(0, 10))} — ${esc(priv ? maskText(t.title) : t.title)}</option>`).join("")
         : '<option value="">No GPS trips available</option>';
       rtSel.dataset.optSig = rtSig;
       if (prevRt && rts.some((t) => t.uid === prevRt)) rtSel.value = prevRt;
     }
   }
-  if (lastOsmResults.length && !$("osmResultsBox")?.classList.contains("hidden")) {
+  if (priv) {
+    $("osmResultsBox")?.classList.add("hidden");
+  } else if (lastOsmResults.length && !$("osmResultsBox")?.classList.contains("hidden")) {
     renderOsmResultsList(lastOsmResults, lastOsmIsRoute);
   }
   if (state.activeTab === "stations") {
-    renderStationsMap(f.visited_stations, favs, stationLatestGps(), isPrivacyMode() ? [] : lastOsmResults, isPrivacyMode() ? [] : lastOsmRouteCoords);
+    renderStationsMap(f.visited_stations, favs, stationLatestGps(), priv ? [] : lastOsmResults, priv ? [] : lastOsmRouteCoords);
   }
 }
 
@@ -4223,7 +4310,7 @@ function wireEvents() {
     const next = !isPrivacyMode();
     setPrivacyMode(next);
     closeQueue();
-    if (next) { forgetPack(); clearParkGeoCache(); abortFeaturesRequests(); clearPrivacyFeatureOutputs(); }
+    if (next) { forgetPack(); clearParkGeoCache(); abortFeaturesRequests(); abortStationSearch(); abortTimelineRequest(); clearPrivacyFeatureOutputs(); }
     $("homePreview").close();
     clearLocationMaps();
     currentRoutePoints = [];
@@ -4253,6 +4340,8 @@ function wireEvents() {
     if (event.key === "venue_privacy") {
       closeQueue();
       abortFeaturesRequests();
+      abortStationSearch();
+      abortTimelineRequest();
       clearPrivacyFeatureOutputs();
       $("homePreview").close();
       clearLocationMaps();
@@ -4330,6 +4419,8 @@ function wireEvents() {
         !await confirmDialog({ title: "Switch vehicles?", body: "Unfinished form entries will be discarded when switching vehicles.", confirmText: "Switch & Discard", destructive: true })) return;
     if (!$("wakeConfirmModal").classList.contains("hidden")) closeWake();
     abortFeaturesRequests();
+    abortStationSearch();
+    abortTimelineRequest();
     pendingSelection = {vehicle,period};
     $("tab-overview").setAttribute("aria-busy","true");
     updateCountdowns();
@@ -4366,7 +4457,11 @@ function wireEvents() {
   $("snapNextBtn").onclick = () => { state.snapOffset += 40; loadSnapshotsPage(); };
 
   const syncTlLegend = (val) => {
-    document.querySelectorAll("[data-tl-kind]").forEach((p) => p.classList.toggle("is-active", p.dataset.tlKind === val));
+    document.querySelectorAll("[data-tl-kind]").forEach((p) => {
+      const act = p.dataset.tlKind === val;
+      p.classList.toggle("is-active", act);
+      p.setAttribute("aria-pressed", String(act));
+    });
   };
   $("tlKindSelect").onchange = (e) => { state.timelineKind = e.target.value; state.timelineOffset = 0; syncTlLegend(e.target.value); refreshTimeline(); };
   document.querySelectorAll("[data-tl-kind]").forEach((p) => p.onclick = () => {
@@ -4376,10 +4471,11 @@ function wireEvents() {
     syncTlLegend(p.dataset.tlKind);
     refreshTimeline();
   });
+  $("tlClearFiltersBtn")?.addEventListener("click", () => clearTimelineFilters(syncTlLegend));
   $("tlGroupSelect").onchange = (e) => { state.timelineGroup = e.target.value; state.timelineOffset = 0; refreshTimeline(); };
   $("tlSearchInput").oninput = debounce(() => { state.timelineOffset = 0; refreshTimeline(); }, 200);
-  $("tlPrevBtn").onclick = () => { state.timelineOffset = Math.max(0, state.timelineOffset - 50); refreshTimeline(); };
-  $("tlNextBtn").onclick = () => { state.timelineOffset += 50; refreshTimeline(); };
+  $("tlPrevBtn").onclick = () => { state.timelineOffset = Math.max(0, state.timelineOffset - 50); refreshTimeline(); $("tab-timeline")?.scrollIntoView?.({ behavior: "smooth", block: "start" }); };
+  $("tlNextBtn").onclick = () => { state.timelineOffset += 50; refreshTimeline(); $("tab-timeline")?.scrollIntoView?.({ behavior: "smooth", block: "start" }); };
 
   $("tripBackToListBtn")?.addEventListener("click", () => $("tripsGroupedList")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   $("tripMapCenterBtn")?.addEventListener("click", () => recenterMap("journey"));
@@ -4973,6 +5069,49 @@ function wireEvents() {
     $("costAmount").focus();
   }));
   $("costSearchInput")?.addEventListener("input", debounce(renderCosts, 180));
+  $("costClearFiltersBtn")?.addEventListener("click", () => {
+    state.costTypeFilter = "all";
+    state.costCatFilter = "all";
+    if ($("costSearchInput")) $("costSearchInput").value = "";
+    renderCosts();
+  });
+  $("costCsvExportLink")?.addEventListener("click", (e) => {
+    if (demoMode) {
+      e.preventDefault();
+      showToast("Exit Demo Mode to export real CSV data.", "info");
+    }
+  });
+  $("costCsvFilteredBtn")?.addEventListener("click", () => {
+    if (demoMode) return;
+    const rows = getFilteredCosts(state.data?.fuelio?.costs || []);
+    if (!rows.length) return showToast("No filtered cost rows to export.", "info");
+    const priv = isPrivacyMode();
+    const hdr = ["event_time", "title", "category", "is_income", "amount", "odometer_km", "repeat_odo", "repeat_months", "remind_date", "notes"];
+    const lines = [hdr.join(",")];
+    for (const c of rows) {
+      lines.push([
+        csvSafeCell(c.event_time),
+        csvSafeCell(priv ? maskText(c.title || "") : (c.title || "")),
+        csvSafeCell(c.category_name || ""),
+        csvSafeCell(c.is_income ? 1 : 0),
+        csvSafeCell(c.amount),
+        csvSafeCell(c.odometer_km ?? ""),
+        csvSafeCell(c.repeat_odo || 0),
+        csvSafeCell(c.repeat_months || 0),
+        csvSafeCell(c.remind_date || ""),
+        csvSafeCell(priv ? "" : (c.notes || "")),
+      ].join(","));
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "costs_filtered.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
   document.querySelectorAll("[data-cost-type]").forEach((b) => b.onclick = () => {
     state.costTypeFilter = b.dataset.costType;
     renderCosts();
@@ -5005,6 +5144,24 @@ function wireEvents() {
   $("costForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real cost entries.", "info");
+    const amt = Number($("costAmount").value);
+    if (!Number.isFinite(amt) || amt < 0) {
+      $("costAmount").setAttribute("aria-invalid", "true");
+      return showToast("Enter a valid non-negative amount.", "warning");
+    }
+    $("costAmount").removeAttribute("aria-invalid");
+    const numFields = [["costOdo", "odometer"], ["costRepeatOdo", "repeat km"], ["costRepeatMonths", "repeat months"], ["costRemindOdo", "remind odometer"]];
+    for (const [fid, lbl] of numFields) {
+      const raw = $(fid)?.value?.trim();
+      if (raw) {
+        const v = Number(raw);
+        if (!Number.isFinite(v) || v < 0) {
+          $(fid).setAttribute("aria-invalid", "true");
+          return showToast(`Enter a valid non-negative ${lbl}.`, "warning");
+        }
+        $(fid).removeAttribute("aria-invalid");
+      }
+    }
     const submitBtn = e.submitter || $("costForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
@@ -5020,7 +5177,7 @@ function wireEvents() {
           title: $("costTitle").value.trim(),
           category_id: Number($("costCategory").value),
           is_income: $("costIsIncome").value === "1",
-          amount: Number($("costAmount").value),
+          amount: amt,
           odometer_km: $("costOdo").value !== "" ? $("costOdo").value : null,
           event_time: fromLocalInputVal($("costTime").value),
           repeat_odo: $("costRepeatOdo").value || 0,
@@ -5036,12 +5193,25 @@ function wireEvents() {
         return;
       }
       resetCostForm();
+      $("costMoreBadge")?.classList.add("hidden");
       if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast(id ? "Cost updated." : "Cost saved.", "success"); }
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
   };
 
+  $("stMapCenterBtn")?.addEventListener("click", () => recenterMap("stations"));
+  $("visitedSortSelect")?.addEventListener("change", (e) => { visitedSort = e.target.value || "visits"; renderStations(); });
+  $("favUseCarBtn")?.addEventListener("click", () => {
+    if (demoMode) return showToast("Exit Demo Mode to use live vehicle GPS.", "info");
+    if (isPrivacyMode()) return showToast("Location hidden in privacy mode.", "info");
+    const lat = stationLatestGps()?.lat;
+    const lon = stationLatestGps()?.lon;
+    if (lat == null || lon == null) return showToast("No vehicle GPS fix available.", "warning");
+    $("favLat").value = Number(lat).toFixed(6);
+    $("favLon").value = Number(lon).toFixed(6);
+    showToast("Filled coordinates from latest car fix.", "info");
+  });
   $("favCancelBtn")?.addEventListener("click", resetFavStationForm);
   $("favStationForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -5051,28 +5221,43 @@ function wireEvents() {
     if ((latVal === "") !== (lonVal === "")) {
       return showToast("Enter both Latitude and Longitude, or leave both blank.", "warning");
     }
+    let latNum = null, lonNum = null;
+    if (latVal !== "") {
+      latNum = Number(latVal);
+      lonNum = Number(lonVal);
+      if (!Number.isFinite(latNum) || !Number.isFinite(lonNum) || latNum < -90 || latNum > 90 || lonNum < -180 || lonNum > 180) {
+        return showToast("Enter valid latitude (-90..90) and longitude (-180..180).", "warning");
+      }
+    }
+    const priceRaw = $("favPrice").value.trim();
+    if (priceRaw !== "") {
+      const pNum = Number(priceRaw);
+      if (!Number.isFinite(pNum) || pNum < 0) {
+        $("favPrice").setAttribute("aria-invalid", "true");
+        return showToast("Price per liter must be non-negative.", "warning");
+      }
+      $("favPrice").removeAttribute("aria-invalid");
+    }
     const editId = $("favEditId")?.value;
     const submitBtn = e.submitter || $("favStationForm").querySelector("button[type='submit']");
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const r = await fetch(editId ? `/api/stations/${editId}` : "/api/stations", {
-        method: editId ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const res = await smartWrite(
+        editId ? `/api/stations/${editId}` : "/api/stations",
+        editId ? "PATCH" : "POST",
+        {
           name: $("favName").value.trim(),
           brand: $("favBrand").value.trim(),
-          last_price_l: $("favPrice").value !== "" ? $("favPrice").value : null,
-          lat: latVal !== "" ? latVal : null,
-          lon: lonVal !== "" ? lonVal : null,
-        }),
-      });
-      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-      const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { resetFavStationForm(); applyDashboard(j.dashboard); showToast(editId ? "Favorite updated." : "Favorite saved.", "success"); }
-      else showToast(j.error || `Could not save favorite station (HTTP ${r.status}).`, "danger");
-    } catch {
-      showToast("Network error while saving favorite station.", "danger");
+          last_price_l: priceRaw !== "" ? priceRaw : null,
+          lat: latNum,
+          lon: lonNum,
+        },
+        showToast
+      );
+      if (res.json?.dashboard) { resetFavStationForm(); applyDashboard(res.json.dashboard); showToast(editId ? "Favorite updated." : "Favorite saved.", "success"); }
+      else if (res.queued) resetFavStationForm();
+      else if (!res.ok) showToast(res.json?.error || `Could not save favorite station (HTTP ${res.status}).`, "danger");
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
@@ -5085,6 +5270,7 @@ function wireEvents() {
     renderStations();
   };
   $("findNearbyStationsBtn").onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to search nearby stations.", "info");
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     if (state.data?.feature_flags?.external_location === false) {
       return showToast("Enable 'Online maps & place names' in Feature Flags first.", "warning");
@@ -5095,12 +5281,17 @@ function wireEvents() {
     const lon = hasCarGps ? carLatest.lon : state.data?.fuelio?.visited_stations?.[0]?.lon;
     if (lat == null || lon == null) return showToast("No GPS coordinates available yet — sync car or log a station with coords.", "warning");
     const btn = $("findNearbyStationsBtn");
+    abortStationSearch();
+    const ctrl = new AbortController();
+    stationSearchAbort = ctrl;
     btn.disabled = true;
     showToast(hasCarGps ? "Searching nearby petrol stations…" : "Searching near last visited station…", "info");
     try {
-      const r = await fetch("/api/stations/nearby", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius_m: 10000 }) });
+      const r = await fetch("/api/stations/nearby", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius_m: 10000 }), signal: ctrl.signal });
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (r.ok) {
         const list = j.stations || [];
         lastOsmResults = list;
@@ -5113,10 +5304,15 @@ function wireEvents() {
       } else {
         showToast(j.error || "Nearby station search failed.", "danger");
       }
-    } catch { showToast("Station search service unreachable.", "danger"); }
-    finally { btn.disabled = false; }
+    } catch (err) {
+      if (err?.name !== "AbortError") showToast("Station search service unreachable.", "danger");
+    } finally {
+      if (stationSearchAbort === ctrl) stationSearchAbort = null;
+      btn.disabled = false;
+    }
   };
   $("findOnRouteBtn").onclick = async () => {
+    if (demoMode) return showToast("Exit Demo Mode to search stations along trips.", "info");
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     if (state.data?.feature_flags?.external_location === false) {
       return showToast("Enable 'Online maps & place names' in Feature Flags first.", "warning");
@@ -5124,19 +5320,25 @@ function wireEvents() {
     const uid = $("onRouteTripSelect").value;
     if (!uid) return showToast("Select a trip with GPS coordinates first.", "warning");
     const btn = $("findOnRouteBtn");
+    abortStationSearch();
+    const ctrl = new AbortController();
+    stationSearchAbort = ctrl;
     btn.disabled = true;
     try {
       const [src, id] = uid.split(":");
-      const dr = await fetch(`/api/journeys/${id}?source=${encodeURIComponent(src)}`);
+      const dr = await fetch(`/api/journeys/${id}?source=${encodeURIComponent(src)}`, { signal: ctrl.signal });
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (dr.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       if (!dr.ok) return showToast("Could not load selected trip.", "danger");
       const d = await dr.json();
-      if (isPrivacyMode()) return;
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       const coords = (d.points || []).map((p) => [p.lat, p.lon]);
       if (!coords.length) return showToast("Selected trip has no GPS points recorded.", "warning");
-      const r = await fetch("/api/stations/on-route", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coords, buffer_km: 2.5 }) });
+      const r = await fetch("/api/stations/on-route", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coords, buffer_km: 2.5 }), signal: ctrl.signal });
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (r.ok) {
         const list = j.stations || [];
         lastOsmResults = list;
@@ -5147,8 +5349,12 @@ function wireEvents() {
         renderOsmResultsList(list, true);
         renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, stationLatestGps(), list, coords);
       } else showToast(j.error || "On-route search failed.", "danger");
-    } catch { showToast("On-route search service unreachable.", "danger"); }
-    finally { btn.disabled = false; }
+    } catch (err) {
+      if (err?.name !== "AbortError") showToast("On-route search service unreachable.", "danger");
+    } finally {
+      if (stationSearchAbort === ctrl) stationSearchAbort = null;
+      btn.disabled = false;
+    }
   };
 
   $("openAddTripBtn").onclick = () => openAddTripModal();

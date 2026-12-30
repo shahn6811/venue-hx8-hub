@@ -2473,12 +2473,78 @@ section[id^="tab-"]:not(.hidden) {
 }
 .st-hero-card > * { position: relative; z-index: 1; }
 .st-map-frame {
+  position: relative;
+  isolation: isolate;
   height: 420px;
   width: 100%;
   border-radius: 13px;
   overflow: hidden;
   border: 1px solid var(--border);
 }
+.st-map-canvas { height: 100%; width: 100%; }
+.st-map-center-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: var(--z-map-overlay);
+  backdrop-filter: blur(8px);
+}
+.st-map-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: var(--z-map-overlay);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-solid);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-2);
+  box-shadow: var(--shadow-xs);
+}
+.st-map-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.st-leg-dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
+.st-leg-dot.is-visited { background: #6366f1; }
+.st-leg-dot.is-fav { background: #f59e0b; }
+.st-leg-dot.is-osm { background: #64748b; }
+.st-leg-dot.is-car { background: #10b981; }
+.st-map-empty {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-map-overlay);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px;
+  background: var(--surface-solid);
+  color: var(--text-2);
+}
+.tl-select { width: auto; }
+.tl-dot-accent { background: var(--accent); }
+.tl-dot-ok { background: var(--ok); }
+.tl-dot-warn { background: var(--warn); }
+.tl-dot-muted { background: var(--muted); }
+.tl-dot-text2 { background: var(--text-2); }
+.tl-dot-danger { background: var(--danger); }
+.cost-table-hdr { display: flex; flex-direction: column; gap: 10px; }
+.cost-search-wrap { width: 185px; }
+.cost-filtered-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border-accent);
+}
+.st-route-select { width: auto; max-width: 220px; }
 .st-row-card {
   display: flex;
   align-items: center;
@@ -2491,9 +2557,21 @@ section[id^="tab-"]:not(.hidden) {
   transition: border-color 140ms var(--ease-out);
 }
 .st-row-card:hover { border-color: var(--border-strong); }
+.st-row-card.is-clickable { cursor: pointer; }
 @media (max-width: 767px) {
   .st-hero-card { padding: 14px 16px; }
   .st-map-frame { height: 320px; }
+  .cost-search-wrap { width: 100%; }
+  .st-route-select { max-width: 100%; width: 100%; }
+  .tl-legend-pill,
+  #costsTableBody .btn,
+  #costCatFilterChips .subtab-btn,
+  #tab-costs .trip-filter-chip,
+  #favStationsList .btn,
+  #visitedStationsList .btn,
+  #osmResultsList .btn,
+  #stMapCenterBtn,
+  #favUseCarBtn { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
 }
 
 /* Phase U9 — Reports, Exports & Modals */

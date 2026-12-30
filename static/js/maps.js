@@ -366,6 +366,13 @@ export function renderFuelMap(refuels, opts = {}) {
   invalidateMap("fuel");
 }
 
+export function focusStationOnMap(lat, lon) {
+  const map = maps.stations;
+  if (!map || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return;
+  map.invalidateSize({ animate: false });
+  map.setView([Number(lat), Number(lon)], 15, { animate: true });
+}
+
 export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoords = []) {
   const map = ensureMap("stations", "stationsMap");
   if (!map) return;
@@ -406,6 +413,7 @@ export function renderStationsMap(visited, favs, latest, extraOsm = [], routeCoo
     L.circleMarker(c, { radius: 6, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
       .bindPopup(isPrivacyMode() ? "Vehicle Location (masked)" : `Vehicle GPS · ${esc(relativeAge(latest.location_time || latest.vehicle_time))}`).addTo(layer);
   }
+  document.getElementById("stMapEmpty")?.classList.toggle("hidden", lls.length > 0);
   if (lls.length >= 2) {
     lastViews.stations = { bounds: lls, options: { padding: [25, 25], maxZoom: 14, animate: false } };
     map.fitBounds(lls, lastViews.stations.options);
