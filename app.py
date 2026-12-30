@@ -682,7 +682,7 @@ def _optimize_response(resp: Response) -> Response:
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; "
+            "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
             "font-src 'self' data:; "
             "connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'self'"
