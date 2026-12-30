@@ -463,6 +463,7 @@ function getFilteredTrips(allTrips) {
       else if (/^\d{4}-\d{2}$/.test(tripPeriodFilter) && String(t.start_time || "").slice(0, 7) !== tripPeriodFilter) return false;
     }
     if (activeFilter === "bluelink" && (t.source !== "bluelink" || t.status === "recovered" || t.quality === "sparse")) return false;
+    if (activeFilter === "phone" && t.quality !== "phone_fused") return false;
     if (activeFilter === "manual" && t.source === "bluelink") return false;
     if (activeFilter === "work" && cat.toLowerCase() !== "work") return false;
     if (activeFilter === "private" && cat.toLowerCase() !== "private") return false;
@@ -2746,8 +2747,9 @@ function renderTrips() {
       const fDist = trips.reduce((s, x) => s + Number(x.distance_km || 0), 0);
       const fMin = trips.reduce((s, x) => s + Number(x.duration_min || 0), 0);
       const fCost = trips.reduce((s, x) => s + Number(x.trip_cost || 0), 0);
+      const fAvgSpd = fMin >= 1 && fDist > 0 ? fDist / (fMin / 60) : null;
       const pTxt = tripPeriodFilter ? ` · Period: ${tripPeriodFilter}` : "";
-      $("tripFilteredText").textContent = `Filtered: ${trips.length} drive${trips.length === 1 ? "" : "s"} · ${fmtDist(fDist, 1)} · ${fmtDur(fMin)}${fCost > 0 ? ` · ${fmtINR(fCost)}` : ""}${pTxt}`;
+      $("tripFilteredText").textContent = `Filtered: ${trips.length} drive${trips.length === 1 ? "" : "s"} · ${fmtDist(fDist, 1)} · ${fmtDur(fMin)}${fAvgSpd ? ` · avg ${fmtSpeed(fAvgSpd)}` : ""}${fCost > 0 ? ` · ${fmtINR(fCost)}` : ""}${pTxt}`;
       $("tripClearPeriodBtn")?.classList.toggle("hidden", !tripPeriodFilter);
       tBar.classList.remove("hidden");
     } else {
@@ -2959,7 +2961,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
   const hasCost = j.trip_cost != null;
   const tripCostVal = hasCost ? j.trip_cost : (j.distance_km != null && estRate ? j.distance_km * estRate : null);
   const cpkVal = (tripCostVal != null && distKm > 0) ? (Number(tripCostVal) / distKm) : null;
-  const estLiters = (j.fuel_used_l_est != null) ? Number(j.fuel_used_l_est) : (avgKml > 0 && distKm > 0 ? distKm / avgKml : null);
+  const estLiters = (Number(j.fuel_used_l_est) > 0) ? Number(j.fuel_used_l_est) : (avgKml > 0 && distKm > 0 ? distKm / avgKml : null);
   const co2Kg = estLiters != null ? estLiters * 2.31 : null;
   const isEst = j.trip_cost_estimated === true || (!hasCost && tripCostVal != null);
   const tripCostSub = [isEst ? "est" : "", cpkVal != null ? fmtCostPerDist(cpkVal) : ""].filter(Boolean).join(" · ");
@@ -2991,20 +2993,21 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
   }
   const points = j.points?.length ? j.points : (j.endpoints || []);
   const recorded = j.route_kind === "recorded";
-  $("routeEvidence").textContent = recorded ? "Recorded GPS" : points.length ? "Endpoints only" : "No GPS track";
+  const srcTag = j.route_source === "phone" ? "Phone" : "Vehicle";
+  $("routeEvidence").textContent = recorded ? `Recorded GPS (${srcTag})` : points.length ? "Endpoints only" : "No GPS track";
   const renderedPoints = await renderJourneyPlaybackMap(id, source, points, (pts, est, metaPts, fallback) => {
     if (selection !== state.selectedTrip || isPrivacyMode()) return;
     currentRouteMetaPts = metaPts || [];
     const pb = $("playbackBar");
-    if (pts.length) $("routeEvidence").textContent = (est ? (recorded ? "Estimated road - replay uses recorded fixes" : "Estimated road route") :
-      recorded ? "Recorded GPS" : "Endpoints only") + (fallback ? " - Road estimate unavailable" : "");
+    if (pts.length) $("routeEvidence").textContent = (est ? (recorded ? `Estimated road - replay uses recorded ${srcTag.toLowerCase()} fixes` : "Estimated road route") :
+      recorded ? `Recorded GPS (${srcTag})` : "Endpoints only") + (fallback ? " - Road estimate unavailable" : "");
     pb.classList.toggle("hidden", pts.length < 2 || !recorded);
     $("playSlider").max = Math.max(0, pts.length - 1);
     $("playSlider").value = 0;
-    $("playStatusLabel").textContent = recorded ? pts.length + " GPS fixes" : "";
+    $("playStatusLabel").textContent = recorded ? pts.length + (srcTag === "Phone" ? " Phone GPS fixes" : " GPS fixes") : "";
     const badge = $("tripRouteSourceBadge");
     if (badge) {
-      badge.textContent = est ? "Estimated road" : recorded ? "GPS" : "Endpoints";
+      badge.textContent = est ? "Estimated road" : recorded ? (srcTag === "Phone" ? "Phone GPS" : "GPS") : "Endpoints";
       badge.className = `badge ${est ? "badge-warn" : pts.length >= 2 ? "badge-ok" : ""}`;
       badge.classList.toggle("hidden", pts.length < 1);
     }
