@@ -146,3 +146,14 @@ def test_india_meta_api_endpoints(tmp_path, monkeypatch):
     r4 = c.post("/api/india/service-visit", json={"cost_id": 42, "asc_name": "Modi Hyundai", "estimate_inr": 5000, "warranty_covered": True})
     assert r4.status_code == 200
     assert c.post("/api/india/bunk-tag", json={"station": "HPCL Express COCO", "tag": "clear"}).status_code == 200
+
+
+def test_guide_includes_all_india_flags_gated():
+    from pathlib import Path
+    guide_js = Path("static/js/guide.js").read_text(encoding="utf-8")
+    india_keys = [x["key"] for x in FEATURE_REGISTRY if x["group"] == "India Suite"]
+    assert len(india_keys) == 16
+    for key in india_keys:
+        assert f'flag: "{key}"' in guide_js, f"Missing guide entry for flag {key}"
+    assert "all.filter((item) => flags[item.flag] === true)" in guide_js
+    assert 'hasIndiaTopics ? [...CATEGORIES, "India Suite"] : CATEGORIES' in guide_js
