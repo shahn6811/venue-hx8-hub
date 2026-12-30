@@ -726,6 +726,23 @@ function updateCountdowns() {
   $("mobileSync").textContent = `${$("activityText").textContent} · ${age} · Sync ${sync} · ${autoOn ? scheduleLabel : "Paused"}`;
   $("lastCloudSync").textContent = poller?.last_heartbeat ? relativeAge(poller.last_heartbeat) : "No sync yet";
   $("lastScheduled").textContent = scheduler === "cloud" ? (poller.scheduled_at ? relativeAge(poller.scheduled_at) : "Not recorded") : scheduleLabel;
+  if ($("pollHealthLabel")) {
+    const refTs = scheduler === "cloud" ? (poller.scheduled_at || poller.last_heartbeat) : poller.last_heartbeat;
+    const refMs = parseIstMs(refTs);
+    if (!Number.isFinite(refMs)) {
+      $("pollHealthLabel").textContent = "Waiting";
+      $("pollHealthLabel").className = "text-muted tabular-nums";
+    } else {
+      const gapMin = Math.max(0, Math.round((Date.now() - refMs) / 60000));
+      if (gapMin > 30) {
+        $("pollHealthLabel").textContent = `Lagging (${gapMin}m gap)`;
+        $("pollHealthLabel").className = "text-warn tabular-nums";
+      } else {
+        $("pollHealthLabel").textContent = `Healthy (${gapMin}m ago)`;
+        $("pollHealthLabel").className = "text-ok tabular-nums";
+      }
+    }
+  }
   $("gpsAge").textContent = isPrivacyMode() ? "Hidden" : relativeAge(state.data?.latest?.location_time);
   const slaBar = $("freshnessSlaBar"), slaLabel = $("freshnessSlaLabel");
   if (slaBar && slaLabel) {
@@ -2601,7 +2618,7 @@ function renderTrips() {
     if (hasGap) {
       const parts = [`${fmtDist(st.live_timed_km ?? 0, 1)} timed`];
       if (sparseKm > 0) parts.push(`${fmtDist(sparseKm, 1)} sparse`);
-      if (gap > 0) parts.push(`${fmtDist(gap, 1)} PC Off`);
+      if (gap > 0) parts.push(`${fmtDist(gap, 1)} Poll Gap`);
       $("jHeroDistSub").textContent = parts.join(" · ");
     }
   }
@@ -2683,11 +2700,11 @@ function renderTrips() {
         const isGap = isRec || isSparse;
         const tone = isGap ? "recovered" : t.source === "bluelink" ? "bluelink" : "manual";
         const badgeCls = isGap ? "badge-warn" : isPhone ? "badge-accent" : t.source === "bluelink" ? "badge-ok" : "";
-        const badgeTxt = isRec ? "PC Off" : isSparse ? "Sparse" : isPhone ? "Phone GPS" : isEst ? "Est" : t.source;
+        const badgeTxt = isRec ? "Poll Gap" : isSparse ? "Sparse" : isPhone ? "Phone GPS" : isEst ? "Est" : t.source;
         const fromTxt = priv ? "Hidden" : (t.start_name || "Start");
         const toTxt = priv ? "Hidden" : (t.end_name || "End");
         const metaParts = isRec
-          ? ["<span>Gap span (PC off)</span>"]
+          ? ["<span>Gap span (poll gap)</span>"]
           : isSparse
             ? ["<span>Sparse poll gap</span>"]
             : [
@@ -2856,7 +2873,7 @@ async function loadTripDetail(id, source = "bluelink") {
   const isRec = j.status === "recovered";
   const isSparse = j.quality === "sparse";
   const isGap = isRec || isSparse;
-  const distSub = isRec ? "PC Off gap" : isSparse ? "sparse poll" : j.quality === "phone_fused" ? "phone GPS + odo" : j.quality === "estimated" ? `${source} · est` : source;
+  const distSub = isRec ? "Poll gap" : isSparse ? "sparse poll" : j.quality === "phone_fused" ? "phone GPS + odo" : j.quality === "estimated" ? `${source} · est` : source;
   const tripMetric = (label, value, sub = "") => `
     <div class="trip-metric-tile">
       <div class="micro-label">${esc(label)}</div>
