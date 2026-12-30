@@ -1,4 +1,4 @@
-import { $, esc, fmtDist, fmtDur, fmtEcon, fmtINR, fmtPricePerVol, state } from "./core.js";
+import { $, esc, fmtCostPerDist, fmtDist, fmtDur, fmtEcon, fmtINR, fmtPricePerVol, state } from "./core.js";
 import { isPrivacyMode, maskStation, maskText } from "./demo-mode.js";
 import { closeOverlay, confirmDialog, openOverlay, promptDialog } from "./ui-shell.js";
 
@@ -91,8 +91,8 @@ function renderE20Breakeven(data) {
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2.5 text-xs tabular-nums">
       <div class="card-subtle p-2"><div class="micro-label">Need Gain</div><strong class="text-primary">+${eb.req_gain_pct}%</strong></div>
       <div class="card-subtle p-2"><div class="micro-label">Actual Gain</div><strong class="${eb.actual_gain_pct >= eb.req_gain_pct ? "text-ok" : "text-warn"}">${eb.actual_gain_pct >= 0 ? "+" : ""}${eb.actual_gain_pct}%</strong></div>
-      <div class="card-subtle p-2"><div class="micro-label">${esc(eb.base_grade)}</div><strong class="text-primary">₹${eb.base_cpk}/km</strong></div>
-      <div class="card-subtle p-2"><div class="micro-label">${esc(eb.premium_grade)}</div><strong class="text-primary">₹${eb.premium_cpk}/km</strong></div>
+      <div class="card-subtle p-2"><div class="micro-label">${esc(eb.base_grade)}</div><strong class="text-primary">${esc(fmtCostPerDist(eb.base_cpk))}</strong></div>
+      <div class="card-subtle p-2"><div class="micro-label">${esc(eb.premium_grade)}</div><strong class="text-primary">${esc(fmtCostPerDist(eb.premium_cpk))}</strong></div>
     </div>`;
 }
 
@@ -135,7 +135,7 @@ function renderAraiCabGauge(data) {
     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
       <div class="card-subtle p-2.5"><div class="micro-label">Real / ARAI</div><strong class="text-primary">${ac.pct_of_arai != null ? `${ac.pct_of_arai}%` : "—"}</strong><div class="text-[10.5px] text-muted">${ac.real_avg_kml != null ? fmtEcon(ac.real_avg_kml) : "—"} vs ${ac.arai_kml}</div></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Highway / ARAI</div><strong class="text-ok">${ac.pct_hwy_of_arai != null ? `${ac.pct_hwy_of_arai}%` : "—"}</strong><div class="text-[10.5px] text-muted">${ac.real_hwy_kml != null ? fmtEcon(ac.real_hwy_kml) : "—"}</div></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">Your All-In</div><strong class="text-primary">${ac.real_tco_per_km != null ? `₹${ac.real_tco_per_km}/km` : "—"}</strong><div class="text-[10.5px] text-muted">vs ₹${ac.cab_rate_per_km}/km cab</div></div>
+      <div class="card-subtle p-2.5"><div class="micro-label">Your All-In</div><strong class="text-primary">${ac.real_tco_per_km != null ? esc(fmtCostPerDist(ac.real_tco_per_km)) : "—"}</strong><div class="text-[10.5px] text-muted">vs ${esc(fmtCostPerDist(ac.cab_rate_per_km))} cab</div></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Monthly Verdict</div><strong class="${(ac.monthly_delta_vs_cab_inr ?? 0) >= 0 ? "text-ok" : "text-warn"}">${esc(deltaTxt)}</strong></div>
     </div>`;
 }
