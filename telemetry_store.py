@@ -1171,14 +1171,37 @@ class TelemetryStore:
         # Tier 3: Load phone Hybrid GPS trips from phone_fixes (if table exists) for fusion without polluting location_points.
         phone_trips: List[Dict[str, Any]] = []
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='phone_fixes'").fetchone():
+            min_phone_ms = int((now_dt - timedelta(days=30)).timestamp() * 1000)
             p_rows = conn.execute(
-                "SELECT trip, t, lat, lon, accuracy, speed FROM phone_fixes ORDER BY trip ASC, t ASC"
+                "SELECT trip, t, lat, lon, accuracy, speed FROM phone_fixes WHERE t >= ? ORDER BY trip ASC, t ASC",
+                (min_phone_ms,),
             ).fetchall()
             grouped_phone: Dict[str, List[Dict[str, Any]]] = {}
             for pr in p_rows:
                 pd = dict(pr)
                 grouped_phone.setdefault(pd["trip"], []).append(pd)
-            for trip_id, plist in grouped_phone.items():
+            for trip_id, raw_plist in grouped_phone.items():
+                plist: List[Dict[str, Any]] = []
+                for p in raw_plist:
+                    lat, lon = p.get("lat"), p.get("lon")
+                    acc = p.get("accuracy")
+                    t_ms = p.get("t")
+                    if lat is None or lon is None or t_ms is None:
+                        continue
+                    if not (-90.0 <= float(lat) <= 90.0 and -180.0 <= float(lon) <= 180.0):
+                        continue
+                    if abs(float(lat)) < 1e-6 and abs(float(lon)) < 1e-6:
+                        continue
+                    if acc is not None and (float(acc) < 0.0 or float(acc) > 50.0):
+                        continue
+                    if plist:
+                        dt_s = (int(t_ms) - int(plist[-1]["t"])) / 1000.0
+                        if dt_s <= 0:
+                            continue
+                        jump_km = _haversine_km(plist[-1]["lat"], plist[-1]["lon"], float(lat), float(lon))
+                        if jump_km > 0.05 + 250.0 * dt_s / 3600.0:
+                            continue
+                    plist.append(p)
                 if len(plist) < 2:
                     continue
                 p_t0 = datetime.fromtimestamp(plist[0]["t"] / 1000.0, tz=IST)
@@ -1190,7 +1213,7 @@ class TelemetryStore:
                     _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
                     for a, b in zip(plist, plist[1:])
                 )
-                p_speeds = [float(p["speed"]) for p in plist if p.get("speed") is not None and 0.0 <= float(p["speed"]) <= 180.0]
+                p_speeds = [float(p["speed"]) for p in plist if p.get("speed") is not None and 0.0 <= float(p["speed"]) <= 250.0]
                 phone_trips.append({
                     "trip": trip_id,
                     "points": plist,
@@ -1200,6 +1223,7 @@ class TelemetryStore:
                     "end_time": p_t1.strftime(FMT),
                     "dur_min": p_dur_min,
                     "gps_dist_km": round(p_dist_km, 2),
+                    "avg_speed_gps": round(sum(p_speeds) / len(p_speeds), 1) if p_speeds else None,
                     "max_speed": round(max(p_speeds), 1) if p_speeds else None,
                     "start_lat": plist[0]["lat"],
                     "start_lon": plist[0]["lon"],
@@ -1367,8 +1391,8 @@ class TelemetryStore:
                     dist_km = round(ptrip["gps_dist_km"], 1)
                 if dist_km > 0.0 and dur_min >= 1.0:
                     avg_speed = round(dist_km / (dur_min / 60.0), 1)
-                elif ptrip["max_speed"] is not None:
-                    avg_speed = ptrip["max_speed"]
+                elif ptrip.get("avg_speed_gps") is not None:
+                    avg_speed = ptrip["avg_speed_gps"]
                 if ptrip["max_speed"] is not None:
                     max_speed = ptrip["max_speed"]
                 start_lat, start_lon = ptrip["start_lat"], ptrip["start_lon"]
@@ -1794,8 +1818,8 @@ class TelemetryStore:
                     if total_p > 0:
                         step = max(1, math.ceil(total_p / 500))
                         p_rows = conn.execute(
-                            "SELECT t, lat, lon, speed FROM ("
-                            "  SELECT t, lat, lon, speed, row_number() OVER (ORDER BY t) AS n "
+                            "SELECT t, lat, lon, accuracy, speed FROM ("
+                            "  SELECT t, lat, lon, accuracy, speed, row_number() OVER (ORDER BY t) AS n "
                             "  FROM phone_fixes WHERE trip = ?"
                             ") WHERE (n - 1) % ? = 0 OR t = ? ORDER BY t",
                             (jd["phone_trip_id"], step, cnt_row["last_t"]),
@@ -1807,6 +1831,7 @@ class TelemetryStore:
                                 "lon": pr["lon"],
                                 "alt_m": None,
                                 "heading_deg": None,
+                                "accuracy_m": pr["accuracy"],
                                 "gps_speed_kmh": pr["speed"],
                                 "odometer_km": None,
                                 "point_source": "phone",

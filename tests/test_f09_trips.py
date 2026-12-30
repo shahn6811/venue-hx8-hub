@@ -390,3 +390,48 @@ def test_route_provenance_and_offline_fallback(tmp_path, monkeypatch):
     assert resp["kind"] == "endpoints" and resp["error"] == "Road estimate unavailable."
     monkeypatch.setattr(hub_app, "fetch_osrm_road_route", lambda pts: dict(points=pts, estimated=True))
     assert c.get(url).get_json()["kind"] == "estimated"
+
+
+def test_phone_fixes_jump_filter_avg_speed_and_accuracy(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from time_utils import IST
+
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    # 120s drive window so a valid Bluelink trip exists to fuse with.
+    base = datetime.now(IST) - timedelta(minutes=20)
+    with hub_app.store._connect() as conn:
+        t0 = base.strftime("%Y-%m-%d %H:%M:%S")
+        t1 = (base + timedelta(seconds=120)).strftime("%Y-%m-%d %H:%M:%S")
+        conn.executemany(
+            "INSERT INTO telemetry_snapshots (vehicle_time, fetched_at, source, odometer_km, wheel_speed_kmh, ignition1)"
+            " VALUES (?, ?, 'cached', ?, ?, 1)",
+            [(t0, t0, 500.0, 20.0), (t1, t1, 501.0, 0.0)],
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS phone_fixes ("
+            "  trip TEXT NOT NULL, t INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,"
+            "  accuracy REAL NOT NULL DEFAULT 0, speed REAL NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (trip, t))"
+        )
+        ms0 = int(base.timestamp() * 1000)
+        # Include 1 bad accuracy fix (90m) + 1 teleport jump (~111 km in 10s)
+        conn.executemany(
+            "INSERT INTO phone_fixes (trip, t, lat, lon, accuracy, speed, ended) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("gps_test_trip_01", ms0, 19.0700, 72.8700, 6.0, 20.0, 0),
+                ("gps_test_trip_01", ms0 + 10_000, 19.0710, 72.8710, 90.0, 30.0, 0),   # rejected: accuracy > 50
+                ("gps_test_trip_01", ms0 + 20_000, 20.0700, 72.8700, 5.0, 95.0, 0),    # rejected: teleport spike
+                ("gps_test_trip_01", ms0 + 40_000, 19.0725, 72.8725, 7.0, 40.0, 1),    # accepted (40s total, <1m)
+            ],
+        )
+    hub_app.store.rebuild_journeys()
+    rows = _history()
+    assert len(rows) == 1
+    j = rows[0]
+    assert j["quality"] == "phone_fused"
+    assert j["point_count"] == 2  # spike + inaccurate fix excluded
+    assert j["max_speed_kmh"] == 40.0
+    # Average speed must NOT silently copy max_speed (40.0) when duration < 1 min!
+    assert j["avg_speed_kmh"] == 30.0
+    detail = c.get(f"/api/journeys/{j['id']}?source=bluelink").get_json()
+    assert detail["points"][0]["accuracy_m"] == 6.0
