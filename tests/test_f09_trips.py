@@ -266,3 +266,127 @@ def test_f09_gap_bridge_no_start_time_collision(tmp_path, monkeypatch):
         ("2026-12-20 08:00:00", "completed", 3.0),
         ("2026-12-20 08:05:00", "recovered", 25.0),
     ]
+
+
+def _cached_history(seq):
+    from time_utils import IST
+    from datetime import datetime, timedelta
+
+    now = datetime.now(IST)
+    with hub_app.store._connect() as conn:
+        for offset, odo, speed in seq:
+            stamp = (now + timedelta(minutes=offset)).strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute("""INSERT INTO telemetry_snapshots
+                (vehicle_time,fetched_at,source,odometer_km,wheel_speed_kmh,ignition1,sleep_mode)
+                VALUES (?,?,'cached',?,?,?,?)""",
+                (stamp, stamp, odo, max(speed, 0), int(speed >= 0), int(speed == -1)))
+    hub_app.store.update_settings({"merge_stop_gap_min": 0, "journey_gap_min": 15})
+
+
+def _history():
+    with hub_app.store._connect() as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM journeys ORDER BY start_time")]
+
+
+def test_merge_preview_split_and_partial_update(tmp_path, monkeypatch):
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    _cached_history([(-90, 100, 20), (-88, 101, 20), (-86, 101, -2), (-83, 103, 25), (-81, 105, 25)])
+    for i, row in enumerate(_history()):
+        hub_app.store.update_journey_meta(row["id"], f"Title {i}", f"Note {i}")
+    original = _history()
+    preview = c.get("/api/journeys/preview?gap=15&merge=10").get_json()
+    assert preview["archived"] == 1 and preview["after"] == 1
+    assert _history() == original
+    hub_app.store.update_settings({"merge_stop_gap_min": 10})
+    hub_app.store.rebuild_journeys()
+    assert len(_history()) == 1
+    hub_app.store.update_settings({"merge_stop_gap_min": 0})
+    assert _history() == original
+    url = "/api/journeys/" + str(original[0]["id"])
+    rev = c.get(url).get_json()["revision"]
+    assert c.patch(url, json={"revision": rev, "label": "Edited"}).get_json()["notes"] == "Note 0"
+    assert c.patch(url, json={"revision": rev, "notes": "stale"}).status_code == 409
+    assert c.patch(url, json={"notes": None}).get_json()["label"] == "Edited"
+    with hub_app.store._connect() as db:
+        db.execute("DELETE FROM telemetry_snapshots")
+    result = c.post("/api/journeys/rebuild").get_json()
+    assert result["skipped"] and result["retained"] == 2
+
+
+def test_reconcile_unknown_distance_without_score(tmp_path, monkeypatch):
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    _cached_history([(-90, 100, 20), (-85, 102, 20), (-30, 115, 30), (-25, 118, 30)])
+    assert [(r["status"], r["distance_km"]) for r in _history()] == [
+        ("completed", 2), ("completed", 13), ("completed", 3)]
+    dash = c.get("/api/dashboard").get_json()
+    assert dash["analytics"]["total_trip_min"] == 10
+    assert dash["smart"]["driving_score_trips"] == 2
+    assert dash["fuelio"]["stats"]["sparse_gap_km"] == 13
+
+
+def test_parked_idle_short_future_and_unrecorded_gps(tmp_path, monkeypatch):
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    _cached_history([(-155, 500, -1), (-55, 520, -1), (-50, 520.2, -1),
+                     (-40, 520.2, 0), (-36, 520.2, 0), (80, 530, 20), (90, 535, 20)])
+    rows = _history()
+    assert [(r["quality"], r["distance_km"]) for r in rows] == [("sparse", 20), ("sparse", 0.2)]
+    dash = c.get("/api/dashboard").get_json()
+    assert dash["smart"]["driving_score_trips"] == dash["analytics"]["total_trip_min"] == 0
+    with hub_app.store._connect() as db:
+        db.execute("UPDATE journeys SET start_lat=12, start_lon=72, end_lat=13, end_lon=74")
+    url = "/api/journeys/" + str(rows[0]["id"])
+    assert not c.get(url).get_json()["points"]
+    assert c.get(url + "/export.gpx").status_code == 400
+
+
+def test_manual_clock_coordinates_revision_and_identity(tmp_path, monkeypatch):
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    data = dict(title="First", start_time="2025-01-01 23:30:17", distance_km=30)
+    for bad in [dict(vehicle_id=999), dict(start_lat=0), dict(start_time=data["start_time"] + "x"),
+                dict(duration_min=90, end_time="2025-01-02 00:30:17"), dict(duration_min=1)]:
+        assert c.post("/api/trips", json={**data, **bad}).status_code == 400
+    record = c.post("/api/trips", json=dict(data, duration_min=60, end_lat=0, end_lon=20)).get_json()["trip"]
+    assert record["end_time"] == "2025-01-02 00:30:17"
+    url = "/api/journeys/" + str(record["id"])
+    assert c.get(url + "?source=external").status_code == 404
+    payload = dict(source="manual", title="Second", revision=record["revision"])
+    changed = c.patch(url, json=payload).get_json()["trip"]
+    assert changed["label"] == "Second" and changed["start_time"] == data["start_time"]
+    assert c.patch(url, json=payload).status_code == 409
+    assert c.patch(url, json={"source": "external", "title": "wrong"}).status_code == 404
+    uid = f"manual:{record['id']}"
+    assert c.get(f"/api/trips/compare?a={uid}&b={uid}").status_code == 400
+    dash = c.post("/api/trips", json=data).get_json()["dashboard"]["fuelio"]
+    assert dash["stats"]["all_trips_avg_speed"] == 30
+    assert next(t for t in dash["trips"] if t["uid"] == uid)["point_count"] == 1
+
+
+def test_outlier_and_parking_do_not_create_phantom_activity(tmp_path, monkeypatch):
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    _cached_history([(-70, 100, 0), (-65, 100, 0), (-60, 100, 0),
+                     (-6, 100, 25), (-4, 101, 25), (-2, 101, -1)])
+    with hub_app.store._connect() as db:
+        times = db.execute("SELECT vehicle_time FROM telemetry_snapshots ORDER BY vehicle_time LIMIT 3").fetchall()
+        for row, lat in zip(times, [12, 13, 12]):
+            db.execute("INSERT INTO location_points(location_time,lat,lon,point_source) VALUES(?,?,72,'vehicle')",
+                       (row["vehicle_time"], lat))
+    hub_app.store.rebuild_journeys()
+    assert [(r["status"], r["distance_km"]) for r in _history()] == [("completed", 1)]
+    assert c.get("/api/dashboard").get_json()["analytics"]["active_journey"] is None
+
+
+def test_route_provenance_and_offline_fallback(tmp_path, monkeypatch):
+    _, c = _wire_temp_app(tmp_path, monkeypatch)
+    t = c.post("/api/trips", json=dict(title="Two stops", start_lat=0, start_lon=50,
+                                       end_lat=0, end_lon=51)).get_json()["trip"]
+    url = f"/api/journeys/{t['id']}/route?source=manual"
+    monkeypatch.setattr(hub_app, "get_feature_flags", lambda *_: {"external_location": True})
+
+    def offline(_):
+        raise OSError("private provider message")
+
+    monkeypatch.setattr(hub_app, "fetch_osrm_road_route", offline)
+    resp = c.get(url).get_json()
+    assert resp["kind"] == "endpoints" and resp["error"] == "Road estimate unavailable."
+    monkeypatch.setattr(hub_app, "fetch_osrm_road_route", lambda pts: dict(points=pts, estimated=True))
+    assert c.get(url).get_json()["kind"] == "estimated"

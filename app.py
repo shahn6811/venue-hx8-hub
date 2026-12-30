@@ -1240,7 +1240,7 @@ def api_journey_detail(journey_id: int):
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
-    if not detail:
+    if not detail or detail.get("source", "bluelink") != source:
         return jsonify({"error": "Journey not found."}), 404
     return jsonify(_enrich_trip_detail(detail, source))
 
@@ -1320,8 +1320,18 @@ def api_trip_delete(trip_id: int):
 
 @app.post("/api/journeys/rebuild")
 def api_journeys_rebuild():
-    count = store.rebuild_journeys()
-    return jsonify({"ok": True, "journey_count": count, "dashboard": _build_dashboard()})
+    report = {}
+    count = store.rebuild_journeys(report)
+    return jsonify({"ok": True, "journey_count": count, **report, "dashboard": _build_dashboard()})
+
+
+@app.get("/api/journeys/preview")
+def journey_preview():
+    gap = request.args.get("gap", type=float)
+    merge = request.args.get("merge", type=float)
+    if gap is None or merge is None or not 5 <= gap <= 120 or not 0 <= merge <= 15:
+        return jsonify(error="Check journey and merge intervals."), 400
+    return jsonify(store.preview_journeys(gap, merge))
 
 
 @app.get("/api/journeys/<int:journey_id>/export.gpx")
@@ -1332,8 +1342,8 @@ def api_journey_gpx(journey_id: int):
     detail = store.get_journey_detail(journey_id)
     if not detail:
         return jsonify({"error": "Journey not found."}), 404
-    if not detail.get("points"):
-        return jsonify({"error": "No GPS breadcrumbs recorded for this journey."}), 400
+    if len(detail.get("points", [])) < 2:
+        return jsonify({"error": "No GPS track available. GPX requires at least two recorded fixes."}), 400
     gpx = store.export_journey_gpx(journey_id)
     if not gpx:
         return jsonify({"error": "Journey not found."}), 404
@@ -1347,7 +1357,7 @@ def api_journey_json(journey_id: int):
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
-    if not detail:
+    if not detail or detail.get("source", "bluelink") != source:
         return jsonify({"error": "Journey not found."}), 404
     return Response(json.dumps(_enrich_trip_detail(detail, source), indent=2), mimetype="application/json", headers={"Content-Disposition": f'attachment; filename="venue_trip_{journey_id}.json"'})
 
@@ -1359,15 +1369,19 @@ def api_journey_road_route(journey_id: int):
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     detail = fuelio.get_external_trip(journey_id) if source != "bluelink" else store.get_journey_detail(journey_id)
-    if not detail:
+    if not detail or detail.get("source", "bluelink") != source:
         return jsonify({"error": "Journey not found."}), 404
     pts = [(p["lat"], p["lon"]) for p in (detail.get("points") or []) if p.get("lat") is not None and p.get("lon") is not None]
+    fallback = {"points": pts, "estimated": False, "kind": detail["route_kind"]}
     if len(pts) < 2 or not get_feature_flags(store.get_runtime_meta)["external_location"]:
-        return jsonify({"points": [[p[0], p[1]] for p in pts], "estimated": False})
+        return jsonify(fallback)
     try:
-        return jsonify(fetch_osrm_road_route(pts))
-    except Exception as exc:
-        return jsonify({"points": [[p[0], p[1]] for p in pts], "estimated": False, "error": str(exc)})
+        result = fetch_osrm_road_route(pts)
+        if result.get("estimated"):
+            return jsonify({**result, "kind": "estimated"})
+    except Exception:
+        pass
+    return jsonify({**fallback, "error": "Road estimate unavailable."})
 
 
 # -------------------- Live Phone GPS & OBD-II Ingestion --------------------

@@ -3535,3 +3535,9 @@ dialog.shell-dialog .btn { min-height: 40px; }
 @media (max-width: 1023px) {
   .quick-strip [data-qs-fab="1"] { display: none; }
 }
+
+@media (max-width: 767px) {
+  #tab-journeys :is(.trip-filter-chip, .subtab-btn, .btn-sm, #tripSearchInput, #tripResultsBack) { min-height: 44px; }
+  #journeyDetailPanel { scroll-margin-top: 112px; }
+  #tripForm .grid { grid-template-columns: minmax(0, 1fr); }
+}
