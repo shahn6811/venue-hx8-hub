@@ -1213,7 +1213,7 @@ class TelemetryStore:
                     _haversine_km(a["lat"], a["lon"], b["lat"], b["lon"])
                     for a, b in zip(plist, plist[1:])
                 )
-                p_speeds = [float(p["speed"]) for p in plist if p.get("speed") is not None and 0.0 <= float(p["speed"]) <= 250.0]
+                p_speeds = [float(p["speed"]) for p in plist if p.get("speed") is not None and 0.0 <= float(p["speed"]) <= 180.0]
                 phone_trips.append({
                     "trip": trip_id,
                     "points": plist,
