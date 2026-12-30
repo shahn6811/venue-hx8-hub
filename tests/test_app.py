@@ -10,6 +10,10 @@ import zipfile
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+REQUIRES_SEED = pytest.mark.skipif(
+    not (ROOT / "data" / "fuelio_import_seed.csv").exists(),
+    reason="Requires gitignored local data/fuelio_import_seed.csv",
+)
 sys.path.insert(0, str(ROOT))
 
 from bluelink_client import _sanitize
@@ -44,6 +48,7 @@ def temp_env(tmp_path):
     yield tmp_path, db_path, tstore, fstore, dbm, vault
 
 
+@REQUIRES_SEED
 def test_fuelio_exact_math_and_idempotent_reimport(temp_env):
     _, _, _, fstore, _, _ = temp_env
     payload = fstore.get_fuelio_payload()
@@ -119,6 +124,7 @@ def test_soft_delete_and_trash_restore(temp_env):
     assert len(vault.list_documents()) == 1
 
 
+@REQUIRES_SEED
 def test_vault_tyres_obd_and_timeline(temp_env):
     _, _, _, fstore, _, vault = temp_env
     tl = vault.save_tyre_log({"event_type": "rotation", "odometer_km": 3340, "fl_psi": 33, "fr_psi": 33, "rl_psi": 32, "rr_psi": 32})
@@ -176,6 +182,7 @@ def test_privacy_sanitization():
     assert '"FuelLevel": 82' in txt
 
 
+@REQUIRES_SEED
 def test_flask_api_contracts_and_pwa():
     os.environ["VENUE_DISABLE_POLLER"] = "1"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -315,6 +322,7 @@ def test_backup_requires_manifest_and_verifies_uploads(temp_env):
         dbm.verify_and_restore_zip(bad_att)
 
 
+@REQUIRES_SEED
 def test_refuel_validation_weekly_yir_and_smart_budget(temp_env):
     from datetime import datetime
     from unittest.mock import patch
@@ -464,6 +472,7 @@ def test_auto_refuel_draft_isolation_and_station_match(temp_env):
     assert len(fstore.get_fuelio_payload()["draft_refuels"]) == 0
 
 
+@REQUIRES_SEED
 def test_tco_alignment_grade_tie_and_seed_reminders(temp_env):
     from smart_analytics import compute_smart_insights
     _, _, _, fstore, _, _ = temp_env
@@ -523,6 +532,7 @@ def test_notifier_quiet_hours_and_cooldown():
         assert mock_send.call_count == 2
 
 
+@REQUIRES_SEED
 def test_v33_api_confirm_multipart_vehicle_edit_and_purge():
     os.environ["VENUE_DISABLE_POLLER"] = "1"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -590,6 +600,7 @@ def test_v33_api_confirm_multipart_vehicle_edit_and_purge():
         assert all(it["id"] != cid for it in pg.get_json()["trash"])
 
 
+@REQUIRES_SEED
 def test_time_utils_version_and_offline_vendor_bundle():
     import time_utils
     import config
@@ -656,6 +667,7 @@ def test_bluelink_resmsg_keyerror_retries_cached_only():
     assert vm_bad.force_refresh_vehicle_state.call_count == 1
 
 
+@REQUIRES_SEED
 def test_turso_adapter_and_passcode_auth_gate():
     import sqlite3
     from unittest.mock import MagicMock, patch
@@ -791,6 +803,7 @@ def test_safe_ccs2_wake_async_ack_falls_back_to_cached_without_double_wake():
     assert sum(1 for u in called_urls if u.endswith("/ccs2/carstatus")) == 1
 
 
+@REQUIRES_SEED
 def test_mobile_passcode_token_and_rate_limit():
     from unittest.mock import patch
     os.environ["VENUE_DISABLE_POLLER"] = "1"
@@ -845,6 +858,7 @@ def test_mobile_passcode_token_and_rate_limit():
         os.environ.pop("VENUE_API_TOKEN", None)
 
 
+@REQUIRES_SEED
 def test_feature_flags_and_smart_features_suite():
     from datetime import datetime
     from time_utils import IST
@@ -934,6 +948,7 @@ def test_feature_flags_and_smart_features_suite():
         assert ts.status_code == 200 and ts.get_json()["split"]["people"] == 3
 
 
+@REQUIRES_SEED
 def test_report_center_depreciation_and_route_planner():
     from unittest.mock import patch
     os.environ["VENUE_DISABLE_POLLER"] = "1"
