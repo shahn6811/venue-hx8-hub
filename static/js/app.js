@@ -358,14 +358,18 @@ function dedupeStationNotes(notes, station) {
   const lines = String(notes)
     .replace(/\u2060/g, "")
     .split(/\r?\n/)
-    .map((ln) => ln.trim())
-    .filter((ln) => {
-      if (!ln) return false;
-      if (!cleanSt) return true;
-      const low = ln.toLowerCase().replace(/\s+/g, " ");
-      if (low === cleanSt || low.startsWith(cleanSt) || cleanSt.startsWith(low)) return false;
-      return true;
-    });
+    .map((ln) => {
+      const trimmed = ln.trim();
+      if (!trimmed || !cleanSt) return trimmed;
+      const low = trimmed.toLowerCase().replace(/\s+/g, " ");
+      if (low === cleanSt) return "";
+      if (low.startsWith(cleanSt)) {
+        const rest = trimmed.slice(cleanSt.length).replace(/^[\s\-–—:·,]+/, "").trim();
+        return rest;
+      }
+      return trimmed;
+    })
+    .filter(Boolean);
   return lines.join(" · ");
 }
 
@@ -2181,7 +2185,7 @@ function renderFuel() {
               <div class="fuel-card-meta">${fmtVol(r.liters_actual, 2)} @ ${fmtPricePerVol(r.price_per_l)} · ${esc(String(r.event_time || "").slice(0, 16))}</div>
             </div>
             <div class="text-right tabular-nums shrink-0">
-              <div class="fuel-card-odo">${fmtDist(r.odometer_km, 0)}</div>
+              <div class="fuel-card-odo">${r.odometer_km != null ? `${(Number(r.odometer_km) * (state.unit === "imperial" ? 0.621371 : 1)).toLocaleString("en-IN", { maximumFractionDigits: 0 })} ${state.unit === "imperial" ? "mi" : "km"}` : "—"}</div>
               ${r.distance_since_prev_km != null ? `<span class="badge mt-1">+${fmtDist(r.distance_since_prev_km, 0)}</span>` : ""}
             </div>
           </div>
@@ -2289,24 +2293,23 @@ function renderFuel() {
   const brandHtml = !priv && brands.length
     ? `<div class="card fuel-brand-card p-5 space-y-2.5">
         <div class="fuel-chart-head"><h3 class="text-sm font-semibold text-primary">Mileage by Petrol Brand</h3><span class="text-[11px] text-muted">Full-to-full cycles</span></div>
-        <div class="overflow-x-auto"><table class="data-table data-table-compact"><thead><tr><th>Brand</th><th class="num">Fills</th><th class="num">Weighted Avg</th><th class="num">Avg Price</th><th class="num">₹/Dist</th></tr></thead>
+        <div class="overflow-x-auto"><table class="data-table data-table-compact"><thead><tr><th>Brand</th><th class="num">Fills</th><th class="num">Weighted Avg</th><th class="num">Avg Price</th><th class="num">${state.unit === "imperial" ? "₹/mi" : "₹/km"}</th></tr></thead>
         <tbody>${brands.map((b) => `<tr><td class="font-semibold text-primary">${esc(b.brand)}</td><td class="num">${b.fills}</td><td class="num text-ok font-semibold">${b.avgKml != null ? esc(fmtEcon(b.avgKml)) : "—"}</td><td class="num">${b.avgPrice != null ? esc(fmtPricePerVol(b.avgPrice)) : "—"}</td><td class="num">${b.cpk != null ? esc(fmtCostPerDist(b.cpk)) : "—"}</td></tr>`).join("")}</tbody></table></div>
       </div>`
     : (priv ? `<div class="card fuel-brand-card p-4 text-xs text-muted">Brand mileage leaderboard hidden in Privacy Mode.</div>` : "");
 
   $("fuelSub-stats").innerHTML = [
-    fuelStatCard("Weighted Avg", fmtEcon(st.weighted_avg_kml), "Exact full-to-full"),
-    fuelStatCard("Last Cycle", fmtEcon(st.last_kml), lastDiffTxt),
-    fuelStatCard("Best / Worst", fmtEcon(st.best_kml), `Worst ${fmtEcon(st.worst_kml)}`),
+    fuelStatCard("Best Cycle", fmtEcon(st.best_kml), `Worst ${fmtEcon(st.worst_kml)}`),
     fuelStatCard("Fill-Ups", `${st.fill_count ?? 0}`, `${fmtVol(st.total_fuel_liters, 1)} total`),
-    fuelStatCard("Total Spend", fmtINR(st.total_fuel_spend), avgPriceL != null ? `Avg ${fmtPricePerVol(avgPriceL)}` : "—"),
-    fuelStatCard("Fuel Cost / Dist", st.fuel_cost_per_km != null ? fmtCostPerDist(st.fuel_cost_per_km) : "—", `${st.priced_cycles ?? 0} of ${st.measured_cycles ?? 0} cycles with known cost`),
+    fuelStatCard("Avg Fuel Price", avgPriceL != null ? fmtPricePerVol(avgPriceL) : "—", st.last_fuel_price != null ? `Last ${fmtPricePerVol(st.last_fuel_price)}` : "—"),
+    fuelStatCard("Measured Cycles", `${st.priced_cycles ?? 0} / ${st.measured_cycles ?? 0}`, "With known fuel cost"),
     `<button type="button" id="fuelCompareGradesBtn" class="fuel-compare-cta"><div><div class="micro-label">Fuel Grade Comparison</div><div class="font-semibold text-sm text-accent mt-1">Compare 91 vs 95 vs E20</div><div class="text-[11px] text-muted mt-0.5">Real-world economy &amp; ₹/km in Smart Insights</div></div><span class="text-accent font-semibold text-base shrink-0" aria-hidden="true">→</span></button>`,
     brandHtml,
   ].join("");
   $("fuelCompareGradesBtn")?.addEventListener("click", () => {
     switchTab("smart");
-    setTimeout(() => $("smGradeBody")?.closest(".card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+    $("smFiTabGrade")?.click();
+    setTimeout(() => $("smAnchorFuel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
   });
   if (state.activeFuelSub === "charts") renderFuelCharts(refuels);
   if (state.activeFuelSub === "map") renderFuelMap(refuels);
@@ -5554,6 +5557,9 @@ function wireEvents() {
       $("refuelFixNote").textContent = "";
     });
   }
+  $("refuelForm")?.addEventListener("invalid", (ev) => {
+    if ($("refuelMoreDetails")?.contains(ev.target)) $("refuelMoreDetails").open = true;
+  }, true);
   $("refuelForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to save real fill-ups.", "info");
