@@ -2366,6 +2366,23 @@ section[id^="tab-"]:not(.hidden) {
   margin-top: 4px;
   font-variant-numeric: tabular-nums;
 }
+.tyre-wheel-val.is-danger, .tyre-val-danger { color: var(--danger-text); }
+.tyre-val-warn { color: var(--warn-text); }
+.vault-empty-span { grid-column: 1 / -1; padding: 24px 16px; }
+.em-field-lbl { display: block; font-size: 10.5px; color: var(--muted); margin-bottom: 4px; }
+.em-call-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 767px) {
+  #documentsGrid .btn,
+  #tyreHistoryList .btn,
+  #unifiedRemindersGrid .btn,
+  #vehiclesListGrid .btn,
+  #docFilterRow .trip-filter-chip,
+  #tab-health .trip-filter-chip,
+  #vaultEmergencyBtn,
+  #tyreCopyLastBtn,
+  #tyreSpecPresetBtn,
+  .em-call-strip .btn { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+}
 .tyre-history-row {
   display: flex;
   align-items: center;

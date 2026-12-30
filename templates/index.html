@@ -1304,19 +1304,40 @@
                     <p class="text-[11px] text-muted">RC, insurance, PUC, warranty &amp; bills</p>
                   </div>
                 </div>
-                <span class="badge">Online by default</span>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span id="docSummaryBadge" class="hidden badge tabular-nums"></span>
+                  <button id="vaultEmergencyBtn" type="button" class="btn btn-sm">Emergency Card →</button>
+                  <span class="badge">Online by default</span>
+                </div>
               </div>
               <details id="packTools" class="card-subtle p-3 text-xs">
                 <summary>Protected offline copy</summary>
                 <p class="my-2">On a private device, save documents, parking note and emergency card for 24 hours. Changes or sign-out invalidate the copy when detected. A disconnected device may retain earlier files until expiry.</p>
-                <form id="savePack" class="space-y-2">
-                  <label>Separate offline passphrase (12+ characters)<input name="pass" type="password" minlength="12" autocomplete="new-password" required class="app-input"></label>
-                  <button class="btn btn-primary" type="submit">Save on this device</button>
-                  <button class="btn" type="button" id="forgetPack">Remove copy</button>
-                  <a class="btn" href="/static/offline.html">Open offline screen</a>
-                  <p role="status" id="packStatus"></p>
+                <form id="savePack" class="space-y-2.5">
+                  <div>
+                    <label for="savePackPass" class="text-muted block mb-1">Separate offline passphrase (12+ characters)</label>
+                    <input id="savePackPass" name="pass" type="password" minlength="12" autocomplete="new-password" required class="app-input" aria-describedby="packStatus" />
+                  </div>
+                  <div class="flex flex-wrap gap-2">
+                    <button class="btn btn-primary btn-sm" type="submit">Save on this device</button>
+                    <button class="btn btn-sm" type="button" id="forgetPack">Remove copy</button>
+                    <a class="btn btn-sm" href="/static/offline.html">Open offline screen</a>
+                  </div>
+                  <p role="status" id="packStatus" class="text-[11px] text-muted"></p>
                 </form>
               </details>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div id="docFilterRow" class="trip-filter-row" role="group" aria-label="Filter documents by status">
+                  <button type="button" class="trip-filter-chip is-active" aria-pressed="true" data-doc-filter="all">All</button>
+                  <button type="button" class="trip-filter-chip" aria-pressed="false" data-doc-filter="expired">Expired</button>
+                  <button type="button" class="trip-filter-chip" aria-pressed="false" data-doc-filter="expiring_soon">Expiring soon</button>
+                  <button type="button" class="trip-filter-chip" aria-pressed="false" data-doc-filter="valid">Valid</button>
+                </div>
+                <div class="search-wrap cost-search-wrap">
+                  <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                  <input id="docSearchInput" aria-label="Search documents" placeholder="Search title, number…" class="app-input" />
+                </div>
+              </div>
               <div id="documentsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs"></div>
             </div>
             <div class="card p-5 space-y-3 order-2 xl:order-1">
@@ -1330,7 +1351,7 @@
                 <div><label for="docType" class="text-muted block mb-1">Type</label><select id="docType" class="app-input"><option>RC</option><option>Insurance</option><option>PUC</option><option>Warranty</option><option>Invoice</option><option>RSA</option><option>Service Bill</option><option>License</option><option>Other</option></select></div>
                 <div><label for="docNumber" class="text-muted block mb-1">Policy / Document No.</label><input id="docNumber" placeholder="Policy / Document No." class="app-input tabular-nums" /></div>
                 <div class="grid grid-cols-2 gap-2"><div><label for="docIssue" class="text-[10.5px] text-muted block mb-1">Issue</label><input id="docIssue" type="date" class="app-input" /></div><div><label for="docExpiry" class="text-[10.5px] text-muted block mb-1">Expiry</label><input id="docExpiry" type="date" class="app-input" /></div></div>
-                <div id="docFileWrap"><label for="docFile" class="text-muted block mb-1">Attachment (PDF / Image)</label><input id="docFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.heic" class="app-input" /></div>
+                <div id="docFileWrap"><label for="docFile" class="text-muted block mb-1">Attachment (PDF / Image)</label><input id="docFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.heic" class="app-input" aria-describedby="docFileHint" /><span id="docFileHint" class="text-[10.5px] text-muted block mt-1">PDF, PNG, JPG, WEBP, GIF, or HEIC.</span></div>
                 <input id="docNotes" aria-label="Document notes" placeholder="Notes / insurer helpline…" class="app-input" />
                 <div class="flex gap-2">
                   <button id="docSubmitBtn" type="submit" class="btn btn-primary flex-1">+ Save to Glovebox</button>
@@ -1342,14 +1363,18 @@
 
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card p-5 space-y-3">
-              <div class="flex justify-between items-center gap-2">
+              <div class="flex flex-wrap justify-between items-center gap-2">
                 <div>
-                  <h2 class="text-sm font-semibold text-primary">Tyre Pressure &amp; Rotation</h2>
+                  <h2 id="tyreFormTitle" class="text-sm font-semibold text-primary">Tyre Pressure &amp; Rotation</h2>
                   <p class="text-[11px] text-muted">Cold PSI checks &amp; tread depth</p>
                 </div>
-                <button id="tyreSpecPresetBtn" type="button" class="btn btn-sm shrink-0">33/33/32/32</button>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button id="tyreCopyLastBtn" type="button" class="btn btn-sm">Last Log</button>
+                  <button id="tyreSpecPresetBtn" type="button" class="btn btn-sm">33/33/32/32</button>
+                </div>
               </div>
               <form id="tyreForm" class="trip-form text-xs">
+                <input id="tyreEditId" type="hidden" />
                 <div class="grid grid-cols-2 gap-2">
                   <select id="tyreEventType" aria-label="Tyre event type" class="app-input"><option value="inspection">PSI Check</option><option value="air_check">Air Top-Up</option><option value="rotation">Rotation</option><option value="alignment">Alignment &amp; Balance</option><option value="balancing">Wheel Balancing</option><option value="puncture">Puncture Repair</option><option value="replacement">Replacement</option></select>
                   <input id="tyreOdo" type="number" min="0" step="0.1" aria-label="Odometer km" placeholder="Odo km" class="app-input tabular-nums" />
@@ -1374,7 +1399,10 @@
                   </div>
                   <input id="tyreNotes" aria-label="Tyre notes" placeholder="Nitrogen / workshop notes…" class="app-input" />
                 </details>
-                <button type="submit" class="btn btn-primary w-full">+ Log Tyre Check</button>
+                <div class="flex gap-2">
+                  <button id="tyreSubmitBtn" type="submit" class="btn btn-primary flex-1">+ Log Tyre Check</button>
+                  <button id="tyreCancelBtn" type="button" class="hidden btn">Cancel</button>
+                </div>
               </form>
             </div>
             <div class="card xl:col-span-2 p-5 space-y-3">
@@ -1419,7 +1447,6 @@
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card p-5 space-y-3">
-            <div>
               <div>
                 <h2 id="remFormTitle" class="text-sm font-semibold text-primary">Add Reminder</h2>
                 <p class="text-[11px] text-muted mt-0.5">Track service intervals &amp; renewals</p>
@@ -1437,7 +1464,6 @@
                 </div>
               </form>
             </div>
-            </div>
             <div class="card xl:col-span-2 p-5 space-y-3">
               <div class="flex flex-wrap justify-between items-center gap-2">
                 <div class="flex items-baseline gap-2">
@@ -1451,10 +1477,10 @@
                 </div>
               </div>
               <div class="trip-filter-row" role="group" aria-label="Filter reminders by status">
-                <button type="button" class="trip-filter-chip is-active" data-rem-filter="all">All</button>
-                <button type="button" class="trip-filter-chip" data-rem-filter="overdue">Overdue</button>
-                <button type="button" class="trip-filter-chip" data-rem-filter="due_soon">Due soon</button>
-                <button type="button" class="trip-filter-chip" data-rem-filter="done">Done</button>
+                <button type="button" class="trip-filter-chip is-active" aria-pressed="true" data-rem-filter="all">All</button>
+                <button type="button" class="trip-filter-chip" aria-pressed="false" data-rem-filter="overdue">Overdue</button>
+                <button type="button" class="trip-filter-chip" aria-pressed="false" data-rem-filter="due_soon">Due soon</button>
+                <button type="button" class="trip-filter-chip" aria-pressed="false" data-rem-filter="done">Done</button>
               </div>
               <div id="unifiedRemindersGrid" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs"></div>
             </div>
@@ -1658,16 +1684,19 @@
             </div>
 
             <div data-flag="emergency_card" class="card p-5 space-y-3 lg:col-span-2">
-              <h3 class="text-sm font-semibold text-primary">Glovebox &amp; Emergency Card</h3>
-              <form id="emergencyCardForm" class="grid grid-cols-2 gap-2 text-xs">
-                <input id="emRsaPhone" placeholder="Hyundai RSA (1800-11-4645)" class="app-input" />
-                <input id="emBloodGroup" placeholder="Blood Group (e.g. O+)" class="app-input" />
-                <input id="emInsurerName" placeholder="Insurer Name" class="app-input" />
-                <input id="emInsurerPhone" placeholder="Insurer Helpline" class="app-input" />
-                <input id="emPolicyNo" placeholder="Policy Number" class="app-input col-span-2" />
-                <input id="emTowingPhone" placeholder="Towing Helpline" class="app-input" />
-                <input id="emIceName" placeholder="ICE Contact Name" class="app-input" />
-                <input id="emIcePhone" placeholder="ICE Phone Number" class="app-input col-span-2" />
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-primary">Glovebox &amp; Emergency Card</h3>
+                <div id="emCallStrip" class="em-call-strip"></div>
+              </div>
+              <form id="emergencyCardForm" class="grid grid-cols-2 gap-2.5 text-xs">
+                <div><label for="emRsaPhone" class="em-field-lbl">Hyundai RSA Phone</label><input id="emRsaPhone" type="tel" inputmode="tel" placeholder="1800-11-4645" class="app-input tabular-nums" /></div>
+                <div><label for="emBloodGroup" class="em-field-lbl">Blood Group</label><input id="emBloodGroup" placeholder="e.g. O+" class="app-input" /></div>
+                <div><label for="emInsurerName" class="em-field-lbl">Insurer Name</label><input id="emInsurerName" placeholder="Insurer Name" class="app-input" /></div>
+                <div><label for="emInsurerPhone" class="em-field-lbl">Insurer Helpline</label><input id="emInsurerPhone" type="tel" inputmode="tel" placeholder="1800-..." class="app-input tabular-nums" /></div>
+                <div class="col-span-2"><label for="emPolicyNo" class="em-field-lbl">Policy Number</label><input id="emPolicyNo" placeholder="Policy Number" class="app-input tabular-nums" /></div>
+                <div><label for="emTowingPhone" class="em-field-lbl">Towing Helpline</label><input id="emTowingPhone" type="tel" inputmode="tel" placeholder="Towing phone" class="app-input tabular-nums" /></div>
+                <div><label for="emIceName" class="em-field-lbl">ICE Contact Name</label><input id="emIceName" placeholder="Family / friend" class="app-input" /></div>
+                <div class="col-span-2"><label for="emIcePhone" class="em-field-lbl">ICE Phone Number</label><input id="emIcePhone" type="tel" inputmode="tel" placeholder="Emergency phone" class="app-input tabular-nums" /></div>
                 <button type="submit" class="btn btn-primary btn-sm col-span-2">Save Emergency Card</button>
               </form>
             </div>

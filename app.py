@@ -1708,6 +1708,18 @@ def api_tyre_create():
         return jsonify({"error": str(exc)}), 400
 
 
+@app.patch("/api/tyres/<int:log_id>")
+def api_tyre_update(log_id: int):
+    body = _json_dict()
+    try:
+        row = vault.update_tyre_log(log_id, body)
+        if not row:
+            return jsonify({"error": "Tyre log not found."}), 404
+        return jsonify({"tyre_log": row, "dashboard": _build_dashboard()})
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @app.delete("/api/tyres/<int:log_id>")
 def api_tyre_delete(log_id: int):
     if not vault.soft_delete_tyre_log(log_id):
