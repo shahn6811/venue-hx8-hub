@@ -1696,6 +1696,45 @@ function renderSmart() {
       gapBadge.className = "badge tabular-nums";
     }
   }
+  const reachWrap = $("smQuickReachWrap");
+  const reachSlider = $("smQuickReachSlider");
+  const updateQuickReach = () => {
+    const rDte = isBluelink ? Number(state.data?.smart?.range_comparison?.real_world_dte_km) : NaN;
+    const show = Number.isFinite(rDte) && rDte > 0;
+    reachWrap?.classList.toggle("hidden", !show);
+    if (!show || !reachSlider) return;
+    const distKm = Number(reachSlider.value || 150);
+    if ($("smQuickReachKm")) $("smQuickReachKm").textContent = fmtDist(distKm, 0);
+    const left = rDte - distKm;
+    const resEl = $("smQuickReachRes");
+    if (resEl) {
+      if (left >= 60) {
+        resEl.textContent = `+${fmtDist(left, 0)} left`;
+        resEl.className = "badge badge-ok tabular-nums";
+      } else if (left >= 0) {
+        resEl.textContent = `Tight (+${fmtDist(left, 0)})`;
+        resEl.className = "badge badge-warn tabular-nums";
+      } else {
+        resEl.textContent = `Short ${fmtDist(Math.abs(left), 0)}`;
+        resEl.className = "badge badge-danger tabular-nums";
+      }
+    }
+  };
+  updateQuickReach();
+  if (reachSlider && !reachSlider.dataset.bound) {
+    reachSlider.dataset.bound = "1";
+    reachSlider.addEventListener("input", updateQuickReach);
+  }
+  if ($("smFiPaneBlackbox") && !$("smFiPaneBlackbox").classList.contains("hidden") && !state.data?.feature_flags?.pump_blackbox) {
+    $("smFiTabGrade")?.click();
+  }
+  const extrasBadge = $("smExtrasBadge");
+  if (extrasBadge) {
+    const fl = state.data?.feature_flags || {};
+    const count = 1 + ["battery_forecast", "city_highway_split", "air_quality_compare", "seasonal_coach", "e20_breakeven", "arai_cab_gauge"]
+      .filter((k) => fl[k] !== false && (k === "battery_forecast" || k === "city_highway_split" ? true : Boolean(fl[k]))).length;
+    extrasBadge.textContent = `${count} modules`;
+  }
 
   const dtr = rc.days_to_refuel;
   if (isBluelink && dtr != null && dtr <= 0) {
@@ -1874,13 +1913,20 @@ function renderSmart() {
   const rank = sm.station_ranking || [];
   $("smStationRank").innerHTML = rank.length ? rank.map((s, i) => `
     <div class="smart-rank-row ${i === 0 ? "is-top" : ""} ${priv ? "" : "sm-row-link"}" ${priv ? "" : `role="button" tabindex="0" data-sm-fuel-q="${esc(s.name)}" aria-label="Filter fuel log by ${esc(s.name)}"`}>
-      <div class="flex items-center gap-2 min-w-0">
-        <span class="badge ${i === 0 ? "badge-ok" : ""} tabular-nums">#${i + 1}</span>
-        <span class="truncate font-medium text-primary" title="${priv ? "" : esc(s.name)}">${esc(maskStation(s.name))}</span>
-        ${s.brand && s.brand !== "Other" ? `<span class="badge">${esc(s.brand)}</span>` : ""}
-        ${i === 0 ? '<span class="badge badge-ok">Lowest</span>' : ""}
+      <div class="flex items-center justify-between gap-2 min-w-0 w-full">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="badge ${i === 0 ? "badge-ok" : ""} tabular-nums shrink-0">#${i + 1}</span>
+          <span class="truncate font-medium text-primary" title="${priv ? "" : esc(s.name)}">${esc(maskStation(s.name))}</span>
+        </div>
+        <span class="font-semibold tabular-nums text-ok shrink-0">${fmtPricePerVol(s.last_price_l)}</span>
       </div>
-      <span class="font-semibold tabular-nums text-ok shrink-0">${fmtPricePerVol(s.last_price_l)}${s.burned_avg_kml != null ? ` · ${fmtEcon(s.burned_avg_kml)}` : ""}</span>
+      <div class="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+        <div class="flex items-center gap-1.5">
+          ${s.brand && s.brand !== "Other" ? `<span class="badge">${esc(s.brand)}</span>` : ""}
+          ${i === 0 ? '<span class="badge badge-ok">Lowest</span>' : ""}
+        </div>
+        ${s.burned_avg_kml != null ? `<span class="text-muted tabular-nums">${fmtEcon(s.burned_avg_kml)}</span>` : ""}
+      </div>
     </div>`).join("") : '<div class="text-muted py-3 text-center">No priced stations logged yet.</div>';
   $("smStationRank").querySelectorAll("[data-sm-fuel-q]").forEach((el) => {
     el.onclick = () => jumpToFuelFilter(el.dataset.smFuelQ);
@@ -5126,6 +5172,34 @@ function wireEvents() {
         openFeaturesSubTab("tools");
         const idMap = { route: "rpDest", planner: "planDistKm", split: "splitTitle" };
         setTimeout(() => { $(idMap[target])?.scrollIntoView?.({ behavior: "smooth", block: "center" }); $(idMap[target])?.focus?.(); }, 80);
+      }
+    });
+  });
+  document.querySelectorAll("[data-sm-scroll]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = $(btn.dataset.smScroll);
+      if (!el) return;
+      if (el.tagName === "DETAILS") el.open = true;
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+  document.querySelectorAll("[data-sm-fi-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.smFiTab;
+      document.querySelectorAll("[data-sm-fi-tab]").forEach((b) => {
+        const active = b.dataset.smFiTab === mode;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+      $("smFiPaneGrade")?.classList.toggle("hidden", mode !== "grade");
+      $("smFiPanePump")?.classList.toggle("hidden", mode !== "pump");
+      $("smFiPaneBlackbox")?.classList.toggle("hidden", mode !== "blackbox");
+      if ($("smFuelIntelSub")) {
+        $("smFuelIntelSub").textContent = mode === "grade"
+          ? "91 vs 95 vs E20 real cost & mileage"
+          : mode === "pump"
+            ? "Matched to the previous full tank you actually burned"
+            : "Traffic-adjusted pump quality checks";
       }
     });
   });
