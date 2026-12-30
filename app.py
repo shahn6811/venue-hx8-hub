@@ -899,7 +899,15 @@ def login_page():
             error = f"Too many attempts. Try again in {max(1, retry // 60)} min." if retry > 0 else "Incorrect passcode."
             status = 429 if retry > 0 else 401
             retry_after = retry if retry > 0 else 0
-    resp = app.make_response((render_template("login.html", app_version=APP_VERSION, error=error, next_url=next_url), status))
+    demo_enabled = os.environ.get("PUBLIC_DEMO_LINK", "").strip().lower() in ("1", "true", "yes")
+    resp = app.make_response((render_template(
+        "login.html",
+        app_version=APP_VERSION,
+        error=error,
+        next_url=next_url,
+        retry_after=retry_after,
+        demo_enabled=demo_enabled,
+    ), status))
     if retry_after > 0:
         resp.headers["Retry-After"] = str(int(retry_after))
     return resp

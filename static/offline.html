@@ -1,19 +1,62 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Venue Hub · Device access</title>
-<style>
-:root{color-scheme:dark;font:16px/1.55 system-ui;background:#090b10;color:#eef2ff}
-main{margin:8vh auto;padding:1.5rem;max-width:28rem;background:#151925;border:1px solid #323950;border-radius:22px}
-h1{line-height:1.2;margin:.7rem 0}small{color:#a5b4fc;letter-spacing:.1em}p{color:#c8d1e2;overflow-wrap:anywhere}
-button,input,a{display:block;box-sizing:border-box;width:100%;padding:.85rem;border-radius:12px;margin:.7rem 0;font:inherit}
-button,a{background:#4f46e5;border:none;color:white;text-align:center}input{background:#090b10;border:1px solid #485573}
-[hidden]{display:none} #details{white-space:pre-wrap;overflow-wrap:anywhere}
-</style></head>
-<body><main><small>VENUE HX8 HUB</small><h1 id="heading">Dashboard locked</h1>
-<p role="status" id="status">Reconnect to verify your session and sync pending changes.</p>
-<p id="age"></p><button id="retry">Reconnect</button>
-<form id="unlock" hidden><label>Offline passphrase<input required type="password" autocomplete="off" id="pass"></label>
-<button>Open saved copy</button></form>
-<section id="details"></section><button hidden id="lock">Lock saved copy</button>
-<button hidden id="remove">Remove saved copy</button>
-</main><script type="module" src="/static/js/offline-page.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#07090e" />
+  <title>Venue Hub · Device access</title>
+  <script>
+    (function () {
+      var m = "dark";
+      try { m = localStorage.getItem("venue_theme") || "dark"; } catch (e) {}
+      var r = m === "system" ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : m;
+      document.documentElement.setAttribute("data-theme", r);
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", r === "light" ? "#f2f4f8" : "#07090e");
+    })();
+  </script>
+  <style>
+    :root, [data-theme="dark"] {
+      color-scheme: dark;
+      font: 16px/1.55 system-ui, -apple-system, sans-serif;
+      --bg: #07090e; --card: #151925; --border: #323950; --input-border: #64748b;
+      --text: #eef2ff; --text-2: #c8d1e2; --accent-text: #a5b4fc; --input-bg: #0a0d14;
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: #f2f4f8; --card: #ffffff; --border: rgba(15, 23, 42, 0.16); --input-border: #475569;
+      --text: #0b1220; --text-2: #334155; --accent-text: #4338ca; --input-bg: #ffffff;
+    }
+    body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--bg); color: var(--text); box-sizing: border-box; }
+    main { width: 100%; padding: 1.5rem; max-width: 28rem; background: var(--card); border: 1px solid var(--border); border-radius: 22px; box-sizing: border-box; }
+    h1 { line-height: 1.2; margin: .7rem 0; }
+    small { color: var(--accent-text); letter-spacing: .1em; font-weight: 600; }
+    p { color: var(--text-2); overflow-wrap: anywhere; }
+    button, input, a { display: block; box-sizing: border-box; width: 100%; min-height: 44px; padding: .75rem .9rem; border-radius: 12px; margin: .7rem 0; font: inherit; }
+    button, a { background: #4f46e5; border: none; color: #ffffff; font-weight: 600; text-align: center; cursor: pointer; text-decoration: none; }
+    button:hover, a:hover { background: #4338ca; }
+    input { background: var(--input-bg); color: var(--text); border: 1.5px solid var(--input-border); }
+    button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
+    [hidden] { display: none; }
+    #details { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <small>VENUE HX8 HUB</small>
+    <h1 id="heading">Dashboard locked</h1>
+    <p role="status" id="status">Reconnect to verify your session and sync pending changes.</p>
+    <p id="age"></p>
+    <button id="retry" type="button">Reconnect</button>
+    <form id="unlock" hidden>
+      <label for="pass">Offline passphrase</label>
+      <input required type="password" autocomplete="off" id="pass" />
+      <button type="submit">Open saved copy</button>
+    </form>
+    <section id="details"></section>
+    <button hidden id="lock" type="button">Lock saved copy</button>
+    <button hidden id="remove" type="button">Remove saved copy</button>
+  </main>
+  <script type="module" src="/static/js/offline-page.js"></script>
+</body>
+</html>

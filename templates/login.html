@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <script>
-    if (localStorage.getItem("hub-logout-pending")) location.replace("/static/offline.html");
+    try { if (localStorage.getItem("hub-logout-pending")) location.replace("/static/offline.html"); } catch (e) {}
     for (const key of ["hub-pack-v1","venue_emergency_card_offline","venue_parking_note_offline","venue_last_station"])
-      localStorage.removeItem(key);
+      try { localStorage.removeItem(key); } catch (e) {}
     window.caches?.delete("venue-docs-v1");
     window.caches?.delete("venue-sealed-v1");
   </script>
@@ -18,7 +18,8 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.built.css') }}" />
   <script>
     (function () {
-      var m = localStorage.getItem("venue_theme") || "dark";
+      var m = "dark";
+      try { m = localStorage.getItem("venue_theme") || "dark"; } catch (e) {}
       var r = m === "system" ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : m;
       document.documentElement.setAttribute("data-theme", r);
       if (r === "dark") document.documentElement.classList.add("dark");
@@ -28,7 +29,7 @@
   </script>
   <style>
     .login-stage {
-      min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -48,10 +49,23 @@
       -webkit-backdrop-filter: blur(22px) saturate(1.3);
       animation: loginEnter 380ms var(--ease-out);
     }
+    .login-card.has-error {
+      animation: loginShake 340ms var(--ease-out);
+    }
     @keyframes loginEnter {
       from { opacity: 0; transform: translateY(14px) scale(0.985); }
       to { opacity: 1; transform: translateY(0) scale(1); }
     }
+    @keyframes loginShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-6px); }
+      40% { transform: translateX(6px); }
+      65% { transform: translateX(-4px); }
+      85% { transform: translateX(3px); }
+    }
+    .login-header { text-align: center; margin-bottom: 24px; }
+    .login-title { letter-spacing: -0.025em; margin: 0; }
+    .login-subtitle { margin: 6px 0 0; }
     .login-emblem {
       width: 52px;
       height: 52px;
@@ -64,23 +78,25 @@
       justify-content: center;
       margin-bottom: 18px;
     }
-    .login-emblem img {
-      width: 100%;
-      height: 100%;
-      border-radius: 13px;
-      display: block;
+    .login-emblem img { width: 100%; height: 100%; border-radius: 13px; display: block; }
+    .login-error {
+      border-color: var(--danger-border);
+      background: var(--danger-bg);
+      margin-bottom: 16px;
     }
+    .login-form { display: flex; flex-direction: column; gap: 14px; }
+    .login-field { display: flex; flex-direction: column; gap: 6px; }
     .pw-wrap { position: relative; }
-    .pw-wrap .app-input { padding-right: 42px; height: 44px; font-size: 14px; }
+    .pw-wrap .app-input { padding-right: 48px; height: 46px; font-size: 14px; }
     .pw-toggle {
       position: absolute;
-      right: 6px;
+      right: 2px;
       top: 50%;
       transform: translateY(-50%);
-      width: 32px;
-      height: 32px;
+      width: 44px;
+      height: 44px;
       border: 0;
-      border-radius: 8px;
+      border-radius: 10px;
       background: transparent;
       color: var(--muted);
       cursor: pointer;
@@ -89,6 +105,20 @@
       justify-content: center;
     }
     .pw-toggle:hover { color: var(--text); background: var(--surface-2); }
+    .login-submit { min-height: 46px; font-size: 13.5px; }
+    .login-demo-link {
+      display: block;
+      text-align: center;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent-text);
+      text-decoration: none;
+      padding: 10px 8px;
+      min-height: 44px;
+      box-sizing: border-box;
+      border-radius: 10px;
+    }
+    .login-demo-link:hover { background: var(--accent-soft); }
     .login-trust {
       display: flex;
       align-items: center;
@@ -112,33 +142,36 @@
 </head>
 <body>
   <main class="login-stage">
-    <div class="login-card">
-      <div class="text-center" style="text-align:center;margin-bottom:24px">
+    <div class="login-card{% if error %} has-error{% endif %}">
+      <div class="login-header">
         <div class="login-emblem">
           <img src="/static/icons/icon.svg" alt="Venue HX8 Hub" />
         </div>
-        <h1 class="text-xl font-semibold text-primary" style="letter-spacing:-0.025em;margin:0">Venue HX8 Hub</h1>
-        <p class="text-xs text-muted" style="margin:6px 0 0">Private Vehicle Telemetry &amp; Ownership OS</p>
+        <h1 class="text-xl font-semibold text-primary login-title">Venue HX8 Hub</h1>
+        <p class="text-xs text-muted login-subtitle">Private Vehicle Telemetry &amp; Ownership OS</p>
       </div>
 
       {% if error %}
-      <div role="alert" class="card-subtle px-3 py-2 text-xs text-danger" style="border-color:var(--danger-border);background:var(--danger-bg);margin-bottom:16px">
-        {{ error }}
+      <div id="loginError" role="alert" data-retry-after="{{ retry_after or 0 }}" class="card-subtle px-3 py-2.5 text-xs text-danger login-error">
+        <span id="loginErrorText">{{ error }}</span>
       </div>
       {% endif %}
 
-      <form method="POST" action="/login" style="display:flex;flex-direction:column;gap:14px">
+      <form method="POST" action="/login" class="login-form">
         <input type="hidden" name="next" value="{{ next_url or '/' }}" />
-        <div style="display:flex;flex-direction:column;gap:6px">
+        <div class="login-field">
           <label for="passcode" class="micro-label">Owner Passcode</label>
           <div class="pw-wrap">
-            <input id="passcode" name="passcode" type="password" required autofocus autocomplete="current-password" placeholder="Enter your passcode" class="app-input" />
+            <input id="passcode" name="passcode" type="password" required autofocus autocomplete="current-password" placeholder="Enter your passcode" class="app-input"{% if error %} aria-invalid="true" aria-describedby="loginError"{% endif %} />
             <button id="pwToggleBtn" type="button" class="pw-toggle" aria-label="Show passcode" aria-pressed="false">
               <svg id="pwEyeIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
         </div>
-        <button type="submit" class="btn btn-primary w-full" style="min-height:44px;font-size:13.5px">Unlock Cockpit</button>
+        <button id="loginSubmitBtn" type="submit" class="btn btn-primary w-full login-submit">Unlock Cockpit</button>
+        {% if demo_enabled %}
+        <a href="/?demo=1" class="login-demo-link">Preview Buyer Demo →</a>
+        {% endif %}
       </form>
 
       <div class="login-trust">
@@ -152,16 +185,39 @@
       var input = document.getElementById("passcode");
       var btn = document.getElementById("pwToggleBtn");
       var ico = document.getElementById("pwEyeIcon");
-      if (!input || !btn || !ico) return;
-      btn.addEventListener("click", function () {
-        var show = input.type === "password";
-        input.type = show ? "text" : "password";
-        btn.setAttribute("aria-pressed", String(show));
-        btn.setAttribute("aria-label", show ? "Hide passcode" : "Show passcode");
-        ico.innerHTML = show
-          ? '<path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2"/><path d="M6.6 6.6C3.9 8.5 2 12 2 12s3.5 7 10 7c1.9 0 3.6-.5 5-1.3"/><path d="M3 3l18 18"/>'
-          : '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>';
-      });
+      if (input && btn && ico) {
+        btn.addEventListener("click", function () {
+          var show = input.type === "password";
+          input.type = show ? "text" : "password";
+          btn.setAttribute("aria-pressed", String(show));
+          btn.setAttribute("aria-label", show ? "Hide passcode" : "Show passcode");
+          ico.innerHTML = show
+            ? '<path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2"/><path d="M6.6 6.6C3.9 8.5 2 12 2 12s3.5 7 10 7c1.9 0 3.6-.5 5-1.3"/><path d="M3 3l18 18"/>'
+            : '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>';
+        });
+      }
+      var errBox = document.getElementById("loginError");
+      var errTxt = document.getElementById("loginErrorText");
+      var submit = document.getElementById("loginSubmitBtn");
+      var rem = errBox ? Number(errBox.getAttribute("data-retry-after") || "0") : 0;
+      if (rem > 0 && errTxt && submit) {
+        var fmt = function (s) {
+          var m = Math.floor(s / 60), sec = s % 60;
+          return String(m).padStart(2, "0") + ":" + String(sec).padStart(2, "0");
+        };
+        var tick = function () {
+          if (rem <= 0) {
+            errTxt.textContent = "Lockout expired. You can try signing in again.";
+            submit.disabled = false;
+            return;
+          }
+          submit.disabled = true;
+          errTxt.textContent = "Too many attempts. Try again in " + fmt(rem) + ".";
+          rem -= 1;
+          setTimeout(tick, 1000);
+        };
+        tick();
+      }
     })();
   </script>
 </body>

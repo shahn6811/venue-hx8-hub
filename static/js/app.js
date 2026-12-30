@@ -9,6 +9,60 @@ import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMod
 import { icon } from "./icons.js";
 import { renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
 import { renderGuidePage, wireGuideEvents } from "./guide.js";
+import {
+  applyVehicleAccent,
+  closeOverlay,
+  cmdShortcutLabel,
+  confirmDialog,
+  handleOverlayKeydown,
+  isFormDirty,
+  isOverlayOpen,
+  openOverlay,
+  openShortcutSheet,
+  promptDialog,
+  setVehicleAccent,
+  showToast as shellShowToast,
+  VEHICLE_ACCENT_SWATCHES,
+  wireOverlayShell,
+} from "./ui-shell.js";
+
+const SETTINGS_DEFAULTS = {
+  driving_interval_s: 25,
+  idle_interval_s: 180,
+  parked_interval_s: 180,
+  sleep_interval_s: 600,
+  force_cooldown_s: 120,
+  tank_capacity_l: 45,
+  journey_gap_min: 20,
+  refuel_jump_pct: 8,
+  low_12v_alert_pct: 75,
+  high_dust_alert: 100,
+  monthly_budget_inr: 10000,
+  reimburse_rate_per_km: 12,
+  merge_stop_gap_min: 6,
+  track_business_mileage: false,
+  notify_quiet_hours: true,
+};
+const TAB_TITLES = {
+  overview: "Home",
+  timeline: "Car Timeline",
+  smart: "Smart Insights",
+  fuel: "Fuel Log",
+  journeys: "Trip Log",
+  costs: "Costs",
+  stations: "Stations",
+  vault: "Glovebox & Tyres",
+  health: "Health & Reminders",
+  reports: "Reports & Backups",
+  features: "Feature Flags",
+  guide: "How It Works",
+};
+const TAB_SHORTCUT_ORDER = ["overview", "timeline", "smart", "fuel", "journeys", "costs", "stations", "vault", "health"];
+let onboardingDismissedThisSession = false;
+let cmdAbort = null;
+let cmdSeq = 0;
+let cmdActiveIdx = -1;
+let cmdActions = [];
 
 let currentRoutePoints = [];
 let currentRouteMetaPts = [];
@@ -110,22 +164,117 @@ const RING_CIRC = 2 * Math.PI * 7.5;       // poll progress ring r=7.5
 const BATT_CIRC = 2 * Math.PI * 25;        // 12V battery arc r=25
 const SCORE_CIRC = 2 * Math.PI * 26;       // driving score ring r=26
 
-function showToast(msg, type = "info") {
-  const host = $("toastContainer");
+function showToast(msg, type = "info", opts = {}) {
+  shellShowToast(msg, type, { mask: isPrivacyMode() ? maskText : null, ...opts });
+}
+
+function undoDeleteToast(msg, table, id, onAfterRestore = null) {
+  showToast(msg, "info", {
+    undo: {
+      label: "Undo",
+      onClick: async () => {
+        try {
+          const r = await fetch("/api/trash/restore", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ table, id: Number(id) }),
+          });
+          if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.dashboard) {
+            applyDashboard(j.dashboard);
+            if (typeof onAfterRestore === "function") onAfterRestore(j.dashboard);
+            showToast("Restored.", "success");
+          } else {
+            showToast(j.error || "Could not restore item.", "warning");
+          }
+        } catch {
+          showToast("Network error while restoring.", "danger");
+        }
+      },
+    },
+  });
+}
+
+function redactRawJson(obj) {
+  if (!isPrivacyMode() || obj == null) return obj;
+  const sensitive = /vin|plate|lat|lon|coord|location|address|station|gps|ccu|imsi|imei/i;
+  if (Array.isArray(obj)) return obj.map(redactRawJson);
+  if (typeof obj !== "object") return obj;
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = sensitive.test(k) && v != null && v !== "" ? "[HIDDEN IN PRIVACY MODE]" : redactRawJson(v);
+  }
+  return out;
+}
+
+function syncDrawerQuickState() {
+  const priv = isPrivacyMode();
+  const dp = $("drawerPrivacyBtn");
+  if (dp) {
+    dp.classList.toggle("is-active", priv);
+    dp.setAttribute("aria-pressed", String(priv));
+  }
+  if ($("drawerPrivacyLabel")) $("drawerPrivacyLabel").textContent = priv ? "Private" : "Privacy";
+  const tl = $("themeLabel")?.textContent || "Theme";
+  if ($("drawerThemeLabel")) $("drawerThemeLabel").textContent = tl;
+}
+
+function updateMoreAlertDot() {
+  const dot = $("moreAlertDot");
+  if (!dot) return;
+  const priv = isPrivacyMode();
+  const off = !navigator.onLine;
+  const hasErr = Boolean(state.data?.poller?.last_error && state.data.poller.last_error !== dismissedErrorMsg);
+  const alerts = (state.data?.alerts || []).length > 0;
+  dot.classList.toggle("hidden", !(priv || off || hasErr || alerts));
+}
+
+function closeFabMenu() {
+  $("mobileFabMenu")?.classList.add("hidden");
+  $("mobileQuickFab")?.setAttribute("aria-expanded", "false");
+}
+
+function resetVehicleModal() {
+  $("vehEditId").value = "";
+  $("vehicleModalTitle").textContent = "Add Vehicle";
+  $("vehicleForm").reset();
+  $("vehMake").value = "Hyundai";
+  $("vehYear").value = 2026;
+  $("vehTank").value = 45;
+  openOverlay("vehicleModal", { focusEl: $("vehName"), dirtyForms: ["vehicleForm"] });
+}
+
+function switchSettingsTab(tab) {
+  document.querySelectorAll("[data-settings-tab]").forEach((b) => {
+    const active = b.dataset.settingsTab === tab;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll("[data-settings-pane]").forEach((p) => {
+    p.classList.toggle("hidden", p.dataset.settingsPane !== tab);
+  });
+}
+
+function renderVehicleSwatches() {
+  const host = $("vehColorSwatches");
   if (!host) return;
-  const el = document.createElement("div");
-  const cls = type === "success" ? "toast-ok" : type === "warning" ? "toast-warn" : type === "danger" ? "toast-danger" : "";
-  const ic = type === "success" ? "check" : type === "warning" || type === "danger" ? "alert" : "sparkles";
-  const color = type === "success" ? "var(--ok-text)" : type === "warning" ? "var(--warn-text)" : type === "danger" ? "var(--danger-text)" : "var(--accent-text)";
-  el.className = `toast ${cls}`;
-  el.innerHTML = `<span style="color:${color}">${icon(ic, 14)}</span><span class="flex-1 leading-snug">${esc(msg)}</span>`;
-  host.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = "0";
-    el.style.transform = "translateY(6px)";
-    el.style.transition = "all 180ms ease";
-    setTimeout(() => el.remove(), 200);
-  }, 3400);
+  const vid = state.vehicleId || state.data?.active_vehicle_id || 1;
+  const current = getComputedStyle(document.documentElement).getPropertyValue("--veh-accent").trim().toLowerCase();
+  host.innerHTML = VEHICLE_ACCENT_SWATCHES.map((s) =>
+    `<button type="button" class="veh-swatch ${current === s.hex ? "active" : ""}" style="background:${s.hex}" data-veh-swatch="${s.hex}" aria-label="${esc(s.label)} accent color" aria-pressed="${current === s.hex}"></button>`
+  ).join("");
+  host.querySelectorAll("[data-veh-swatch]").forEach((btn) => {
+    btn.onclick = () => {
+      setVehicleAccent(vid, btn.dataset.vehSwatch);
+      renderVehicleSwatches();
+      showToast("Vehicle accent updated.", "success");
+    };
+  });
+}
+
+function updateSettingsDirty() {
+  $("settingsDirtyBadge")?.classList.toggle("hidden", !isFormDirty("settingsForm"));
 }
 
 function dedupeStationNotes(notes, station) {
@@ -155,6 +304,8 @@ function syncPrivacyUI() {
   if ($("privacyIcon")) $("privacyIcon").innerHTML = icon(on ? "eyeOff" : "eye", 15);
   if ($("privacyLabel")) $("privacyLabel").textContent = on ? "Private" : "Privacy";
   $("privacyActiveBanner")?.classList.toggle("hidden", !on);
+  syncDrawerQuickState();
+  updateMoreAlertDot();
 }
 
 function applyPrivacyMaskToDom() {
@@ -167,6 +318,12 @@ function applyPrivacyMaskToDom() {
     const masked = maskText(orig);
     if (masked !== orig) node.nodeValue = masked;
   }
+  document.querySelectorAll("[title]").forEach((el) => {
+    const t = el.getAttribute("title");
+    if (!t || t.length < 5) return;
+    const m = maskText(t);
+    if (m !== t) el.setAttribute("title", m);
+  });
 }
 
 function enterDemoMode() {
@@ -195,14 +352,32 @@ function bootDemo() {
   applyDashboard(buildDemoDashboard(), false, true);
 }
 
-function switchTab(tab) {
+function switchTab(tab, pushUrl = true) {
   state.activeTab = tab;
-  document.querySelectorAll("[data-tab]").forEach((el) => el.classList.toggle("active", el.dataset.tab === tab));
+  document.querySelectorAll("[data-tab]").forEach((el) => {
+    const active = el.dataset.tab === tab;
+    el.classList.toggle("active", active);
+    if (active) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  });
   ["overview", "timeline", "smart", "fuel", "costs", "stations", "journeys", "vault", "health", "reports", "features", "guide"].forEach((t) => {
     $(`tab-${t}`)?.classList.toggle("hidden", t !== tab);
   });
-  $("moreDrawer")?.classList.add("hidden");
+  if (TAB_TITLES[tab]) document.title = `${TAB_TITLES[tab]} · Venue HX8 Hub`;
+  if (pushUrl && window.history?.replaceState) {
+    try {
+      const url = new URL(window.location.href);
+      if (tab === "overview") url.searchParams.delete("tab");
+      else url.searchParams.set("tab", tab);
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    } catch {}
+  }
+  closeFabMenu();
+  void closeOverlay("moreDrawer", { force: true, silent: true });
   $("freshnessPopover")?.classList.add("hidden");
+  $("freshnessPopover")?.classList.remove("is-mobile-open");
+  $("freshnessTrigger")?.setAttribute("aria-expanded", "false");
+  $("mobileSync")?.setAttribute("aria-expanded", "false");
   $("sideNav")?.classList.remove("expanded");
   if (tab === "guide") renderGuidePage(state.data);
   if (tab === "overview") invalidateMap("overview");
@@ -236,8 +411,10 @@ function renderHeader() {
   const activeV = (f.vehicles || []).find((v) => String(v.id) === String(state.vehicleId)) || (f.vehicles || [])[0];
   if ($("headerVehicleTitle") && activeV) {
     const make = activeV.make && !String(activeV.name || "").toLowerCase().includes(String(activeV.make).toLowerCase()) ? `${activeV.make} ` : "";
-    $("headerVehicleTitle").textContent = `${make}${activeV.name || activeV.model || "My Vehicle"}`.trim();
+    const fullName = `${make}${activeV.name || activeV.model || "My Vehicle"}`.trim();
+    $("headerVehicleTitle").textContent = priv ? maskText(fullName) : fullName;
   }
+  applyVehicleAccent(activeV?.id || state.vehicleId || 1);
   $("vehicleSelect").innerHTML = (f.vehicles || []).map((v) =>
     `<option value="${v.id}" ${String(v.id) === String(state.vehicleId || activeV?.id) ? "selected" : ""}>${esc(priv ? maskText(v.model || v.name) : (v.model || v.name))}${v.plate && !priv ? " · " + esc(v.plate) : ""}</option>`
   ).join("");
@@ -271,9 +448,16 @@ function renderActivity(latest) {
 
 function renderHeaderStats(d, f, poller) {
   $("snapshotCountBadge").textContent = `${d.analytics.total_snapshots} readings`;
-  $("tabFuelCount").textContent = `${f?.stats?.fill_count ?? 0}`;
-  $("tabJourneyCount").textContent = `${f?.stats?.all_trips_count ?? 0}`;
-  $("trashBadge").textContent = `${d.trash_count || 0}`;
+  const fuelCount = Number(f?.stats?.fill_count ?? 0);
+  const tripCount = Number(f?.stats?.all_trips_count ?? 0);
+  const trashCnt = Number(d.trash_count || 0);
+  $("tabFuelCount").textContent = `${fuelCount}`;
+  $("tabFuelCount").classList.toggle("hidden", fuelCount === 0);
+  $("tabJourneyCount").textContent = `${tripCount}`;
+  $("tabJourneyCount").classList.toggle("hidden", tripCount === 0);
+  $("trashBadge").textContent = `${trashCnt}`;
+  $("trashBadge").classList.toggle("hidden", trashCnt === 0);
+  updateMoreAlertDot();
 
   const managed = d.backups?.integrity === "turso-managed";
   const dbOk = managed || d.backups?.integrity === "ok";
@@ -343,6 +527,40 @@ function updateCountdowns() {
   $("lastCloudSync").textContent = poller?.last_heartbeat ? relativeAge(poller.last_heartbeat) : "No sync yet";
   $("lastScheduled").textContent = scheduler === "cloud" ? (poller.scheduled_at ? relativeAge(poller.scheduled_at) : "Not recorded") : scheduleLabel;
   $("gpsAge").textContent = isPrivacyMode() ? "Hidden" : relativeAge(state.data?.latest?.location_time);
+  const slaBar = $("freshnessSlaBar"), slaLabel = $("freshnessSlaLabel");
+  if (slaBar && slaLabel) {
+    const vtMs = parseIstMs(state.data?.latest?.vehicle_time);
+    const ageMin = Number.isFinite(vtMs) ? Math.max(0, (Date.now() - vtMs) / 60000) : Infinity;
+    const isOff = !navigator.onLine;
+    if (isOff) {
+      slaBar.style.width = "100%";
+      slaBar.className = "freshness-sla-fill is-stale";
+      slaLabel.className = "badge badge-danger tabular-nums";
+      slaLabel.textContent = "Offline";
+    } else if (!Number.isFinite(ageMin)) {
+      slaBar.style.width = "20%";
+      slaBar.className = "freshness-sla-fill is-warn";
+      slaLabel.className = "badge tabular-nums";
+      slaLabel.textContent = "Waiting";
+    } else if (ageMin <= 15) {
+      slaBar.style.width = `${Math.max(35, 100 - ageMin * 2)}%`;
+      slaBar.className = "freshness-sla-fill";
+      slaLabel.className = "badge badge-ok tabular-nums";
+      slaLabel.textContent = "Fresh";
+    } else if (ageMin <= 60) {
+      slaBar.style.width = `${Math.max(25, 85 - ageMin)}%`;
+      slaBar.className = "freshness-sla-fill is-warn";
+      slaLabel.className = "badge badge-warn tabular-nums";
+      slaLabel.textContent = "Aging";
+    } else {
+      slaBar.style.width = "18%";
+      slaBar.className = "freshness-sla-fill is-stale";
+      slaLabel.className = "badge badge-danger tabular-nums";
+      slaLabel.textContent = "Stale";
+    }
+  }
+  syncDrawerQuickState();
+  updateMoreAlertDot();
   const fuelAgeEl = $("kpiFuelAge");
   if (fuelAgeEl && fuelAgeEl.dataset.ageTs) fuelAgeEl.textContent = `read ${relativeAge(fuelAgeEl.dataset.ageTs)}`;
   const dustSubEl = $("kpiDustSub");
@@ -1193,7 +1411,7 @@ function renderSmart() {
       : '<div class="text-muted py-2">No saved places yet.</div>';
   $("smGeofenceList").querySelectorAll("[data-del-gf]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit saved places.", "info");
-    if (!confirm("Remove this saved place? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Remove saved place?", body: "This geofence will be moved to Trash and can be restored.", confirmText: "Remove", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
     try {
@@ -1202,7 +1420,7 @@ function renderSmart() {
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
         applyDashboard(j.dashboard);
-        showToast("Saved place removed.", "info");
+        undoDeleteToast("Saved place removed.", "geofences", b.dataset.delGf);
       } else {
         showToast(j.error || `Failed to remove saved place (HTTP ${r.status}).`, "warning");
       }
@@ -1364,14 +1582,14 @@ function renderFuel() {
   $("fuelSub-list").querySelectorAll("[data-edit-refuel]").forEach((b) => b.onclick = () => openRefuelModal(f.refuels.find((x) => x.id === Number(b.dataset.editRefuel))));
   $("fuelSub-list").querySelectorAll("[data-del-refuel]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete fill-ups.", "info");
-    if (!confirm("Move this fill-up to Trash? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Delete fill-up?", body: "This fill-up will be moved to Trash. You can undo right away.", confirmText: "Move to Trash", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
     try {
       const r = await fetch(`/api/refuels/${b.dataset.delRefuel}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Fill-up moved to Trash.", "info"); }
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); undoDeleteToast("Fill-up moved to Trash.", "refuel_events", b.dataset.delRefuel); }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while deleting fill-up.", "danger");
@@ -1538,14 +1756,14 @@ function renderCosts() {
   });
   $("costsTableBody").querySelectorAll("[data-del-cost]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete cost entries.", "info");
-    if (!confirm("Move this cost entry to Trash? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Delete cost entry?", body: "This expense will be moved to Trash.", confirmText: "Move to Trash", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
     try {
       const r = await fetch(`/api/costs/${b.dataset.delCost}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Cost moved to Trash.", "info"); }
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); undoDeleteToast("Cost moved to Trash.", "costs", b.dataset.delCost); }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while deleting cost.", "danger");
@@ -1683,7 +1901,7 @@ function renderStations() {
   });
   $("favStationsList").querySelectorAll("[data-del-fav]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to edit favorite stations.", "info");
-    if (!confirm("Remove this favorite station? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Remove favorite station?", body: "You can restore it anytime from Trash.", confirmText: "Remove", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
     try {
@@ -1693,7 +1911,7 @@ function renderStations() {
       if (r.ok && j.dashboard) {
         if ($("favEditId")?.value === String(b.dataset.delFav)) resetFavStationForm();
         applyDashboard(j.dashboard);
-        showToast("Favorite removed.", "info");
+        undoDeleteToast("Favorite removed.", "fav_stations", b.dataset.delFav);
       }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
@@ -1764,7 +1982,7 @@ function openAddTripModal() {
   $("tripStartTime").value = hubNow().slice(0,16);
   const det = $("tripForm").querySelector(".trip-coord-details");
   if (det) det.open = false;
-  $("tripModal").classList.remove("hidden");
+  openOverlay("tripModal", { focusEl: $("tripTitle"), dirtyForms: ["tripForm"] });
 }
 
 function openEditTripModal(j) {
@@ -1789,7 +2007,7 @@ function openEditTripModal(j) {
   const hasCoords = [j.start_lat, j.start_lon, j.end_lat, j.end_lon].some((v) => v != null);
   const det = $("tripForm").querySelector(".trip-coord-details");
   if (det) det.open = hasCoords;
-  $("tripModal").classList.remove("hidden");
+  openOverlay("tripModal", { focusEl: $("tripTitle"), dirtyForms: ["tripForm"] });
 }
 
 function renderTrips() {
@@ -2114,7 +2332,7 @@ function renderVault() {
   });
   $("documentsGrid").querySelectorAll("[data-del-doc]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete documents.", "info");
-    if (!confirm("Move this document to Trash? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Delete document?", body: "This document will be moved to Trash.", confirmText: "Move to Trash", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
     const docObj = docs.find((x) => String(x.id) === String(b.dataset.delDoc));
@@ -2128,7 +2346,7 @@ function renderVault() {
         }
         if ($("docEditId")?.value === String(b.dataset.delDoc)) resetDocForm();
         applyDashboard(j.dashboard);
-        showToast("Document moved to Trash.", "info");
+        undoDeleteToast("Document moved to Trash.", "documents", b.dataset.delDoc);
       } else {
         showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
       }
@@ -2192,14 +2410,14 @@ function renderVault() {
   }).join("") || '<div class="text-muted py-2">No tyre inspections logged yet.</div>';
   $("tyreHistoryList").querySelectorAll("[data-del-tyre]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete tyre logs.", "info");
-    if (!confirm("Move this tyre log to Trash? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Delete tyre log?", body: "This inspection entry will be moved to Trash.", confirmText: "Move to Trash", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
     try {
       const r = await fetch(`/api/tyres/${b.dataset.delTyre}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); showToast("Tyre log moved to Trash.", "info"); }
+      if (r.ok && j.dashboard) { applyDashboard(j.dashboard); undoDeleteToast("Tyre log moved to Trash.", "tyre_logs", b.dataset.delTyre); }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
       showToast("Network error while deleting tyre log.", "danger");
@@ -2334,7 +2552,7 @@ function renderHealth() {
   });
   $("unifiedRemindersGrid").querySelectorAll("[data-del-rem]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to delete reminders.", "info");
-    if (!confirm("Move this reminder to Trash? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Delete reminder?", body: "This reminder will be moved to Trash.", confirmText: "Move to Trash", destructive: true })) return;
     if (b.disabled) return;
     b.disabled = true;
     try {
@@ -2344,7 +2562,7 @@ function renderHealth() {
       if (r.ok && j.dashboard) {
         if ($("remEditId")?.value === String(b.dataset.delRem)) resetReminderForm();
         applyDashboard(j.dashboard);
-        showToast("Reminder moved to Trash.", "info");
+        undoDeleteToast("Reminder moved to Trash.", "reminders", b.dataset.delRem);
       }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
@@ -2355,7 +2573,16 @@ function renderHealth() {
   });
   $("unifiedRemindersGrid").querySelectorAll("[data-maint-reset]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to update service baselines.", "info");
-    const val = prompt(`Odometer (km) when "${b.dataset.maintReset}" was serviced:`, String(state.data.latest?.odometer_km ?? 0));
+    const val = await promptDialog({
+      title: "Update service baseline",
+      label: "Odometer (km) when serviced",
+      body: b.dataset.maintReset,
+      inputType: "number",
+      min: 0,
+      step: 1,
+      defaultValue: String(state.data.latest?.odometer_km ?? 0),
+      confirmText: "Update",
+    });
     if (val === null) return;
     const km = Number(val);
     if (!Number.isFinite(km) || km < 0) return showToast("Enter a valid non-negative odometer value.", "warning");
@@ -2400,7 +2627,7 @@ function renderHealth() {
     $("vehYear").value = v.year || 2026;
     $("vehPlate").value = v.plate || "";
     $("vehTank").value = v.tank_capacity_l || 45;
-    $("vehicleModal").classList.remove("hidden");
+    openOverlay("vehicleModal", { focusEl: $("vehName"), dirtyForms: ["vehicleForm"] });
   });
 }
 
@@ -2543,8 +2770,10 @@ async function loadSnapshotsPage() {
       if (!rr.ok) { showToast(`Could not load raw snapshot (HTTP ${rr.status}).`, "warning"); return; }
       const j = await rr.json();
       $("rawModalTitle").textContent = `Snapshot #${j.id} — ${j.vehicle_time}`;
-      $("rawModalContent").textContent = maskText(JSON.stringify(j, null, 2));
-      $("rawModal").classList.remove("hidden");
+      $("rawModalContent").textContent = isPrivacyMode()
+        ? JSON.stringify(redactRawJson(j), null, 2)
+        : maskText(JSON.stringify(j, null, 2));
+      openOverlay("rawModal", { focusEl: $("closeRawModalBtn") });
     } catch {
       showToast("Network error while loading raw snapshot.", "danger");
     }
@@ -2566,7 +2795,7 @@ function renderRefuelAttachments(row, isDraft) {
   if (row && !isDraft) {
     $("refuelAttachmentsList").querySelectorAll("[data-del-att]").forEach((b) => b.onclick = async () => {
       if (demoMode) return showToast("Exit Demo Mode to edit receipts.", "info");
-      if (!confirm("Remove this receipt attachment? (Recoverable from Trash)")) return;
+      if (!await confirmDialog({ title: "Remove receipt attachment?", body: "You can undo right away or restore it from Trash.", confirmText: "Remove", destructive: true })) return;
       if (b.disabled) return;
       b.disabled = true;
       try {
@@ -2576,7 +2805,7 @@ function renderRefuelAttachments(row, isDraft) {
         if (r.ok && j.dashboard) {
           applyDashboard(j.dashboard);
           renderRefuelAttachments(j.dashboard.fuelio.refuels.find((x) => x.id === row.id), false);
-          showToast("Receipt removed.", "info");
+          undoDeleteToast("Receipt removed.", "attachments", b.dataset.delAtt, (d) => renderRefuelAttachments(d.fuelio.refuels.find((x) => x.id === row.id), false));
         } else {
           showToast(j.error || `Failed to remove receipt (HTTP ${r.status}).`, "warning");
         }
@@ -2661,29 +2890,32 @@ function openRefuelModal(row = null, isDraft = false) {
   const liveEff = $("refuelLiveEff");
   if (liveEff) { liveEff.classList.add("hidden"); liveEff.textContent = ""; }
   renderRefuelAttachments(row, isDraft);
-  $("refuelModal").classList.remove("hidden");
-  setTimeout(() => $("refuelCost")?.focus(), 40);
+  openOverlay("refuelModal", { focusEl: $("refuelCost"), dirtyForms: ["refuelForm"] });
 }
 
-let trashOrigin, trashGeneration = 0, trashBusy = false;
+let trashGeneration = 0, trashBusy = false;
 
 function closeTrash() {
   trashGeneration++;
-  $("trashModal").classList.add("hidden");
-  trashOrigin?.focus();
+  void closeOverlay("trashModal", { force: true });
 }
 
 async function openTrash(offset = 0) {
   if (demoMode) return showToast("Exit Demo Mode to inspect Trash.", "info");
   const modal = $("trashModal"), list = $("trashList"), more = $("trashMore");
   if (modal.classList.contains("hidden")) {
-    trashOrigin = document.activeElement === $("drawerTrashBtn") || !document.activeElement.offsetWidth
-      ? $("mobileMoreBtn") : document.activeElement;
+    const active = document.activeElement;
+    const origin = active === $("drawerTrashBtn") || !active?.offsetWidth
+      ? $("mobileMoreBtn") : active;
     list.replaceChildren();
     more.classList.add("hidden");
     $("trashCount").textContent = "Loading…";
-    modal.classList.remove("hidden");
-    $("closeTrashBtn").focus();
+    openOverlay("trashModal", {
+      origin,
+      focusEl: $("closeTrashBtn"),
+      onEscape: closeTrash,
+      onBackdrop: closeTrash,
+    });
   }
   const generation = ++trashGeneration;
   more.disabled = true;
@@ -2710,10 +2942,16 @@ async function openTrash(offset = 0) {
       first ||= row;
       for (const button of row.querySelectorAll("button")) {
         const purge = button.hasAttribute("data-purge");
-        button.setAttribute("aria-label", `${button.textContent} ${item.label} · ${identity}`);
+        const safeLabel = isPrivacyMode() ? maskText(item.label) : item.label;
+        button.setAttribute("aria-label", `${button.textContent} ${safeLabel} · ${identity}`);
         button.onclick = async () => {
           if (trashBusy) return;
-          if (purge && !confirm(`Permanently delete “${item.label}” (${identity})? This cannot be undone.`)) return;
+          if (purge && !await confirmDialog({
+            title: "Permanently delete item?",
+            body: `Delete “${safeLabel}” (${identity}) forever? This cannot be undone.`,
+            confirmText: "Purge forever",
+            destructive: true,
+          })) return;
           trashBusy = true;
           more.disabled = true;
           const current = trashGeneration;
@@ -2760,44 +2998,134 @@ async function openTrash(offset = 0) {
 }
 
 function openCmd() {
-  $("cmdModal").classList.remove("hidden");
   $("cmdSearchInput").value = "";
-  $("cmdSearchInput").focus();
-  runCmdSearch("");
+  cmdActiveIdx = -1;
+  openOverlay("cmdModal", {
+    focusEl: $("cmdSearchInput"),
+    onClose: () => {
+      cmdAbort?.abort();
+      cmdAbort = null;
+      cmdSeq += 1;
+    },
+  });
+  void runCmdSearch("");
+}
+
+function syncCmdActive() {
+  const buttons = Array.from($("cmdResults")?.querySelectorAll(".cmd-item") || []);
+  buttons.forEach((b, i) => {
+    const active = i === cmdActiveIdx;
+    b.classList.toggle("cmd-active", active);
+    b.setAttribute("aria-selected", String(active));
+    if (active) b.scrollIntoView({ block: "nearest" });
+  });
+}
+
+async function openSearchRecord(it) {
+  switchTab(it.tab);
+  if (it.type === "trip" && it.id) {
+    await loadTripDetail(Number(it.id), it.source || "import");
+  } else if (it.type === "fuel" && it.id) {
+    switchFuelSub("list");
+    const row = (state.data?.fuelio?.refuels || []).find((x) => Number(x.id) === Number(it.id));
+    if (row) openRefuelModal(row, false);
+  }
 }
 
 async function runCmdSearch(q) {
+  cmdAbort?.abort();
+  const seq = ++cmdSeq;
+  cmdActiveIdx = -1;
+  const trimmed = String(q || "").trim();
+  const priv = isPrivacyMode();
   const quick = [
     { label: "Toggle Dark / Light / Auto Theme", act: () => cycleTheme() },
     { label: "Toggle Privacy Mode (Mask Plate, GPS & Stations)", act: () => $("privacyToggleBtn").click() },
     { label: demoMode ? "Exit Buyer Demo Mode" : "Enter Buyer Demo Mode (Sample Data)", act: () => (demoMode ? exitDemoMode() : enterDemoMode()) },
-    { label: "Open Setup & Onboarding", act: () => $("onboardingModal")?.classList.remove("hidden") },
+    { label: "Open Keyboard Shortcuts (?)", act: () => openShortcutSheet() },
+    { label: "Open Setup & Onboarding", act: () => openOverlay("onboardingModal", { focusEl: $("closeOnboardingBtn"), onClose: dismissOnboarding }) },
     { label: "Open How It Works & Formulas Guide", act: () => switchTab("guide") },
-    { label: "Add Fill-Up", act: () => openRefuelModal(null) },
+    ...(demoMode ? [] : [{ label: "Add Fill-Up", act: () => openRefuelModal(null) }]),
     { label: "Open Car Life Timeline", act: () => switchTab("timeline") },
     { label: "Open Digital Glovebox", act: () => switchTab("vault") },
-    ...(demoMode ? [] : $("restoreZipBtn") ? [{ label: "Download Full ZIP Backup" , act: () => { window.location.href = "/api/backup/zip"; } }] : [{label:"Download full JSON with files",act:()=>location.assign("/api/export/json")}]),
+    ...(demoMode ? [] : $("restoreZipBtn") ? [{ label: "Download Full ZIP Backup", act: () => { window.location.href = "/api/backup/zip"; } }] : [{ label: "Download full JSON with files", act: () => location.assign("/api/export/json") }]),
   ];
-  let html = "";
-  if (q.trim() && !demoMode) {
-    try {
-      const r = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
-      if (r.ok) {
-        const j = await r.json();
-        html = (j.results || []).map((it) => `<button type="button" class="card-subtle w-full text-left px-3 py-2 cursor-pointer flex justify-between items-center hover:border-slate-500" data-cmd-tab="${esc(it.tab)}"><span><strong class="text-primary">${esc(it.title)}</strong> <span class="badge ml-1.5">${esc(it.type)}</span></span><span class="text-muted tabular-nums">${esc(it.meta)}</span></button>`).join("");
-      } else {
-        html = '<div class="text-muted px-3 py-2 text-xs">Search unavailable right now.</div>';
-      }
-    } catch {
-      html = '<div class="text-muted px-3 py-2 text-xs">Offline — showing quick actions only.</div>';
+
+  const items = [];
+  // Inline quick fuel-cost math (e.g., "400 km" or "250 mi")
+  const mathMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s*(km|mi)$/i);
+  if (mathMatch) {
+    const val = Number(mathMatch[1]);
+    const distKm = mathMatch[2].toLowerCase() === "mi" ? val / 0.621371 : val;
+    const eff = Number(state.data?.fuelio?.stats?.weighted_avg_kml || state.data?.analytics?.true_avg_kml || 14);
+    const price = Number(state.data?.fuelio?.stats?.last_fuel_price || 96);
+    if (eff > 0 && distKm > 0) {
+      const liters = distKm / eff;
+      const cost = liters * price;
+      items.push({
+        kind: "math",
+        html: `<div class="card-subtle px-3 py-2 flex justify-between items-center"><span class="text-primary font-semibold">Trip Estimate · ${esc(fmtDist(distKm, 0))}</span><span class="text-accent font-semibold tabular-nums">${esc(fmtVol(liters, 1))} · ${esc(fmtINR(cost))}</span></div>`,
+        act: () => { switchTab("smart"); },
+      });
     }
   }
-  const filteredQuick = quick.filter((a) => !q || a.label.toLowerCase().includes(q.toLowerCase()));
-  html += filteredQuick.map((a, i) => `<button type="button" class="card-subtle w-full text-left px-3 py-2 cursor-pointer text-accent font-medium flex items-center gap-2" data-cmd-quick="${i}">${icon("zap", 13)} ${esc(a.label)}</button>`).join("");
-  $("cmdResults").innerHTML = html || '<div class="text-muted p-4 text-center">No matches found.</div>';
-  $("cmdResults").querySelectorAll("[data-cmd-tab]").forEach((el) => el.onclick = () => { $("cmdModal").classList.add("hidden"); switchTab(el.dataset.cmdTab); });
-  $("cmdResults").querySelectorAll("[data-cmd-quick]").forEach((el) => el.onclick = () => { $("cmdModal").classList.add("hidden"); filteredQuick[Number(el.dataset.cmdQuick)].act(); });
+
+  let serverNotice = "";
+  if (trimmed && !demoMode) {
+    if (priv) {
+      serverNotice = '<div class="text-muted px-3 py-1.5 text-[11px]">Privacy Mode: live record search paused (quick actions &amp; math available).</div>';
+    } else if (!navigator.onLine) {
+      serverNotice = '<div class="text-muted px-3 py-1.5 text-[11px]">Offline — showing quick actions only.</div>';
+    } else {
+      const controller = new AbortController();
+      cmdAbort = controller;
+      try {
+        const r = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`, { signal: controller.signal });
+        if (seq !== cmdSeq) return;
+        if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+        if (r.ok) {
+          const j = await r.json();
+          if (seq !== cmdSeq) return;
+          for (const it of (j.results || [])) {
+            const safeTitle = it.type === "fuel" || it.type === "station" ? maskStation(it.title) : maskText(it.title);
+            const safeMeta = maskText(it.meta || "");
+            items.push({
+              kind: "record",
+              html: `<button type="button" role="option" aria-selected="false" class="cmd-item card-subtle w-full text-left px-3 py-2 cursor-pointer flex justify-between items-center hover:border-[var(--border-accent)]" data-cmd-idx="${items.length}"><span><strong class="text-primary">${esc(safeTitle)}</strong> <span class="badge ml-1.5">${esc(it.type)}</span></span><span class="text-muted tabular-nums">${esc(safeMeta)}</span></button>`,
+              act: () => openSearchRecord(it),
+            });
+          }
+        } else {
+          serverNotice = '<div class="text-muted px-3 py-1.5 text-[11px]">Search unavailable right now.</div>';
+        }
+      } catch (err) {
+        if (err?.name === "AbortError" || seq !== cmdSeq) return;
+        serverNotice = '<div class="text-muted px-3 py-1.5 text-[11px]">Offline — showing quick actions only.</div>';
+      } finally {
+        if (cmdAbort === controller) cmdAbort = null;
+      }
+    }
+  }
+  if (seq !== cmdSeq) return;
+
+  const filteredQuick = quick.filter((a) => !trimmed || a.label.toLowerCase().includes(trimmed.toLowerCase()));
+  for (const a of filteredQuick) {
+    items.push({
+      kind: "quick",
+      html: `<button type="button" role="option" aria-selected="false" class="cmd-item card-subtle w-full text-left px-3 py-2 cursor-pointer text-accent font-medium flex items-center gap-2 hover:border-[var(--border-accent)]" data-cmd-idx="${items.length}">${icon("zap", 13)} ${esc(a.label)}</button>`,
+      act: a.act,
+    });
+  }
+  cmdActions = items;
+  $("cmdResults").innerHTML = serverNotice + (items.map((x) => x.html).join("") || '<div class="text-muted p-4 text-center">No matches found.</div>');
+  $("cmdResults").querySelectorAll("[data-cmd-idx]").forEach((el) => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.cmdIdx);
+      void closeOverlay("cmdModal", { force: true, silent: true }).then(() => { cmdActions[idx]?.act?.(); });
+    };
+  });
+  cmdActiveIdx = items.some((x) => x.kind !== "math") ? items.findIndex((x) => x.kind !== "math") : -1;
+  syncCmdActive();
   applyPrivacyMaskToDom();
 }
 
@@ -2846,8 +3174,10 @@ function renderDashboard(payload) {
   if (state.activeTab === "smart") renderSmart();
   if (state.activeTab === "timeline") refreshTimeline();
   applyPrivacyMaskToDom();
-  if (!demoMode && !(payload.fuelio?.vehicles || []).length && !localStorage.getItem("venue_onboarded")) {
-    $("onboardingModal")?.classList.remove("hidden");
+  let alreadyOnboarded = onboardingDismissedThisSession;
+  try { alreadyOnboarded = alreadyOnboarded || localStorage.getItem("venue_onboarded") === "1"; } catch {}
+  if (!demoMode && !(payload.fuelio?.vehicles || []).length && !alreadyOnboarded && !isOverlayOpen("onboardingModal")) {
+    openOverlay("onboardingModal", { focusEl: $("closeOnboardingBtn"), onClose: dismissOnboarding });
   }
   const passOn = Boolean(payload.app_meta?.passcode_enabled) && !demoMode;
   $("drawerSignOutBtn")?.classList.toggle("hidden", !passOn);
@@ -2941,15 +3271,24 @@ function requestWakeConfirm(refreshMaint = false) {
     `Recorded attempts in 24h   ${attempts ?? "Unknown"}`,
     `Cooldown   ${d.settings.force_cooldown_s} seconds`,
   ].join("\n");
-  $("moreDrawer")?.classList.add("hidden");
-  $("wakeConfirmModal").classList.remove("hidden");
-  $("wakeConfirmCancelBtn").focus();
+  void closeOverlay("moreDrawer", { force: true, silent: true });
+  openOverlay("wakeConfirmModal", {
+    origin: wakeOrigin,
+    focusEl: $("wakeConfirmCancelBtn"),
+    onEscape: closeWake,
+    onBackdrop: closeWake,
+  });
 }
 
 function closeWake() {
-  $("wakeConfirmModal").classList.add("hidden");
+  void closeOverlay("wakeConfirmModal", { force: true, silent: true });
   const target = wakeOrigin?.offsetWidth && !wakeOrigin.disabled ? wakeOrigin : $("mobileMoreBtn");
   target?.focus();
+}
+
+function dismissOnboarding() {
+  onboardingDismissedThisSession = true;
+  try { localStorage.setItem("venue_onboarded", "1"); } catch {}
 }
 
 function openSettingsModal() {
@@ -2961,6 +3300,11 @@ function openSettingsModal() {
   $("setBudget").value = s.monthly_budget_inr; $("setWorkRate").value = s.reimburse_rate_per_km; $("setMergeStop").value = s.merge_stop_gap_min;
   if ($("setTrackWork")) $("setTrackWork").checked = Boolean(s.track_business_mileage);
   if ($("setQuietHours")) $("setQuietHours").checked = s.notify_quiet_hours !== false;
+  // Reset defaultValue/defaultChecked baseline so dirty indicator tracks user edits only
+  Array.from($("settingsForm").elements).forEach((el) => {
+    if (el.type === "checkbox" || el.type === "radio") el.defaultChecked = el.checked;
+    else if (el.defaultValue != null && "value" in el) el.defaultValue = el.value;
+  });
   const meta = state.data?.app_meta || {};
   const ns = $("setNotifyStatus");
   if (ns) {
@@ -2975,7 +3319,10 @@ function openSettingsModal() {
   const canSignOut = Boolean(meta.passcode_enabled) && !demoMode;
   $("signOutBtn")?.classList.toggle("hidden", !canSignOut);
   $("revokeAllBtn")?.classList.toggle("hidden", !canSignOut);
-  $("settingsModal").classList.remove("hidden");
+  renderVehicleSwatches();
+  switchSettingsTab("sync");
+  updateSettingsDirty();
+  openOverlay("settingsModal", { focusEl: $("closeSettingsBtn"), dirtyForms: ["settingsForm"] });
 }
 
 async function triggerPoll(force = false, refreshMaint = false) {
@@ -3102,19 +3449,73 @@ function wireEvents() {
     if (!e.target.closest("button")) switchTab("reports");
   });
 
+  // OS-aware shortcut hints & overlay shell
+  wireOverlayShell();
+  const kbdText = cmdShortcutLabel();
+  if ($("cmdKbdHint")) $("cmdKbdHint").textContent = kbdText;
+  if ($("shortcutCmdKbd")) $("shortcutCmdKbd").textContent = kbdText;
+  $("openShortcutsBtn")?.addEventListener("click", openShortcutSheet);
+  $("closeShortcutModalBtn")?.addEventListener("click", () => void closeOverlay("shortcutModal", { force: true }));
+  $("popoverRefreshBtn")?.addEventListener("click", () => {
+    $("freshnessPopover")?.classList.add("hidden");
+    $("freshnessPopover")?.classList.remove("is-mobile-open");
+    $("freshnessTrigger")?.setAttribute("aria-expanded", "false");
+    $("mobileSync")?.setAttribute("aria-expanded", "false");
+    if (demoMode) return showToast("Exit Demo Mode to refresh live data.", "info");
+    void triggerPoll(false, false);
+  });
+
+  // Mobile Quick-Action '+' FAB
+  $("mobileQuickFab")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = $("mobileFabMenu");
+    if (!menu) return;
+    const willOpen = menu.classList.contains("hidden");
+    menu.classList.toggle("hidden", !willOpen);
+    $("mobileQuickFab").setAttribute("aria-expanded", String(willOpen));
+  });
+  document.querySelectorAll("[data-fab-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      closeFabMenu();
+      const act = btn.dataset.fabAction;
+      if (act === "fuel") openRefuelModal(null, false);
+      else if (act === "trip") openAddTripModal();
+      else if (act === "cost") { switchTab("costs"); setTimeout(() => $("costTitle")?.focus(), 100); }
+      else if (act === "tyre") { switchTab("vault"); setTimeout(() => $("tyreFlPsi")?.focus(), 100); }
+    });
+  });
+  document.addEventListener("click", (e) => {
+    if (!$("mobileFabMenu")?.classList.contains("hidden") && !e.target.closest(".mob-fab-wrap")) {
+      closeFabMenu();
+    }
+  });
+
   // Mobile More Drawer
-  $("mobileMoreBtn")?.addEventListener("click", () => $("moreDrawer")?.classList.remove("hidden"));
-  $("closeMoreDrawerBtn")?.addEventListener("click", () => $("moreDrawer")?.classList.add("hidden"));
+  $("mobileMoreBtn")?.addEventListener("click", () => openOverlay("moreDrawer", { triggerEl: $("mobileMoreBtn"), focusEl: $("closeMoreDrawerBtn") }));
+  $("closeMoreDrawerBtn")?.addEventListener("click", () => void closeOverlay("moreDrawer", { force: true }));
+  $("drawerSearchBtn")?.addEventListener("click", () => void closeOverlay("moreDrawer", { force: true, silent: true }).then(openCmd));
+  $("drawerPrivacyBtn")?.addEventListener("click", () => togglePrivacy());
+  $("drawerThemeBtn")?.addEventListener("click", () => {
+    cycleTheme();
+    syncDrawerQuickState();
+    showToast("Theme updated.", "info");
+  });
+  $("drawerInstallBtn")?.addEventListener("click", () => {
+    void closeOverlay("moreDrawer", { force: true, silent: true }).then(() => {
+      if ($("pwaInstallBtn") && !$("pwaInstallBtn").classList.contains("hidden")) $("pwaInstallBtn").click();
+      else $("installDialog")?.showModal();
+    });
+  });
   document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.onclick = () => switchTab(b.dataset.drawerTab));
   $("drawerWakeBtn")?.addEventListener("click", () => requestWakeConfirm(false));
-  $("drawerSetupBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); $("onboardingModal")?.classList.remove("hidden"); });
-  $("drawerTrashBtn")?.addEventListener("click", () => { $("moreDrawer")?.classList.add("hidden"); openTrash(); });
+  $("drawerSetupBtn")?.addEventListener("click", () => void closeOverlay("moreDrawer", { force: true, silent: true }).then(() => openOverlay("onboardingModal", { focusEl: $("closeOnboardingBtn"), onClose: dismissOnboarding })));
+  $("drawerTrashBtn")?.addEventListener("click", () => void closeOverlay("moreDrawer", { force: true, silent: true }).then(() => openTrash()));
   const doSignOut = () => signOut().catch(() => showToast("Unable to lock this device. Close all tabs.", "danger"));
   $("signOutBtn")?.addEventListener("click", doSignOut);
   $("drawerSignOutBtn")?.addEventListener("click", doSignOut);
   $("revokeAllBtn")?.addEventListener("click", async () => {
     if (demoMode) return;
-    if (!confirm("Sign out this browser and revoke all mobile/tablet tokens? Every device will need to sign in again.")) return;
+    if (!await confirmDialog({ title: "Revoke all devices?", body: "Sign out this browser and revoke all mobile/tablet tokens? Every device will need to sign in again.", confirmText: "Revoke All", destructive: true })) return;
     try {
       if (!await confirmQueueRemoval()) return;
     } catch {
@@ -3209,25 +3610,47 @@ function wireEvents() {
     }
   });
   for (const id of ["quickParkMapsBtn", "smParkMapLink"]) {
-    $(id).onclick = event => {
+    $(id).onclick = async event => {
       const pin = state.data?.smart?.parking;
-      if (isPrivacyMode() || !pin || demoMode || (stalePin(pin) &&
-          !confirm(`Vehicle location is unconfirmed. Last observed ${pin.location_time || "at an unknown time"} IST. Open this saved pin in Maps?`)))
+      if (isPrivacyMode() || !pin || demoMode) { event.preventDefault(); return; }
+      if (stalePin(pin)) {
         event.preventDefault();
+        const href = $(id).getAttribute("href");
+        const ok = await confirmDialog({
+          title: "Open unconfirmed location?",
+          body: `Vehicle location is unconfirmed. Last observed ${pin.location_time || "at an unknown time"} IST. Open this saved pin in Maps?`,
+          confirmText: "Open Maps",
+        });
+        if (ok && href) window.open(href, "_blank", "noopener");
+      }
     };
   }
   $("privacyToggleBtn").onclick = togglePrivacy;
   $("disablePrivacyQuickBtn")?.addEventListener("click", togglePrivacy);
 
   $("exitDemoBtn").onclick = exitDemoMode;
-  $("openOnboardingBtn").onclick = () => $("onboardingModal")?.classList.remove("hidden");
-  $("closeOnboardingBtn").onclick = () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); };
+  $("openOnboardingBtn").onclick = () => openOverlay("onboardingModal", { focusEl: $("closeOnboardingBtn"), onClose: dismissOnboarding });
+  $("closeOnboardingBtn").onclick = () => void closeOverlay("onboardingModal", { force: true });
   $("onboardDemoBtn").onclick = enterDemoMode;
-  $("onboardVehicleBtn").onclick = () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); switchTab("health"); $("vehicleModal")?.classList.remove("hidden"); };
-  $("onboardFuelioBtn").onclick = () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); switchTab("reports"); };
-  $("onboardBluelinkBtn").onclick = () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); showToast("Set BLUELINK_USERNAME & BLUELINK_PASSWORD env vars on the host and restart.", "info"); };
+  $("onboardVehicleBtn").onclick = () => {
+    dismissOnboarding();
+    void closeOverlay("onboardingModal", { force: true, silent: true }).then(() => {
+      switchTab("health");
+      resetVehicleModal();
+    });
+  };
+  $("onboardFuelioBtn").onclick = () => { dismissOnboarding(); void closeOverlay("onboardingModal", { force: true, silent: true }).then(() => switchTab("reports")); };
+  $("copyBluelinkEnvBtn")?.addEventListener("click", async () => {
+    const txt = $("onboardEnvSnippet")?.textContent || "";
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast("Env template copied.", "success");
+    } catch {
+      showToast("Select and copy the env lines manually.", "info");
+    }
+  });
   $("onboardPrivacyBtn").onclick = togglePrivacy;
-  $("onboardGuideBtn")?.addEventListener("click", () => { localStorage.setItem("venue_onboarded", "1"); $("onboardingModal")?.classList.add("hidden"); switchTab("guide"); });
+  $("onboardGuideBtn")?.addEventListener("click", () => { dismissOnboarding(); void closeOverlay("onboardingModal", { force: true, silent: true }).then(() => switchTab("guide")); });
 
   $("refreshCachedBtn").onclick = () => { if (demoMode) return showToast("Exit Demo Mode to refresh live data.", "info"); triggerPoll(false, false); };
   $("forceWakeBtn").onclick = () => requestWakeConfirm(false);
@@ -3242,20 +3665,15 @@ function wireEvents() {
     const next = !state.data?.settings?.auto_poll_enabled;
     return savePollingSettings({ auto_poll_enabled: next }, next ? "Automatic sync enabled." : "Automatic sync paused.");
   };
-  function selectDashboard(vehicle, period) {
+  async function selectDashboard(vehicle, period) {
     // Leave the selector and forms bound to the last confirmed dashboard.
     $("vehicleSelect").value = state.vehicleId;
     $("homePeriodSelect").value = state.period;
     if (!state.data || !navigator.onLine || document.hidden || demoMode)
       return showToast("Reconnect to change the dashboard selection.", "info");
-    const dirty = ["costForm","docForm","reminderForm","favStationForm"].some(id => Array.from($(id).elements).some(input => {
-      if (input.type === "file") return input.files.length > 0;
-      if (input.type === "checkbox") return input.checked !== input.defaultChecked;
-      if (input.tagName === "SELECT") return input.selectedIndex > 0;
-      return input.defaultValue != null && input.value !== input.defaultValue;
-    }));
+    const dirty = ["costForm","docForm","reminderForm","favStationForm","refuelForm","tripForm","vehicleForm","settingsForm"].some(isFormDirty);
     if (vehicle !== state.vehicleId && dirty &&
-        !confirm("Switch vehicles and discard unfinished form entries?")) return;
+        !await confirmDialog({ title: "Switch vehicles?", body: "Unfinished form entries will be discarded when switching vehicles.", confirmText: "Switch & Discard", destructive: true })) return;
     if (!$("wakeConfirmModal").classList.contains("hidden")) closeWake();
     pendingSelection = {vehicle,period};
     $("tab-overview").setAttribute("aria-busy","true");
@@ -3448,7 +3866,7 @@ function wireEvents() {
     }
   });
   $("openBudgetSettingsBtn")?.addEventListener("click", () => { openSettingsModal(); setTimeout(() => $("setBudget")?.focus(), 40); });
-  $("closeRefuelModalBtn").onclick = () => $("refuelModal").classList.add("hidden");
+  $("closeRefuelModalBtn").onclick = () => void closeOverlay("refuelModal");
   const updateRefuelLiveEff = () => {
     const chip = $("refuelLiveEff");
     if (!chip) return;
@@ -3513,7 +3931,7 @@ function wireEvents() {
     if (demoMode || pendingSelection || !navigator.onLine) return showToast("Connect to check weather.", "info");
     const lat = $("refuelLat").value, lon = $("refuelLon").value;
     if (!lat || !lon) return showToast("Enter both coordinates for this fuel stop.", "warning");
-    if (!confirm("Share this fuel stop’s coordinates and date with Open-Meteo for weather?")) return;
+    if (!await confirmDialog({ title: "Send coordinates to Open-Meteo?", body: "Share this fuel stop’s coordinates and date with Open-Meteo to look up historical weather?" , confirmText: "Share & Check" })) return;
     const btn = $("fetchWeatherBtn");
     btn.disabled = true;
     try {
@@ -3621,7 +4039,7 @@ function wireEvents() {
       if (ok) {
         localStorage.setItem("venue_last_fuel_type", $("refuelType").value || "95 E20");
 
-        $("refuelModal").classList.add("hidden");
+        void closeOverlay("refuelModal", { force: true, silent: true });
         if (dash) { applyDashboard(dash); showToast(isDraft ? "Detected fill-up confirmed!" : "Fill-up saved.", "success"); }
       } else {
         showToast(errMsg, "danger");
@@ -3654,7 +4072,7 @@ function wireEvents() {
 
   $("addCostCatBtn").onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to add categories.", "info");
-    const nm = prompt("New category:");
+    const nm = await promptDialog({ title: "Add cost category", label: "Category name", placeholder: "e.g. Fastag / Detailing", confirmText: "Add" });
     if (!nm || !nm.trim()) return;
     const btn = $("addCostCatBtn");
     if (btn.disabled) return;
@@ -3827,7 +4245,7 @@ function wireEvents() {
 
   $("openAddTripBtn").onclick = () => openAddTripModal();
   $("editTripBtn")?.addEventListener("click", () => { if (currentTripDetail) openEditTripModal(currentTripDetail); });
-  $("closeTripModalBtn").onclick = () => $("tripModal").classList.add("hidden");
+  $("closeTripModalBtn").onclick = () => void closeOverlay("tripModal");
   $("rebuildJourneysBtn").onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to rebuild real journeys.", "info");
     const btn = $("rebuildJourneysBtn");
@@ -3882,14 +4300,14 @@ function wireEvents() {
         if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
         const j = await r.json().catch(() => ({}));
         if (!r.ok) { showToast(j.error || "Could not update trip.", "danger"); return; }
-        $("tripModal").classList.add("hidden"); $("tripForm").reset(); $("tripEditId").value = "";
+        void closeOverlay("tripModal", { force: true, silent: true }); $("tripForm").reset(); $("tripEditId").value = "";
         if (j.dashboard) applyDashboard(j.dashboard);
         showToast("Trip updated.", "success");
         await loadTripDetail(Number(editId), src);
       } else {
         const res = await smartWrite("/api/trips", "POST", payload, showToast);
         if (!res.ok && !res.queued) { showToast(res.json?.error || "Could not save trip.", "danger"); return; }
-        $("tripModal").classList.add("hidden"); $("tripForm").reset();
+        void closeOverlay("tripModal", { force: true, silent: true }); $("tripForm").reset();
         if (res.json?.dashboard) { applyDashboard(res.json.dashboard); showToast("Trip saved.", "success"); }
       }
     } catch {
@@ -3923,7 +4341,7 @@ function wireEvents() {
   $("hideTripBtn")?.addEventListener("click", async () => {
     if (!state.selectedTrip || state.selectedTrip.source !== "bluelink") return;
     if (demoMode) return showToast("Exit Demo Mode to hide trips.", "info");
-    if (!confirm("Hide this trip from Trip Log and analytics? (Raw telemetry stays intact and you can restore it anytime.)")) return;
+    if (!await confirmDialog({ title: "Hide this trip?", body: "Hide this drive from Trip Log and analytics? Raw telemetry stays intact and you can restore it anytime.", confirmText: "Hide Trip", destructive: true })) return;
     const btn = $("hideTripBtn");
     if (btn.disabled) return;
     btn.disabled = true;
@@ -3945,18 +4363,19 @@ function wireEvents() {
   $("deleteTripBtn").onclick = async () => {
     if (!state.selectedTrip || state.selectedTrip.source === "bluelink") return;
     if (demoMode) return showToast("Exit Demo Mode to delete trips.", "info");
-    if (!confirm("Move this trip to Trash? (Recoverable from Trash)")) return;
+    if (!await confirmDialog({ title: "Delete manual trip?", body: "Move this trip to Trash? You can undo right away.", confirmText: "Move to Trash", destructive: true })) return;
     const btn = $("deleteTripBtn");
     if (btn.disabled) return;
     btn.disabled = true;
     try {
-      const r = await fetch(`/api/trips/${state.selectedTrip.id}`, { method: "DELETE" });
+      const deletedTripId = state.selectedTrip.id;
+      const r = await fetch(`/api/trips/${deletedTripId}`, { method: "DELETE" });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
       if (r.ok && j.dashboard) {
         clearSelectedTrip();
         applyDashboard(j.dashboard);
-        showToast("Trip moved to Trash.", "info");
+        undoDeleteToast("Trip moved to Trash.", "external_trips", deletedTripId);
       }
       else showToast(j.error || `Delete failed (HTTP ${r.status}).`, "warning");
     } catch {
@@ -4096,14 +4515,8 @@ function wireEvents() {
       if (submitBtn) submitBtn.disabled = false;
     }
   };
-  $("openAddVehicleBtn").onclick = () => {
-    $("vehEditId").value = "";
-    $("vehicleModalTitle").textContent = "Add Vehicle";
-    $("vehicleForm").reset();
-    $("vehMake").value = "Hyundai"; $("vehYear").value = 2026; $("vehTank").value = 45;
-    $("vehicleModal").classList.remove("hidden");
-  };
-  $("closeVehicleModalBtn").onclick = () => $("vehicleModal").classList.add("hidden");
+  $("openAddVehicleBtn").onclick = resetVehicleModal;
+  $("closeVehicleModalBtn").onclick = () => void closeOverlay("vehicleModal");
   $("vehicleForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit Demo Mode to edit vehicles.", "info");
@@ -4119,7 +4532,7 @@ function wireEvents() {
       });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.dashboard) { $("vehicleModal").classList.add("hidden"); $("vehicleForm").reset(); $("vehEditId").value = ""; applyDashboard(j.dashboard); showToast(vid ? "Vehicle updated." : "Vehicle added.", "success"); }
+      if (r.ok && j.dashboard) { void closeOverlay("vehicleModal", { force: true, silent: true }); $("vehicleForm").reset(); $("vehEditId").value = ""; applyDashboard(j.dashboard); showToast(vid ? "Vehicle updated." : "Vehicle added.", "success"); }
       else showToast(j.error || `Vehicle save failed (HTTP ${r.status}).`, "danger");
     } catch {
       showToast("Network error while saving vehicle.", "danger");
@@ -4148,7 +4561,7 @@ function wireEvents() {
     if (demoMode) return showToast("Exit Demo Mode to restore a backup.", "info");
     const f = $("restoreZipFile").files[0];
     if (!f) return showToast("Choose a .zip backup archive first.", "warning");
-    if (!confirm("Restore from this ZIP backup? Current DB will be backed up safely first.")) return;
+    if (!await confirmDialog({ title: "Restore ZIP backup?", body: "Current database will be backed up safely first before restoring from this archive.", confirmText: "Restore Backup", destructive: true })) return;
     const btn = $("restoreZipBtn"); btn.disabled = true;
     try {
       const fd = new FormData(); fd.append("file", f);
@@ -4167,12 +4580,54 @@ function wireEvents() {
   $("closeTrashBtn").onclick = closeTrash;
   $("openCmdBtn").onclick = openCmd;
   $("openCmdBtnTop").onclick = openCmd;
-  $("closeCmdBtn").onclick = () => $("cmdModal").classList.add("hidden");
-  $("cmdSearchInput").oninput = debounce((e) => runCmdSearch(e.target.value), 160);
-  $("closeRawModalBtn").onclick = () => $("rawModal").classList.add("hidden");
+  $("closeCmdBtn").onclick = () => void closeOverlay("cmdModal", { force: true });
+  $("cmdSearchInput").oninput = debounce((e) => void runCmdSearch(e.target.value), 160);
+  $("cmdSearchInput").addEventListener("keydown", (e) => {
+    const selectable = cmdActions.map((x, i) => ({ x, i })).filter(({ x }) => x.kind !== "math").map(({ i }) => i);
+    if (!selectable.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const pos = selectable.indexOf(cmdActiveIdx);
+      const next = e.key === "ArrowDown"
+        ? (pos + 1) % selectable.length
+        : (pos <= 0 ? selectable.length - 1 : pos - 1);
+      cmdActiveIdx = selectable[next];
+      syncCmdActive();
+    } else if (e.key === "Enter" && cmdActiveIdx >= 0) {
+      e.preventDefault();
+      const act = cmdActions[cmdActiveIdx]?.act;
+      void closeOverlay("cmdModal", { force: true, silent: true }).then(() => act?.());
+    }
+  });
+  $("closeRawModalBtn").onclick = () => void closeOverlay("rawModal", { force: true });
 
   $("openSettingsBtn").onclick = openSettingsModal;
-  $("closeSettingsBtn").onclick = () => $("settingsModal").classList.add("hidden");
+  $("closeSettingsBtn").onclick = () => void closeOverlay("settingsModal");
+  document.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchSettingsTab(btn.dataset.settingsTab));
+  });
+  $("settingsForm")?.addEventListener("input", updateSettingsDirty);
+  $("settingsForm")?.addEventListener("change", updateSettingsDirty);
+  $("resetSettingsDefaultsBtn")?.addEventListener("click", async () => {
+    if (!await confirmDialog({ title: "Reset settings to defaults?", body: "All polling and alert thresholds will be populated with safe factory defaults. Click Save Settings to apply.", confirmText: "Load Defaults" })) return;
+    $("setDrivingInt").value = SETTINGS_DEFAULTS.driving_interval_s;
+    $("setIdleInt").value = SETTINGS_DEFAULTS.idle_interval_s;
+    $("setParkedInt").value = SETTINGS_DEFAULTS.parked_interval_s;
+    $("setSleepInt").value = SETTINGS_DEFAULTS.sleep_interval_s;
+    $("setForceCooldown").value = SETTINGS_DEFAULTS.force_cooldown_s;
+    $("setTankCap").value = SETTINGS_DEFAULTS.tank_capacity_l;
+    $("setJourneyGap").value = SETTINGS_DEFAULTS.journey_gap_min;
+    $("setRefuelJump").value = SETTINGS_DEFAULTS.refuel_jump_pct;
+    $("setLow12v").value = SETTINGS_DEFAULTS.low_12v_alert_pct;
+    $("setDustAlert").value = SETTINGS_DEFAULTS.high_dust_alert;
+    $("setBudget").value = SETTINGS_DEFAULTS.monthly_budget_inr;
+    $("setWorkRate").value = SETTINGS_DEFAULTS.reimburse_rate_per_km;
+    $("setMergeStop").value = SETTINGS_DEFAULTS.merge_stop_gap_min;
+    if ($("setTrackWork")) $("setTrackWork").checked = SETTINGS_DEFAULTS.track_business_mileage;
+    if ($("setQuietHours")) $("setQuietHours").checked = SETTINGS_DEFAULTS.notify_quiet_hours;
+    updateSettingsDirty();
+    showToast("Defaults loaded — click Save Settings to apply.", "info");
+  });
   $("testNotifyBtn")?.addEventListener("click", async () => {
     if (demoMode) return showToast("Exit demo to send alerts.", "info");
     const btn = $("testNotifyBtn");
@@ -4193,59 +4648,37 @@ function wireEvents() {
     e.preventDefault();
     if (demoMode) return showToast("Exit demo to change settings.", "info");
     const changes = { parked_interval_s: Number($("setParkedInt").value), driving_interval_s: Number($("setDrivingInt").value), idle_interval_s: Number($("setIdleInt").value), sleep_interval_s: Number($("setSleepInt").value), force_cooldown_s: Number($("setForceCooldown").value), tank_capacity_l: Number($("setTankCap").value), journey_gap_min: Number($("setJourneyGap").value), refuel_jump_pct: Number($("setRefuelJump").value), low_12v_alert_pct: Number($("setLow12v").value), high_dust_alert: Number($("setDustAlert").value), monthly_budget_inr: Number($("setBudget").value), reimburse_rate_per_km: Number($("setWorkRate").value), merge_stop_gap_min: Number($("setMergeStop").value), track_business_mileage: Boolean($("setTrackWork")?.checked), notify_quiet_hours: Boolean($("setQuietHours")?.checked) };
-    if (await savePollingSettings(changes, "Settings saved.")) $("settingsModal").classList.add("hidden");
+    if (await savePollingSettings(changes, "Settings saved.")) void closeOverlay("settingsModal", { force: true, silent: true });
   };
 
-  // Backdrop click-to-close on all modals (with wakeConfirmModal focus restoration)
-  document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
-    backdrop.addEventListener("click", (e) => {
-      if (e.target !== backdrop) return;
-      if (backdrop.id === "wakeConfirmModal") {
-        closeWake();
-        return;
-      }
-      backdrop.classList.add("hidden");
-    });
-  });
-
-  // Power-user keyboard shortcuts (R, P, T, F, /, Ctrl/Cmd+K, Esc)
+  // Power-user keyboard shortcuts (R, P, T, F, /, ?, 1-9, Ctrl/Cmd+K, Esc)
   window.addEventListener("keydown", (e) => {
-    if (!$("wakeConfirmModal").classList.contains("hidden")) {
-      if (e.key === "Escape") closeWake();
-      if (e.key === "Tab") {
-        e.preventDefault();
-        const cancel = $("wakeConfirmCancelBtn"), proceed = $("wakeConfirmProceedBtn");
-        (document.activeElement === cancel && !proceed.disabled ? proceed : cancel).focus();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openCmd(); return; }
+    if (handleOverlayKeydown(e)) return;
+    if (document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape") {
+      if (!$("freshnessPopover")?.classList.contains("hidden")) {
+        $("freshnessPopover")?.classList.add("hidden");
+        $("freshnessPopover")?.classList.remove("is-mobile-open");
+        $("freshnessTrigger")?.setAttribute("aria-expanded", "false");
+        $("mobileSync")?.setAttribute("aria-expanded", "false");
       }
-      return;
-    }
-    if (!$("trashModal").classList.contains("hidden")) {
-      if (e.key === "Escape") closeTrash();
-      if (e.key === "Tab") {
-        const buttons = [...$("trashModal").querySelectorAll("button:enabled")].filter(b => b.offsetWidth);
-        const index = buttons.indexOf(document.activeElement);
-        e.preventDefault();
-        buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
-      }
+      closeFabMenu();
       return;
     }
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
-
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openCmd(); return; }
-    if (e.key === "Escape") {
-      ["cmdModal", "rawModal", "trashModal", "settingsModal", "refuelModal", "tripModal", "vehicleModal", "onboardingModal", "wakeConfirmModal", "moreDrawer", "freshnessPopover"].forEach((id) => $(id)?.classList.add("hidden"));
-      $("freshnessPopover")?.classList.remove("is-mobile-open");
-      $("freshnessTrigger")?.setAttribute("aria-expanded", "false");
-      $("mobileSync")?.setAttribute("aria-expanded", "false");
-      return;
-    }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === "r") { e.preventDefault(); $("refreshCachedBtn")?.click(); }
     else if (k === "p") { e.preventDefault(); togglePrivacy(); }
     else if (k === "t") { e.preventDefault(); cycleTheme(); showToast("Theme updated.", "info"); }
     else if (k === "f") { e.preventDefault(); openRefuelModal(null, false); }
+    else if (e.key === "?") { e.preventDefault(); openShortcutSheet(); }
+    else if (/^[1-9]$/.test(e.key)) {
+      const targetTab = TAB_SHORTCUT_ORDER[Number(e.key) - 1];
+      if (targetTab) { e.preventDefault(); switchTab(targetTab); }
+    }
     else if (e.key === "/") {
       e.preventDefault();
       const map = { fuel: "fuelSearchInput", journeys: "tripSearchInput", timeline: "tlSearchInput", reports: "snapshotSearchInput" };
@@ -4274,7 +4707,7 @@ else {
   initPWA(fetchDashboard);
   void fetchDashboard();
 }
-if (initTab) switchTab(initTab);
+if (initTab) switchTab(initTab, false);
 window.addEventListener("offline", () => { dashboardSyncError(true); updateCountdowns(); });
 window.addEventListener("online", () => { updateCountdowns(); void fetchDashboard(); });
 setInterval(() => fetchDashboard(false, true), 20000);
