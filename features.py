@@ -206,6 +206,23 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
         "default": False,
         "applies_to": "Web",
     },
+    # -------------------- India Connected-Car Suite (100% Free, Zero Paid APIs) --------------------
+    {"key": "toll_trip_match", "label": "Door-to-Door Trip Cost (Fuel + Tolls)", "group": "India Suite", "description": "Matches logged FASTag toll debits to trips by timestamp to show true Fuel + Toll total.", "default": False, "applies_to": "Web"},
+    {"key": "e20_breakeven", "label": "E20 vs. XP95 Break-Even Verdict", "group": "India Suite", "description": "Calculates required mileage gain to justify XP95/Power95 over regular/E20 and monthly ₹ delta.", "default": False, "applies_to": "Web"},
+    {"key": "bunk_trust_tags", "label": "Trusted / COCO Bunk Tags", "group": "India Suite", "description": "Tag petrol pumps as Trusted, COCO, Highway Pit Stop, or Avoid across Stations & Fuel logs.", "default": False, "applies_to": "Web"},
+    {"key": "india_doc_presets", "label": "Indian Paperwork Presets", "group": "India Suite", "description": "1-tap PUC (+6m/+12m), Insurance (IDV/NCB/Zero-Dep), and FASTag KYC presets in Glovebox.", "default": False, "applies_to": "Web"},
+    {"key": "service_checklist", "label": "Pre-Service ASC & Pickup Checklist", "group": "India Suite", "description": "Interactive handover and pickup verification checklist for Hyundai ASC visits.", "default": False, "applies_to": "Web"},
+    {"key": "wash_care_counter", "label": "Since Last Wash & Dust Counter", "group": "India Suite", "description": "Tracks km, days, trips, and high-PM2.5 spikes since your last Wash/Detailing cost entry.", "default": False, "applies_to": "Web"},
+    {"key": "seasonal_coach", "label": "Seasonal Indian Care Coach", "group": "India Suite", "description": "Summer heat, monsoon wet, and winter smog care guidance using IST month + cached sensors.", "default": False, "applies_to": "Web"},
+    {"key": "highway_corridors", "label": "Highway Corridor Profiles", "group": "India Suite", "description": "Groups repeat drives to compare average duration, km/L, and Fuel + Toll cost per corridor.", "default": False, "applies_to": "Web"},
+    {"key": "asc_bill_auditor", "label": "ASC Bill Auditor (Estimate vs Actual)", "group": "India Suite", "description": "Tracks ASC quote vs final invoice, warranty/SOT flag, and flags >10% bill variance.", "default": False, "applies_to": "Web"},
+    {"key": "fastag_wallet", "label": "FASTag Wallet & Low-Balance Guard", "group": "India Suite", "description": "Tracks estimated FASTag balance (Recharges − Tolls) from your costs log with anchor support.", "default": False, "applies_to": "Web"},
+    {"key": "pump_blackbox", "label": "Traffic-Adjusted Pump Quality Alert", "group": "India Suite", "description": "Compares each burned tank against trips in the same city/mixed/highway speed context.", "default": False, "applies_to": "Web"},
+    {"key": "resale_dossier", "label": "Verified Resale / Buyer Dossier", "group": "India Suite", "description": "Adds verified continuity, odo integrity, tyre & document health checks to Seller's Report PDF.", "default": False, "applies_to": "Web"},
+    {"key": "trip_postcard", "label": "Shareable Road-Trip Postcard (PNG)", "group": "India Suite", "description": "Renders a WhatsApp/IG-ready PNG card of any trip locally on HTML5 canvas (Privacy-safe).", "default": False, "applies_to": "Web"},
+    {"key": "arai_cab_gauge", "label": "ARAI Claim & Car-vs-Cab Gauge", "group": "India Suite", "description": "Compares real mileage vs ARAI claim and all-in ₹/km ownership cost vs local cab rate.", "default": False, "applies_to": "Web"},
+    {"key": "driving_streaks", "label": "Driving Streaks & Fuel-Price Timing", "group": "India Suite", "description": "Highlights longest drive, best tank, quietest night run, top pump & 6-mo price range.", "default": False, "applies_to": "Web"},
+    {"key": "breakdown_mode", "label": "One-Tap Roadside Breakdown Screen", "group": "India Suite", "description": "High-contrast offline emergency card with cached GPS, RSA, policy & ICE numbers (0 wakes).", "default": False, "applies_to": "Web"},
 ]
 
 DEFAULT_FEATURE_FLAGS: Dict[str, bool] = {item["key"]: bool(item["default"]) for item in FEATURE_REGISTRY}

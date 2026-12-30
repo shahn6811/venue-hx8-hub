@@ -8,6 +8,7 @@ import { abortTimelineRequest, loadAndRenderTimeline } from "./timeline.js";
 import { buildDemoDashboard, isPrivacyMode, maskStation, maskText, setPrivacyMode } from "./demo-mode.js";
 import { icon } from "./icons.js";
 import { abortFeaturesRequests, clearPrivacyFeatureOutputs, openFeaturesSubTab, renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
+import { openBreakdownModal, renderIndiaFeatures, renderIndiaTripExtras, wireIndiaEvents } from "./india-features.js";
 import { renderGuidePage, wireGuideEvents } from "./guide.js";
 import {
   applyVehicleAccent,
@@ -2824,6 +2825,7 @@ async function loadTripDetail(id, source = "bluelink") {
   $("journeyDetailLoading").classList.add("hidden");
   $("journeyDetailEmpty").classList.add("hidden");
   $("journeyDetailPanel").classList.remove("hidden");
+  renderIndiaTripExtras(currentTripDetail, state.data);
   $("journeyExportLinks").classList.toggle("hidden", priv);
   $("editTripBtn")?.classList.toggle("hidden", source === "bluelink" || priv);
   const gpxBtn = $("journeyExportGpx");
@@ -3795,6 +3797,7 @@ async function runCmdSearch(q) {
   const quick = [
     { label: "Toggle Dark / Light / Auto Theme", act: () => cycleTheme() },
     { label: "Toggle Privacy Mode (Mask Plate, GPS & Stations)", act: () => $("privacyToggleBtn").click() },
+    ...(state.data?.feature_flags?.breakdown_mode ? [{ label: "Open Roadside Breakdown Card (SOS)", act: () => openBreakdownModal() }] : []),
     { label: demoMode ? "Exit Buyer Demo Mode" : "Enter Buyer Demo Mode (Sample Data)", act: () => (demoMode ? exitDemoMode() : enterDemoMode()) },
     { label: "Open Keyboard Shortcuts (?)", act: () => openShortcutSheet() },
     { label: "Open Setup & Onboarding", act: () => openOverlay("onboardingModal", { focusEl: $("closeOnboardingBtn"), onClose: dismissOnboarding }) },
@@ -3923,7 +3926,7 @@ function renderDashboard(payload) {
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
     link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
   });
-  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports(); renderFeaturesPanel(payload, applyDashboard, showToast);
+  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports(); renderFeaturesPanel(payload, applyDashboard, showToast); renderIndiaFeatures(payload, currentTripDetail);
   if (state.activeTab === "guide") renderGuidePage(payload);
   if (state.activeTab === "smart") renderSmart();
   if (state.activeTab === "timeline") refreshTimeline();
@@ -6026,6 +6029,7 @@ updateCountdowns();
 onThemeChange(() => { if (state.data) { renderOverview(); if (state.activeTab === "smart") renderSmart(); if (state.activeTab === "costs") renderCosts(); if (state.activeTab === "fuel" && state.activeFuelSub === "charts") renderFuelCharts(); } });
 wireEvents();
 wireFeaturesEvents(applyDashboard, showToast);
+wireIndiaEvents(applyDashboard, showToast, () => currentTripDetail);
 wireGuideEvents(() => state.data);
 
 const initParams = new URLSearchParams(window.location.search);

@@ -2401,6 +2401,10 @@ section[id^="tab-"]:not(.hidden) {
   #snapPrevBtn,
   #snapNextBtn { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
 }
+.breakdown-panel { background: #090b10; color: #f8fafc; border-color: #ef4444; }
+.breakdown-gps-box { padding: 14px; border-radius: 12px; background: #141925; border: 1px solid #334155; }
+.breakdown-meta-cell { padding: 10px 12px; border-radius: 10px; background: #141925; border: 1px solid #334155; }
+.breakdown-call-btn { width: 100%; justify-content: center; min-height: 48px; font-size: 14px; }
 .tyre-history-row {
   display: flex;
   align-items: center;
