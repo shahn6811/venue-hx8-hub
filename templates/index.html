@@ -565,25 +565,26 @@
                   <input id="tlSearchInput" type="text" placeholder="Search events…" class="app-input" />
                   <span class="kbd-hint">/</span>
                 </div>
-                <select id="tlKindSelect" aria-label="Filter event kind" class="app-input" style="width:auto">
+                <select id="tlKindSelect" aria-label="Filter event kind" class="app-input tl-select">
                   <option value="all">All Events</option><option value="trip">Drives</option><option value="dwell">Parked Dwell</option>
                   <option value="fuel">Refuels</option><option value="cost">Costs</option><option value="tyre">Tyres</option>
                   <option value="document">Docs</option><option value="alert">Alerts</option>
                 </select>
-                <select id="tlGroupSelect" aria-label="Group timeline by" class="app-input" style="width:auto">
+                <select id="tlGroupSelect" aria-label="Group timeline by" class="app-input tl-select">
                   <option value="day">By Day</option><option value="week">By Week</option><option value="month">By Month</option><option value="year">By Year</option>
                 </select>
+                <button id="tlClearFiltersBtn" type="button" class="hidden btn btn-sm btn-ghost">Reset</button>
               </div>
             </div>
             <div class="tl-legend" id="tlLegendPills" role="group" aria-label="Quick event filters">
-              <button type="button" class="tl-legend-pill is-active" data-tl-kind="all">All</button>
-              <button type="button" class="tl-legend-pill" data-tl-kind="trip"><span class="tl-legend-dot" style="background:var(--accent)"></span>Drives</button>
-              <button type="button" class="tl-legend-pill" data-tl-kind="fuel"><span class="tl-legend-dot" style="background:var(--ok)"></span>Fuel</button>
-              <button type="button" class="tl-legend-pill" data-tl-kind="cost"><span class="tl-legend-dot" style="background:var(--warn)"></span>Costs</button>
-              <button type="button" class="tl-legend-pill" data-tl-kind="dwell"><span class="tl-legend-dot" style="background:var(--muted)"></span>Dwell</button>
-              <button type="button" class="tl-legend-pill" data-tl-kind="tyre"><span class="tl-legend-dot" style="background:var(--text-2)"></span>Tyres</button>
-              <button type="button" class="tl-legend-pill" data-tl-kind="document"><span class="tl-legend-dot" style="background:var(--accent)"></span>Docs</button>
-              <button type="button" class="tl-legend-pill" data-tl-kind="alert"><span class="tl-legend-dot" style="background:var(--danger)"></span>Alerts</button>
+              <button type="button" class="tl-legend-pill is-active" aria-pressed="true" data-tl-kind="all">All</button>
+              <button type="button" class="tl-legend-pill" aria-pressed="false" data-tl-kind="trip"><span class="tl-legend-dot tl-dot-accent"></span>Drives</button>
+              <button type="button" class="tl-legend-pill" aria-pressed="false" data-tl-kind="fuel"><span class="tl-legend-dot tl-dot-ok"></span>Fuel</button>
+              <button type="button" class="tl-legend-pill" aria-pressed="false" data-tl-kind="cost"><span class="tl-legend-dot tl-dot-warn"></span>Costs</button>
+              <button type="button" class="tl-legend-pill" aria-pressed="false" data-tl-kind="dwell"><span class="tl-legend-dot tl-dot-muted"></span>Dwell</button>
+              <button type="button" class="tl-legend-pill" aria-pressed="false" data-tl-kind="tyre"><span class="tl-legend-dot tl-dot-text2"></span>Tyres</button>
+              <button type="button" class="tl-legend-pill" aria-pressed="false" data-tl-kind="document"><span class="tl-legend-dot tl-dot-accent"></span>Docs</button>
+              <button type="button" class="tl-legend-pill" aria-pressed="false" data-tl-kind="alert"><span class="tl-legend-dot tl-dot-danger"></span>Alerts</button>
             </div>
           </div>
           <div id="timelineContainer" class="space-y-4"></div>
@@ -962,14 +963,14 @@
                 <h3 class="text-sm font-semibold text-primary">Category Breakdown</h3>
                 <span class="text-[11px] text-muted">Fuel + non-fuel expenses</span>
               </div>
-              <div class="h-[220px] relative"><canvas id="costDonutChart"></canvas><div id="costDonutEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No expense breakdown yet.</div></div>
+              <div class="h-[220px] relative"><canvas id="costDonutChart" role="img" aria-label="Cost category breakdown donut chart"></canvas><div id="costDonutEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No expense breakdown yet.</div></div>
             </div>
             <div class="card p-5 space-y-2">
               <div class="fuel-chart-head">
                 <h3 class="text-sm font-semibold text-primary">Monthly Fuel vs Costs</h3>
                 <span class="text-[11px] text-muted">Stacked monthly spend (excl. income)</span>
               </div>
-              <div class="h-[220px] relative"><canvas id="costStackedChart"></canvas><div id="costStackedEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No monthly cost history yet.</div></div>
+              <div class="h-[220px] relative"><canvas id="costStackedChart" role="img" aria-label="Monthly fuel versus non-fuel costs stacked bar chart"></canvas><div id="costStackedEmpty" class="hidden absolute inset-0 flex items-center justify-center text-xs text-muted pointer-events-none">No monthly cost history yet.</div></div>
             </div>
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
@@ -1011,8 +1012,8 @@
                     <select id="costCategory" class="app-input"></select>
                   </div>
                 </div>
-                <details class="pump-accordion pump-accordion-stack">
-                  <summary class="text-muted">Recurring reminder, odo &amp; notes</summary>
+                <details id="costMoreDetails" class="pump-accordion pump-accordion-stack">
+                  <summary class="text-muted">Recurring reminder, odo &amp; notes <span id="costMoreBadge" class="hidden badge badge-accent ml-1">Active</span></summary>
                   <div class="grid grid-cols-2 gap-2 pump-accordion-body"><select id="costIsIncome" aria-label="Entry type" class="app-input"><option value="0">Expense</option><option value="1">Income</option></select><input id="costOdo" type="number" min="0" step="0.1" placeholder="Odo km" class="app-input tabular-nums" /></div>
                   <input id="costTime" type="datetime-local" step="60" aria-label="Date and time" class="app-input tabular-nums" />
                   <div class="grid grid-cols-2 gap-2"><input id="costRepeatOdo" type="number" min="0" placeholder="Repeat km" class="app-input tabular-nums" /><input id="costRepeatMonths" type="number" min="0" placeholder="Repeat mo" class="app-input tabular-nums" /></div>
@@ -1023,26 +1024,31 @@
               </form>
             </div>
             <div class="card xl:col-span-2 overflow-hidden">
-              <div class="p-4 border-b" style="border-color:var(--border);display:flex;flex-direction:column;gap:10px">
+              <div class="p-4 border-b border-default cost-table-hdr">
                 <div class="flex flex-wrap justify-between items-center gap-2">
                   <div class="flex items-baseline gap-2">
                     <h3 class="text-sm font-semibold text-primary">Cost &amp; Income Log</h3>
                     <span id="costMatchCount" class="text-[11px] text-muted tabular-nums"></span>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
-                    <div class="search-wrap" style="width:185px">
+                    <div class="search-wrap cost-search-wrap">
                       <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                      <input id="costSearchInput" placeholder="Search item, notes…" class="app-input" />
+                      <input id="costSearchInput" aria-label="Search costs" placeholder="Search item, notes…" class="app-input" />
                     </div>
+                    <button id="costCsvFilteredBtn" type="button" class="hidden btn btn-sm">CSV (Filtered)</button>
                     <a id="costCsvExportLink" href="/api/export/csv/costs" class="btn btn-sm">CSV</a>
                   </div>
                 </div>
+                <div id="costFilteredBar" class="hidden cost-filtered-bar text-xs">
+                  <span id="costFilteredText" class="text-secondary tabular-nums"></span>
+                  <button id="costClearFiltersBtn" type="button" class="btn btn-sm btn-ghost">Clear filters</button>
+                </div>
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="trip-filter-row" role="group" aria-label="Filter by entry type">
-                    <button type="button" class="trip-filter-chip is-active" data-cost-type="all">All</button>
-                    <button type="button" class="trip-filter-chip" data-cost-type="expense">Expense</button>
-                    <button type="button" class="trip-filter-chip" data-cost-type="income">Income</button>
-                    <button type="button" class="trip-filter-chip" data-cost-type="recurring">Recurring</button>
+                    <button type="button" class="trip-filter-chip is-active" aria-pressed="true" data-cost-type="all">All</button>
+                    <button type="button" class="trip-filter-chip" aria-pressed="false" data-cost-type="expense">Expense</button>
+                    <button type="button" class="trip-filter-chip" aria-pressed="false" data-cost-type="income">Income</button>
+                    <button type="button" class="trip-filter-chip" aria-pressed="false" data-cost-type="recurring">Recurring</button>
                   </div>
                   <div id="costCatFilterChips" class="seg-group cost-filter-scroll" role="group" aria-label="Filter by category"></div>
                 </div>
@@ -1066,35 +1072,50 @@
             </div>
             <div class="flex flex-wrap gap-2">
               <button id="findNearbyStationsBtn" type="button" class="btn btn-primary btn-sm">Find Nearby Car</button>
-              <select id="onRouteTripSelect" aria-label="Select trip for on-route search" class="app-input" style="width:auto;max-width:220px"></select>
+              <select id="onRouteTripSelect" aria-label="Select trip for on-route search" class="app-input st-route-select"></select>
               <button id="findOnRouteBtn" type="button" class="btn btn-ok btn-sm">Stations on Route</button>
             </div>
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card xl:col-span-2 p-5 space-y-3">
               <div class="st-map-frame">
-                <div id="stationsMap" class="themed-tiles" style="height:100%;width:100%"></div>
+                <div id="stationsMap" class="st-map-canvas"></div>
+                <button id="stMapCenterBtn" type="button" class="btn btn-sm st-map-center-btn" aria-label="Center stations map">Center</button>
+                <div class="st-map-legend" aria-label="Station pin colors">
+                  <span><i class="st-leg-dot is-visited"></i>Visited</span>
+                  <span><i class="st-leg-dot is-fav"></i>Favorite</span>
+                  <span><i class="st-leg-dot is-osm"></i>OSM</span>
+                  <span><i class="st-leg-dot is-car"></i>Car / Route</span>
+                </div>
+                <div id="stMapEmpty" class="hidden st-map-empty">
+                  <div class="font-semibold text-primary">No station pins yet</div>
+                  <div class="text-xs text-muted mt-1">Save a favorite with coordinates, log a fill-up with GPS, or search nearby pumps.</div>
+                </div>
               </div>
-              <div id="osmResultsBox" class="hidden space-y-2.5 pt-3 border-t" style="border-color:var(--border)">
+              <div id="osmResultsBox" class="hidden space-y-2.5 pt-3 border-t border-default">
                 <div class="flex justify-between items-center"><h3 id="osmResultsTitle" class="micro-label text-accent">Results</h3><button id="clearOsmResultsBtn" type="button" class="btn btn-sm">Clear</button></div>
                 <div id="osmResultsList" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs max-h-56 overflow-y-auto"></div>
               </div>
             </div>
             <div class="space-y-4">
               <div class="card p-5 space-y-3">
-                <div class="fuel-chart-head">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                   <h3 class="text-sm font-semibold text-primary">Visited Stations</h3>
-                  <span class="text-[11px] text-muted">From fill-up log</span>
+                  <select id="visitedSortSelect" aria-label="Sort visited stations" class="app-input tl-select text-[11px]">
+                    <option value="visits">Most Visited</option>
+                    <option value="price">Lowest ₹/L</option>
+                    <option value="kml">Best Mileage</option>
+                  </select>
                 </div>
                 <div id="visitedStationsList" class="space-y-2 max-h-60 overflow-y-auto text-xs"></div>
               </div>
               <div class="card p-5 space-y-3">
                 <div class="fuel-chart-head">
                   <h3 class="text-sm font-semibold text-primary">Favorites</h3>
-                  <span class="text-[11px] text-muted">Quick-pin pumps</span>
+                  <button id="favUseCarBtn" type="button" class="btn btn-sm">Use Car GPS</button>
                 </div>
                 <div id="favStationsList" class="space-y-2 max-h-36 overflow-y-auto text-xs"></div>
-                <form id="favStationForm" class="trip-form pt-3 border-t text-xs" style="border-color:var(--border)">
+                <form id="favStationForm" class="trip-form pt-3 border-t border-default text-xs">
                   <input id="favEditId" type="hidden" />
                   <input id="favName" required aria-label="Station name" placeholder="Station name" class="app-input" />
                   <div class="grid grid-cols-2 gap-2"><input id="favBrand" aria-label="Brand" placeholder="Brand" class="app-input" /><input id="favPrice" type="number" min="0" step="0.01" aria-label="Price per liter" placeholder="₹/L" class="app-input tabular-nums" /></div>
