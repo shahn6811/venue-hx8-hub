@@ -428,7 +428,256 @@ function buildTopics(data) {
       formula: "Low 12V re-arm rule: battery_12v_pct > (low_12v_alert_pct + 5)",
       note: "Test notification delivery anytime from Settings → Send Test Alert (never wakes the car).",
     },
+    ...buildIndiaGuideTopics(data),
   ];
+}
+
+function buildIndiaGuideTopics(data) {
+  const flags = data?.feature_flags || {};
+  const ind = data?.india || {};
+  const all = [
+    {
+      flag: "toll_trip_match",
+      cat: "India Suite",
+      title: "Door-to-Door Trip Cost (Fuel + FASTag Tolls)",
+      summary: "Auto-matches logged FASTag toll debits to trips by timestamp.",
+      badge: "INDIA",
+      badgeCls: "badge-accent",
+      live: `Matched tolls: ${fmtINR(ind.toll_match?.total_matched_inr || 0)} · Unmatched: ${ind.toll_match?.unmatched_count ?? 0}`,
+      how: [
+        "Open any trip inside Trip Log to view its Fuel + Tolls badge when a FASTag/toll cost falls inside that trip window.",
+        "Works with both manually logged tolls and your free /api/webhooks/fastag SMS forwarder.",
+      ],
+      formula: "Match window: [trip.start_time − 10 min, trip.end_time + 15 min] (excludes recharges & income).",
+      note: "Zero paid NPCI/bank APIs — uses your existing costs table only.",
+    },
+    {
+      flag: "e20_breakeven",
+      cat: "India Suite",
+      title: "E20 vs. XP95 / Power95 Break-Even Verdict",
+      summary: "Shows the mileage gain needed to justify paying extra for premium petrol.",
+      badge: "INDIA",
+      badgeCls: "badge-ok",
+      live: ind.e20_breakeven ? ind.e20_breakeven.verdict : "Log ≥ 2 fuel grades with full-tank cycles to compare.",
+      how: [
+        "Compares your lowest-priced grade (e.g. Petrol 91 / E20) against your highest-priced grade (e.g. XP95 / Power95) in Smart Insights.",
+        "Calculates real cost per km and projects monthly rupee savings/cost at your 30-day km/day pace.",
+      ],
+      formula: "Required gain % = ((price_premium ÷ price_base) − 1) × 100",
+      note: "Shown in Smart Insights whenever the e20_breakeven flag is enabled.",
+    },
+    {
+      flag: "bunk_trust_tags",
+      cat: "India Suite",
+      title: "Trusted / COCO Bunk Tags",
+      summary: "Tag petrol stations as Trusted, COCO, Highway Pit Stop, or Avoid.",
+      badge: "INDIA",
+      badgeCls: "badge-ok",
+      live: `Tagged stations: ${Object.keys(ind.bunk_tags || {}).length}`,
+      how: [
+        "Open Stations → Trusted / COCO Bunk Tags to pick any visited or favorite pump and attach a status + short note (e.g. clean washrooms).",
+        "Stored cleanly in app_meta JSON with zero DB migrations.",
+      ],
+      formula: "Allowed tags: trusted · coco · pit_stop · avoid",
+      note: "Tags and notes are hidden automatically under Privacy Mode.",
+    },
+    {
+      flag: "india_doc_presets",
+      cat: "India Suite",
+      title: "Indian Paperwork Presets (PUC, Insurance & FASTag KYC)",
+      summary: "One-tap renewal presets inside Glovebox → Add Document.",
+      badge: "INDIA",
+      badgeCls: "badge-accent",
+      live: `Stored documents: ${(data?.documents || []).length}`,
+      how: [
+        "Use PUC 6m, PUC 1y, Insurance, or FASTag KYC chips at the top of Add Document to prefill titles, issue/expiry dates, and IDV/NCB/Zero-Dep templates.",
+        "Edit the exact policy number and dates before saving.",
+      ],
+      formula: "PUC 6m = today + 6 months · PUC 1y / Insurance = today + 12 months",
+      note: "Never replaces official DigiLocker/mParivahan copies — stores personal reference securely.",
+    },
+    {
+      flag: "service_checklist",
+      cat: "India Suite",
+      title: "Pre-Service ASC & Pickup Checklist",
+      summary: "Interactive handover and pickup verification checklist for Hyundai ASC visits.",
+      badge: "INDIA",
+      badgeCls: "badge-ok",
+      live: "Saved locally on this device (localStorage).",
+      how: [
+        "Open Health & Reminders → Pre-Service ASC & Pickup Checklist before dropping the car at a service center.",
+        "Check off walkaround photos, dashcam disconnect, quote verification, odo delta, and old-parts inspection; Reset anytime.",
+      ],
+      formula: "State persisted locally under venue_asc_checklist (zero cloud uploads).",
+      note: "Pairs well with Valet Guard when leaving keys at an ASC.",
+    },
+    {
+      flag: "wash_care_counter",
+      cat: "India Suite",
+      title: "Since Last Wash & Post-Highway Dust Counter",
+      summary: "Tracks km, days, highway runs & PM2.5 spikes since your last Wash/Detailing entry.",
+      badge: "INDIA",
+      badgeCls: "badge-warn",
+      live: ind.wash_care?.last_wash_date ? `Last wash: ${ind.wash_care.last_wash_date} (${fmtDist(ind.wash_care.km_since ?? 0, 0)} since)` : "Log a Wash/Detailing cost entry to begin tracking.",
+      how: [
+        "Displays on Home Overview whenever a Wash / Detailing / PPF / Ceramic cost entry is tracked.",
+        "Flags due after 21 days, 800 km, or 2+ highway drives (≥50 km).",
+      ],
+      formula: "km_since = latest.odometer_km − last_wash.odometer_km",
+      note: "Uses cached fine_dust_pm snapshots only (0 car wakes).",
+    },
+    {
+      flag: "seasonal_coach",
+      cat: "India Suite",
+      title: "Seasonal Indian Care Coach",
+      summary: "Summer heat, monsoon wet grip & winter smog care guidance.",
+      badge: "INDIA",
+      badgeCls: "badge-accent",
+      live: ind.seasonal_coach ? `Current season: ${ind.seasonal_coach.season}` : "IST seasonal rules active.",
+      how: [
+        "Adapts care reminders automatically by IST month (Summer Mar–May, Monsoon Jun–Sep, Winter/Smog Oct–Jan).",
+        "Escalates alerts using logged tread depth (<3 mm in monsoon), 12V discharge slope (>1.8%/d), and cached cabin PM2.5.",
+      ],
+      formula: "100% offline-capable using IST month + cached telemetry & tyre logs.",
+      note: "Zero extra car wakes or billed weather APIs.",
+    },
+    {
+      flag: "highway_corridors",
+      cat: "India Suite",
+      title: "Highway Corridor Profiles",
+      summary: "Auto-clusters repeat drives (≥5 km) to compare avg duration, mileage & Fuel + Toll.",
+      badge: "INDIA",
+      badgeCls: "badge-accent",
+      live: `Repeat corridors detected: ${(ind.corridors || []).length}`,
+      how: [
+        "Appears at the bottom of Trip Log once you have 2+ GPS trips between the same ~1.5 km start/end buckets.",
+        "Pairs matched FASTag tolls so you can compare true corridor cost.",
+      ],
+      formula: "Grid bucket = rounded(lat/lon, 0.015° ≈ 1.5 km), symmetric start ↔ end.",
+      note: "Corridor labels are masked under Privacy Mode.",
+    },
+    {
+      flag: "asc_bill_auditor",
+      cat: "India Suite",
+      title: "ASC Bill Auditor (Estimate vs Actual)",
+      summary: "Tracks ASC quotes, warranty/SOT status & flags bills >10% over estimate.",
+      badge: "INDIA",
+      badgeCls: "badge-warn",
+      live: `Service visits: ${(ind.asc_audit?.visits || []).length} · Over-quote flags: ${ind.asc_audit?.flagged_count ?? 0}`,
+      how: [
+        "Open Costs → ASC Bill Auditor to view all Service/Repair/ASC cost entries.",
+        "Click Quote on any visit to log the ASC name, quoted estimate ₹, and Warranty / Shield of Trust flag.",
+      ],
+      formula: "Variance % = ((final_amount − estimate) ÷ estimate) × 100 · flagged when > 10%.",
+      note: "Hidden under Privacy Mode to avoid exposing workshop quotes.",
+    },
+    {
+      flag: "fastag_wallet",
+      cat: "India Suite",
+      title: "FASTag Wallet Balance & Low-Balance Guard",
+      summary: "Running ledger estimate of your FASTag balance (Recharges − Tolls).",
+      badge: "INDIA",
+      badgeCls: "badge-ok",
+      live: `Est. balance: ${fmtINR(ind.fastag_wallet?.est_balance_inr || 0)} (${ind.fastag_wallet?.status || "unset"})`,
+      how: [
+        "Open Costs → FASTag Wallet Balance to track estimated balance automatically from FASTag Recharge and Toll entries.",
+        "Set an Anchor balance anytime from your bank/FASTag app to reset drift going forward.",
+      ],
+      formula: "est_balance = anchor_balance + recharges_since_anchor − tolls_since_anchor",
+      note: "Uses logged SMS/manual entries only (no paid NPCI API).",
+    },
+    {
+      flag: "pump_blackbox",
+      cat: "India Suite",
+      title: "Traffic-Adjusted Pump Quality Blackbox",
+      summary: "Checks burned full-tank cycles against trips in the same speed bucket.",
+      badge: "INDIA",
+      badgeCls: "badge-warn",
+      live: `Cycles checked: ${(ind.pump_blackbox || []).length}`,
+      how: [
+        "Appears in Smart Insights and separates bad petrol from bad traffic by bucketing each cycle as city (<25 km/h), mixed (25–48), or highway (≥48).",
+        "Flags cycles ≤ −12% below expected baseline as Check bunk.",
+      ],
+      formula: "delta % = ((cycle_kml − expected_bucket_kml) ÷ expected_bucket_kml) × 100",
+      note: "Falls back to overall average when fewer than 2 cycles share the same speed bucket.",
+    },
+    {
+      flag: "resale_dossier",
+      cat: "India Suite",
+      title: "Verified Resale / Buyer Dossier",
+      summary: "Adds odometer integrity, tyre cadence & compliance proof to Seller's Report PDF.",
+      badge: "INDIA",
+      badgeCls: "badge-ok",
+      live: ind.resale_dossier ? `Odo monotonic: ${ind.resale_dossier.odo_monotonic ? "YES" : "CHECK"} · Tyre checks: ${ind.resale_dossier.tyre_check_count}` : "Enabled in Seller's Report PDF.",
+      how: [
+        "Open Reports → Report Center → Seller's Report to generate the upgraded PDF dossier.",
+        "Checks odometer monotonicity across fill-ups, avg days between tyre checks, valid/expired doc counts, and trusted/COCO bunks.",
+      ],
+      formula: "Plate stays omitted unless you tick Include license plate.",
+      note: "Print-ready HTML/PDF with zero external PDF libraries.",
+    },
+    {
+      flag: "trip_postcard",
+      cat: "India Suite",
+      title: "Shareable Road-Trip Postcard (PNG)",
+      summary: "Exports a clean WhatsApp/IG-ready PNG card of any trip locally on canvas.",
+      badge: "INDIA",
+      badgeCls: "badge-accent",
+      live: "Available via Share Card button inside Trip Log details.",
+      how: [
+        "Select any drive in Trip Log and tap Share Card to preview distance, duration, mileage, Fuel + Toll total, and route silhouette.",
+        "Click Download PNG to save directly from your browser.",
+      ],
+      formula: "100% client-side HTML5 <canvas> render (zero uploads).",
+      note: "Privacy Mode automatically hides the trip title and GPS route silhouette.",
+    },
+    {
+      flag: "arai_cab_gauge",
+      cat: "India Suite",
+      title: "ARAI Claim & Car-vs-Cab Reality Gauge",
+      summary: "Compares real mileage vs ARAI claim and all-in ₹/km vs local cab rates.",
+      badge: "INDIA",
+      badgeCls: "badge-ok",
+      live: ind.arai_cab ? `ARAI ${ind.arai_cab.arai_kml} km/L · Cab ₹${ind.arai_cab.cab_rate_per_km}/km` : "Configurable in Smart Insights.",
+      how: [
+        "Open Smart Insights → ARAI Claim & Car-vs-Cab Reality Gauge to customize your ARAI reference and local Uber/Ola ₹/km rate.",
+        "Compares real blended & highway economy plus estimated monthly savings vs cabs.",
+      ],
+      formula: "monthly_delta = (cab_rate_per_km − real_tco_per_km) × (avg_km_per_day × 30)",
+      note: "Saved cleanly in app_meta JSON.",
+    },
+    {
+      flag: "driving_streaks",
+      cat: "India Suite",
+      title: "Driving Streaks & 6-Month Fuel-Price Window",
+      summary: "Highlights longest drive, best full tank, night run, top pump & price spread.",
+      badge: "INDIA",
+      badgeCls: "badge-accent",
+      live: ind.streaks?.price_window_6m ? `6-mo range: ₹${ind.streaks.price_window_6m.min_l}–₹${ind.streaks.price_window_6m.max_l}/L` : "Aggregates inside Reports tab.",
+      how: [
+        "Appears inside Reports above the archive & calculator sections.",
+        "Summarizes personal milestones across trips and fill-ups from the past 6 months.",
+      ],
+      formula: "Night run window: trip start 22:00–04:59 IST with distance ≥ 10 km.",
+      note: "Trip titles and station names respect Privacy Mode masking.",
+    },
+    {
+      flag: "breakdown_mode",
+      cat: "India Suite",
+      title: "One-Tap Offline Roadside Breakdown Screen",
+      summary: "High-contrast emergency card with cached GPS, RSA, policy & ICE numbers.",
+      badge: "INDIA",
+      badgeCls: "badge-danger",
+      live: "Accessible from Glovebox, Mobile More drawer (SOS), or Ctrl/⌘+K.",
+      how: [
+        "Tap Breakdown (Glovebox) or SOS (More drawer) for instant high-contrast read-aloud details: cached lat/lon, Maps link, policy number, blood group & 1-tap tel: buttons.",
+        "Always reads cached location only — never wakes the car during a low-signal breakdown.",
+      ],
+      formula: "0 Wake Car calls · works offline via cached dashboard / Glovebox pack.",
+      note: "All sensitive fields mask automatically when Privacy Mode is active.",
+    },
+  ];
+  return all.filter((item) => flags[item.flag] === true);
 }
 
 let activeCat = "All";
@@ -487,11 +736,14 @@ export function renderGuidePage(data) {
   const host = $("guideContent");
   if (!host) return;
   const topics = buildTopics(data);
+  const hasIndiaTopics = topics.some((t) => t.cat === "India Suite");
+  const visibleCats = hasIndiaTopics ? [...CATEGORIES, "India Suite"] : CATEGORIES;
+  if (activeCat === "India Suite" && !hasIndiaTopics) activeCat = "All";
 
   const catBar = $("guideCategoryBar");
   if (catBar) {
-    catBar.innerHTML = CATEGORIES.map((c) => `
-      <button type="button" class="subtab-btn ${activeCat === c ? "active" : ""}" data-guide-cat="${esc(c)}">${esc(c)}</button>
+    catBar.innerHTML = visibleCats.map((c) => `
+      <button type="button" class="subtab-btn ${activeCat === c ? "active" : ""}" aria-pressed="${activeCat === c}" data-guide-cat="${esc(c)}">${esc(c)}</button>
     `).join("");
     catBar.querySelectorAll("[data-guide-cat]").forEach((b) => {
       b.onclick = () => {
