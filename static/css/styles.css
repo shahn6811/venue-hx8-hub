@@ -2076,7 +2076,7 @@ body.sidebar-resizing .sidebar-resizer::after {
 }
 .tl-group-hdr {
   position: sticky;
-  top: 58px;
+  top: 60px;
   z-index: 5;
   display: flex;
   align-items: center;
@@ -2125,7 +2125,10 @@ body.sidebar-resizing .sidebar-resizer::after {
 .tl-dot.cost { background: var(--warn); box-shadow: 0 0 0 3px var(--bg), 0 0 10px rgba(245, 158, 11, 0.35); }
 .tl-dot.tyre { background: var(--text-2); }
 .tl-dot.document { background: var(--accent); }
-.tl-dot.alert { background: var(--danger); box-shadow: 0 0 0 3px var(--bg), 0 0 10px rgba(239, 68, 68, 0.4); }
+.tl-dot.alert, .tl-dot.alert.is-danger { background: var(--danger); box-shadow: 0 0 0 3px var(--bg), 0 0 10px rgba(239, 68, 68, 0.4); }
+.tl-dot.alert.is-warn { background: var(--warn); box-shadow: 0 0 0 3px var(--bg), 0 0 10px rgba(245, 158, 11, 0.35); }
+.tl-dot.alert.is-info { background: var(--accent); box-shadow: 0 0 0 3px var(--bg), 0 0 10px rgba(99, 102, 241, 0.35); }
+.tl-skeleton { height: 76px; border-radius: 14px; border: 1px solid var(--border); }
 .tl-event-card {
   padding: 12px 15px;
   border-radius: 14px;
@@ -2140,6 +2143,10 @@ body.sidebar-resizing .sidebar-resizer::after {
   transform: translateY(-1px);
   border-color: var(--border-accent);
   box-shadow: var(--surface-bevel), var(--shadow-xs);
+}
+.tl-event-card.is-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .tl-kind-chip {
   width: 26px;
@@ -2156,7 +2163,9 @@ body.sidebar-resizing .sidebar-resizer::after {
 .tl-kind-chip.trip, .tl-kind-chip.document { background: var(--accent-soft); border-color: var(--border-accent); color: var(--accent-text); }
 .tl-kind-chip.fuel { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-text); }
 .tl-kind-chip.cost { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
-.tl-kind-chip.alert { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
+.tl-kind-chip.alert, .tl-kind-chip.alert.is-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
+.tl-kind-chip.alert.is-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+.tl-kind-chip.alert.is-info { background: var(--accent-soft); border-color: var(--border-accent); color: var(--accent-text); }
 .tl-chips-row {
   display: flex;
   flex-wrap: wrap;
@@ -2198,7 +2207,9 @@ body.sidebar-resizing .sidebar-resizer::after {
     -webkit-overflow-scrolling: touch;
   }
   .tl-legend::-webkit-scrollbar { display: none; }
-  .tl-legend-pill { flex-shrink: 0; }
+  .tl-legend-pill { flex-shrink: 0; min-height: 44px; padding: 8px 14px; font-size: 12px; }
+  #tlSearchInput, #tlKindSelect, #tlGroupSelect { min-height: 44px; }
+  .tl-group-hdr { top: 56px; }
 }
 
 /* Phase U6 — Smart Insights & Analytics */

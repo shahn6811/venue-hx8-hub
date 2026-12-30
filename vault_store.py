@@ -326,12 +326,19 @@ class CarSuperAppStore:
         for i, t in enumerate(trips_asc):
             if kind_filter in ("all", "trip"):
                 s_nm, e_nm = t.get("start_name"), t.get("end_name")
+                source_labels = {
+                    "bluelink": "Bluelink drive",
+                    "phone_fused": "Phone GPS drive",
+                    "phone_only": "Phone GPS only",
+                    "manual": "Manual trip",
+                }
                 if s_nm and e_nm:
                     subtitle = f"{s_nm} → {e_nm}"
                 elif s_nm or e_nm:
                     subtitle = str(s_nm or e_nm)
                 else:
-                    subtitle = f"Source: {t.get('source')}"
+                    src = str(t.get("source") or "drive")
+                    subtitle = source_labels.get(src, src.replace("_", " ").title())
                 items.append({
                     "kind": "trip",
                     "timestamp": t["start_time"],
@@ -385,7 +392,7 @@ class CarSuperAppStore:
                     "subtitle": r.get("station") or r.get("city") or "Fuel fill-up",
                     "liters_actual": liters,
                     "fuel_type": fuel_type,
-                    "cost_inr": r.get("effective_cost_inr") or r.get("cost_inr"),
+                    "cost_inr": r["effective_cost_inr"] if r.get("effective_cost_inr") is not None else r.get("cost_inr"),
                     "avg_kml": r.get("computed_kml"),
                     "odometer_km": r.get("odometer_km"),
                     "badge": r.get("status_badge"),
@@ -454,10 +461,17 @@ class CarSuperAppStore:
                     continue
                 if ev.get("event_type") in ("journey_started", "journey_ended", "refuel_detected"):
                     continue
+                raw_ev = str(ev.get("event_type") or "alert").replace("_", " ").title()
+                ev_title = (
+                    raw_ev.replace("12v", "12V")
+                    .replace("Csv", "CSV")
+                    .replace("Gps", "GPS")
+                    .replace("Puc", "PUC")
+                )
                 items.append({
                     "kind": "alert",
                     "timestamp": ev["event_time"],
-                    "title": str(ev.get("event_type") or "alert").replace("_", " ").title(),
+                    "title": ev_title,
                     "subtitle": ev.get("message") or "",
                     "severity": ev.get("severity", "info"),
                     "badge": ev.get("severity", "info"),
