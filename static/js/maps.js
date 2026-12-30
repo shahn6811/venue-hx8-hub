@@ -416,38 +416,24 @@ export function setPlaybackIndex(routePoints, idx) {
 function _parseLocalMs(raw) {
   if (!raw) return NaN;
   const norm = String(raw).trim().replace(" ", "T");
-  return Date.parse(norm);
+  return Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(norm) ? norm : `${norm}+05:30`);
 }
 
 export function formatPlaybackLabel(routePoints, idx, snaps, metaPts = null) {
   if (!routePoints || !routePoints.length) return "—";
   const i = Math.max(0, Math.min(routePoints.length - 1, idx));
   const ptMeta = metaPts && metaPts.length === routePoints.length ? metaPts[i] : null;
-  if (snaps && snaps.length) {
-    let sIdx = -1;
-    let estimatedSnap = false;
-    const ptMs = ptMeta ? _parseLocalMs(ptMeta.location_time) : NaN;
-    if (Number.isFinite(ptMs)) {
-      let bestDiff = Infinity;
-      snaps.forEach((sn, k) => {
-        const sm = _parseLocalMs(sn.vehicle_time);
-        if (Number.isFinite(sm) && Math.abs(sm - ptMs) < bestDiff) {
-          bestDiff = Math.abs(sm - ptMs);
-          sIdx = k;
-        }
-      });
-    }
-    if (sIdx < 0) {
-      const pct = i / Math.max(1, routePoints.length - 1);
-      sIdx = Math.min(snaps.length - 1, Math.round(pct * (snaps.length - 1)));
-      estimatedSnap = true;
-    }
-    const s = snaps[sIdx];
-    const prefix = estimatedSnap ? "Est · " : "";
-    return `${prefix}${String(s.vehicle_time || "").slice(11)} · ${fmtSpeed(s.wheel_speed_kmh ?? 0)} · ${s.fuel_pct_smoothed ?? s.fuel_pct ?? "—"}% · 12V ${s.battery_12v_pct ?? "—"}%`;
-  }
   if (ptMeta?.location_time) {
-    return `${String(ptMeta.location_time).slice(11)} · ${i + 1}/${routePoints.length}`;
+    const stamp = _parseLocalMs(ptMeta.location_time);
+    const previous = _parseLocalMs(metaPts?.[i - 1]?.location_time);
+    const gap = Number.isFinite(stamp) && Number.isFinite(previous) && stamp - previous > 120000 ? "Gap | " : "";
+    let nearest, tolerance = 60001;
+    for (const snap of snaps || []) {
+      const delta = Math.abs(_parseLocalMs(snap.vehicle_time) - stamp);
+      if (delta < tolerance) { nearest = snap; tolerance = delta; }
+    }
+    const speed = ptMeta.gps_speed_kmh ?? nearest?.wheel_speed_kmh;
+    return `${gap}${String(ptMeta.location_time).slice(11, 19)} | ${speed == null ? "Speed unknown" : fmtSpeed(speed)} | ${i + 1}/${routePoints.length}`;
   }
   return `Point ${i + 1} / ${routePoints.length}`;
 }
@@ -461,6 +447,23 @@ export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps, met
   btnEl.textContent = "Pause";
   let idx = Number(sliderEl.value) || 0;
   if (idx >= routePoints.length - 1) idx = 0;
+  const hasTimes = Array.isArray(metaPts) && metaPts.length === routePoints.length;
+  const times = hasTimes ? metaPts.map((p) => _parseLocalMs(p.location_time)) : [];
+  const start = hasTimes ? times[idx] : NaN;
+  const span = hasTimes ? times[times.length - 1] - start : NaN;
+  if (Number.isFinite(start) && Number.isFinite(span) && span > 0) {
+    const clock = performance.now();
+    const duration = Math.max(5000, Math.min(60000, span / 60));
+    playbackTimer = setInterval(() => {
+      const elapsed = Math.min(1, (performance.now() - clock) / duration);
+      while (idx + 1 < times.length && times[idx + 1] <= start + elapsed * span) idx += 1;
+      sliderEl.value = idx;
+      setPlaybackIndex(routePoints, idx);
+      labelEl.textContent = formatPlaybackLabel(routePoints, idx, snaps, metaPts);
+      if (elapsed === 1) stopPlayback();
+    }, 100);
+    return;
+  }
   playbackTimer = setInterval(() => {
     idx += 1;
     if (idx >= routePoints.length) {

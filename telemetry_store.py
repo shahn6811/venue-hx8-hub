@@ -22,6 +22,7 @@ from config import DEFAULT_SETTINGS, LEGACY_DESKTOP_JSON_FILE, LEGACY_JSONL_FILE
 from db_manager import connect_sqlite, get_db_lock
 
 from time_utils import FMT, IST, now_ist_str as _now_ist_str, parse_dt as _parse_dt
+from trip_rules import check_revision
 
 _SNAP_BASE_COLS = (
     "id, vehicle_time, fetched_at, source, odometer_km, fuel_pct, low_fuel_warning, "
@@ -1571,6 +1572,7 @@ class TelemetryStore:
         *,
         update_label: bool = True,
         update_notes: bool = True,
+        expected_revision: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         sets: List[str] = []
         args: List[Any] = []
@@ -1587,6 +1589,11 @@ class TelemetryStore:
             return self.get_journey_detail(journey_id)
         args.append(journey_id)
         with self._lock, self._connect() as conn:
+            if expected_revision is not None:
+                row = conn.execute("SELECT * FROM journeys WHERE id = ?", (journey_id,)).fetchone()
+                if not row:
+                    return None
+                check_revision(dict(row), expected_revision)
             cur = conn.execute(f"UPDATE journeys SET {', '.join(sets)} WHERE id = ?", tuple(args))
             if cur.rowcount == 0:
                 return None

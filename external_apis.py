@@ -474,7 +474,11 @@ def fetch_nominatim_reverse(lat: float, lon: float, *, resilient: bool = False) 
         f"&lat={lat:.5f}&lon={lon:.5f}&zoom=18&addressdetails=1"
     )
     try:
-        data = _http_get_json(url, timeout=8.0, cache_ttl_s=86400 if resilient else 0, persistent_cache=resilient)
+        data = (
+            _http_get_json(url, timeout=8.0, cache_ttl_s=86400, persistent_cache=True)
+            if resilient
+            else _http_get_json(url, timeout=8.0)
+        )
         addr = data.get("address") or {}
         locality = (
             addr.get("road")
