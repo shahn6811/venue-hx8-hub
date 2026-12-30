@@ -26,8 +26,10 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
+from config import DEFAULT_SETTINGS
 from db_manager import write_once, connect_sqlite, get_db_lock
 from fuelio_importer import fuel_type_label, parse_fuelio_csv
+from trip_rules import check_coordinates, check_revision, expire_active, timed, trip_times
 
 logger = logging.getLogger("venue_hub")
 
@@ -595,6 +597,8 @@ class FuelioStore:
         cat_map = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM trip_categories").fetchall()}
         trips: List[Dict[str, Any]] = []
 
+        setting = conn.execute("SELECT value FROM app_meta WHERE key='setting:journey_gap_min'").fetchone()
+        gap = float(setting[0]) if setting else float(DEFAULT_SETTINGS["journey_gap_min"])
         sql_j = "SELECT * FROM journeys "
         params: Tuple[Any, ...] = ()
         if vehicle_id is not None:
@@ -605,6 +609,7 @@ class FuelioStore:
             d = dict(r)
             if d.get("hidden"):
                 continue
+            expire_active(d, gap)
             quality = d.get("quality") or ("recovered" if d.get("status") == "recovered" else "verified")
             is_gap_like = d.get("status") == "recovered" or quality in ("sparse", "recovered")
             raw_dur = d.get("duration_min")
@@ -688,7 +693,7 @@ class FuelioStore:
                 "start_lon": d.get("start_lon"),
                 "end_lat": d.get("end_lat"),
                 "end_lon": d.get("end_lon"),
-                "point_count": int(bool(d.get("start_lat"))) + int(bool(d.get("end_lat"))),
+                "point_count": sum(d.get(k + "_lat") is not None and d.get(k + "_lon") is not None for k in ("start", "end")),
                 "snapshot_count": 0,
             })
 
@@ -819,7 +824,7 @@ class FuelioStore:
                 period_trips.append(t)
 
             p_dist = round(sum(t["distance_km"] for t in period_trips), 2)
-            p_timed = [t for t in period_trips if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None]
+            p_timed = [t for t in period_trips if timed(t)]
             p_timed_dist = sum(t["distance_km"] for t in p_timed)
             p_dur = round(sum(t["duration_min"] for t in p_timed), 1)
             p_cost = round(sum((t.get("trip_cost") or 0.0) for t in period_trips), 2)
@@ -879,7 +884,7 @@ class FuelioStore:
                 monthly[m]["month"] = m
                 monthly[m]["trip_dist_km"] = round(monthly[m]["trip_dist_km"] + t["distance_km"], 2)
                 monthly[m]["trip_count"] += 1
-                if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None:
+                if timed(t):
                     monthly[m]["trip_min"] = round(monthly[m]["trip_min"] + t["duration_min"], 1)
             monthly_series = [monthly[k] for k in sorted(monthly.keys())]
 
@@ -894,7 +899,7 @@ class FuelioStore:
                 weekly[wk]["week"] = wk
                 weekly[wk]["trips"] += 1
                 weekly[wk]["distance_km"] = round(weekly[wk]["distance_km"] + t["distance_km"], 2)
-                if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None:
+                if timed(t):
                     weekly[wk]["duration_min"] = round(weekly[wk]["duration_min"] + t["duration_min"], 1)
                 weekly[wk]["cost"] = round(weekly[wk]["cost"] + (t.get("trip_cost") or 0.0), 2)
             weekly_series = [weekly[k] for k in sorted(weekly.keys(), reverse=True)]
@@ -981,7 +986,7 @@ class FuelioStore:
             yir_year = years[0]
             yir_fills = [r for r in refuels if r["event_time"].startswith(yir_year)]
             yir_trips = [t for t in trips if t["start_time"].startswith(yir_year)]
-            yir_timed_trips = [t for t in yir_trips if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None]
+            yir_timed_trips = [t for t in yir_trips if timed(t)]
             yir_costs = [c for c in costs if c["event_time"].startswith(yir_year) and not c["is_income"]]
             yir_cycles = [r for r in yir_fills if r.get("computed_kml") is not None
                           and r.get("cycle_distance_km") and r.get("cycle_liters")
@@ -1019,7 +1024,7 @@ class FuelioStore:
             all_trip_dist = round(sum(t["distance_km"] for t in trips), 2)
             # Exclude PC-OFF recovered and sparse cloud-gap entries from driving duration & avg speed
             # so unpolled gaps never distort real driving stats.
-            timed_trips = [t for t in trips if t.get("status") != "recovered" and t.get("source") != "recovered" and t.get("quality") not in ("sparse", "recovered") and t.get("duration_min") is not None]
+            timed_trips = [t for t in trips if timed(t)]
             recovered_trips = [t for t in trips if t.get("status") == "recovered" or t.get("source") == "recovered"]
             sparse_trips = [t for t in trips if t.get("quality") == "sparse"]
             timed_dist = sum(t["distance_km"] for t in timed_trips)
@@ -1500,6 +1505,7 @@ class FuelioStore:
                 existing = conn.execute("SELECT * FROM external_trips WHERE id = ? AND deleted_at IS NULL", (trip_id,)).fetchone()
                 if not existing:
                     raise LookupError("Trip record not found.")
+                check_revision(dict(existing), payload.get("revision"))
                 start_raw = payload["start_time"] if payload.get("start_time") not in (None, "") else existing["start_time"]
                 end_raw = payload["end_time"] if payload.get("end_time") not in (None, "") else existing["end_time"]
                 start_time = str(start_raw or _now_str()).strip()
@@ -1516,6 +1522,15 @@ class FuelioStore:
                     raise ValueError("end_time cannot be earlier than start_time.")
                 dist_km = _opt_nonneg(payload, "distance_km") if "distance_km" in payload else existing["distance_km"]
                 dur_min = _opt_nonneg(payload, "duration_min") if "duration_min" in payload else existing["duration_min"]
+                if "start_lat" in payload or "start_lon" in payload or "end_lat" in payload or "end_lon" in payload:
+                    check_coordinates(
+                        _opt_coord(payload, "start_lat", -90.0, 90.0) if "start_lat" in payload else existing["start_lat"],
+                        _opt_coord(payload, "start_lon", -180.0, 180.0) if "start_lon" in payload else existing["start_lon"],
+                        _opt_coord(payload, "end_lat", -90.0, 90.0) if "end_lat" in payload else existing["end_lat"],
+                        _opt_coord(payload, "end_lon", -180.0, 180.0) if "end_lon" in payload else existing["end_lon"],
+                    )
+                if "duration_min" in payload or "end_time" in payload or "start_time" in payload:
+                    start_time, end_time, dur_min = trip_times(start_time, end_time, dur_min, dist_km)
                 if "trip_cost" in payload:
                     cost = None if payload["trip_cost"] in (None, "") else _opt_nonneg(payload, "trip_cost")
                 else:
@@ -1566,20 +1581,13 @@ class FuelioStore:
                 )
                 tid = trip_id
             else:
-                start_time = str(payload.get("start_time") or _now_str()).strip()
-                end_time = str(payload.get("end_time") or start_time).strip()
-                if len(start_time) == 16:
-                    start_time += ":00"
-                if len(end_time) == 16:
-                    end_time += ":00"
-                start_dt = _parse_dt(start_time)
-                end_dt = _parse_dt(end_time)
-                if start_dt is None or end_dt is None:
-                    raise ValueError("start_time and end_time must be valid YYYY-MM-DD HH:MM:SS timestamps.")
-                if end_dt < start_dt:
-                    raise ValueError("end_time cannot be earlier than start_time.")
                 dist_km = _opt_nonneg(payload, "distance_km") or 0.0
-                dur_min = _opt_nonneg(payload, "duration_min") or 0.0
+                start_time, end_time, dur_min = trip_times(
+                    payload.get("start_time") or _now_str(),
+                    payload.get("end_time"),
+                    _opt_nonneg(payload, "duration_min"),
+                    dist_km,
+                )
                 raw_cost = payload.get("trip_cost")
                 cost = None if raw_cost in (None, "") else _opt_nonneg(payload, "trip_cost")
                 max_spd = _opt_nonneg(payload, "max_speed_kmh")
@@ -1587,6 +1595,7 @@ class FuelioStore:
                 s_lon = _opt_coord(payload, "start_lon", -180.0, 180.0)
                 e_lat = _opt_coord(payload, "end_lat", -90.0, 90.0)
                 e_lon = _opt_coord(payload, "end_lon", -180.0, 180.0)
+                check_coordinates(s_lat, s_lon, e_lat, e_lon)
                 cat_id = int(payload["category_id"]) if payload.get("category_id") not in (None, "") else 1
                 title = (payload.get("title") or payload.get("label") or "Manual Drive").strip()
                 if not title:

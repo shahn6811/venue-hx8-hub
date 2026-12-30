@@ -69,6 +69,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from hybrid_gps import read_track, save_points, prune_tracks
 from telemetry_store import TelemetryStore
 from time_utils import IST
+from trip_rules import TripConflict, revision
 from vault_store import CarSuperAppStore
 
 logger = setup_logger(LOGS_DIR)
@@ -1200,8 +1201,14 @@ def _validate_trip_source(raw: Any) -> str:
     return src
 
 
+@app.errorhandler(TripConflict)
+def _trip_conflict(_):
+    return jsonify({"error": "Trip changed elsewhere. Reload it before saving."}), 409
+
+
 def _enrich_trip_detail(detail: dict[str, Any], source: str) -> dict[str, Any]:
     detail["source"] = source
+    detail["revision"] = revision(detail)
     if detail.get("trip_cost") is None:
         dist = float(detail.get("distance_km") or 0.0)
         est_rate = fuelio.estimate_cost_per_km(vehicle_id=detail.get("vehicle_id") or 1) if dist > 0 else None
@@ -1242,9 +1249,9 @@ def api_trips_compare():
         if src not in _TRIP_SOURCES:
             return None
         d = fuelio.get_external_trip(int(rid)) if src != "bluelink" else store.get_journey_detail(int(rid))
-        return _enrich_trip_detail(d, src) if d else None
+        return _enrich_trip_detail(d, src) if d and d.get("source", "bluelink") == src else None
     da, db = load_one(a_spec), load_one(b_spec)
-    if not da or not db:
+    if not da or not db or (da["source"], da["id"]) == (db["source"], db["id"]):
         return jsonify({"error": "Select two valid trips (format source:id)."}), 400
     return jsonify({"a": da, "b": db})
 
@@ -1265,6 +1272,8 @@ def api_journey_update(journey_id: int):
             return jsonify({"error": str(exc)}), 404
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
+    if any(body.get(k) is not None and not isinstance(body[k], str) for k in ("label", "notes")):
+        return jsonify({"error": "Invalid trip text."}), 400
     hidden_val = bool(body["hidden"]) if "hidden" in body and body.get("hidden") is not None else None
     updated = store.update_journey_meta(
         journey_id,
@@ -1273,6 +1282,7 @@ def api_journey_update(journey_id: int):
         hidden=hidden_val,
         update_label=("label" in body),
         update_notes=("notes" in body),
+        expected_revision=body.get("revision"),
     )
     if not updated:
         return jsonify({"error": "Journey not found."}), 404
@@ -1285,6 +1295,7 @@ def api_trip_create():
     body = _json_dict()
     try:
         row = fuelio.save_external_trip(body, operation=g.operation)
+        row["revision"] = revision(row)
         return jsonify({"trip": row, "dashboard": _build_dashboard()}), 201
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
@@ -2069,7 +2080,8 @@ def api_update_settings():
     body = _json_dict()
     try:
         settings = store.update_settings(body)
-        poller.trigger_wake()
+        if any(k.endswith("_interval_s") or k == "auto_poll_enabled" for k in body):
+            poller.trigger_wake()
         return jsonify({"settings": settings, "dashboard": _build_dashboard()})
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
