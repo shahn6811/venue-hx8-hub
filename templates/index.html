@@ -2217,6 +2217,7 @@
         </div>
         <button id="closeRefuelModalBtn" type="button" class="btn btn-sm shrink-0">Close</button>
       </div>
+      <p class="fuel-private-note p-3 text-sm" role="status">Location, notes and receipt fields are hidden. Turn off Privacy Mode to review them.</p>
       <form id="refuelForm" class="p-5 pump-form text-xs">
         <input type="hidden" id="refuelEditId" />
         <input type="hidden" id="refuelIsDraft" value="0" />
@@ -2267,7 +2268,7 @@
           <div class="flex flex-wrap justify-between items-center gap-2">
             <div>
               <label for="refuelPhotoInput" class="font-semibold text-primary block">Receipt Photo / PDF</label>
-              <div class="text-[11px] text-muted">Pick once to attach — or scan fields with OCR</div>
+              <div class="text-[11px] text-muted">Attach on save or scan fields before saving</div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <input id="refuelPhotoInput" type="file" accept="image/*,.pdf" aria-label="Receipt photo or PDF" class="text-[11px]" />

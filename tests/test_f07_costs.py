@@ -14,6 +14,8 @@ def _wire_temp_app(tmp_path, monkeypatch):
     db_path = tmp_path / "f07.db"
     ts = TelemetryStore(db_path)
     fs = FuelioStore(db_path)
+    with fs._connect() as conn:
+        conn.execute("INSERT INTO vehicles(id,name) VALUES(2,'Second')")
     dm = DatabaseManager(db_path)
     vs = CarSuperAppStore(dm)
     monkeypatch.setattr(hub_app, "store", ts)

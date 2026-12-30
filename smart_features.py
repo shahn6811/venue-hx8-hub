@@ -47,6 +47,7 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 def _extract_amount(text: str) -> Optional[float]:
     patterns = [
+        r"(?:total|amount|paid|debited)\s*[:\-]?\s*(?:\u20b9|rs\.?|inr)?\s*([0-9][0-9,]*\.?[0-9]{0,2})",
         r"(?:₹|rs\.?|inr|amt\.?|amount|total|paid|debited(?:\s+by)?)\s*[:\-]?\s*([0-9][0-9,]*\.?[0-9]{0,2})",
         r"([0-9][0-9,]*\.[0-9]{2})\s*(?:rs\.?|inr|₹)",
     ]
@@ -112,6 +113,8 @@ def parse_receipt_text(raw_text: str) -> Dict[str, Any]:
             if 30.0 <= p <= 250.0:
                 price = round(p, 2)
 
+    if cost and price and liters and abs(cost - price * liters) > .01 + .005 * (price + liters):
+        price = None
     if cost and liters and not price:
         price = round(cost / liters, 2)
     elif cost and price and not liters and price > 0:
@@ -145,9 +148,12 @@ def parse_receipt_text(raw_text: str) -> Dict[str, Any]:
     day = _extract_date_str(text)
     m_time = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", text)
     event_time = None
-    if day:
-        hhmm = f"{int(m_time.group(1)):02d}:{int(m_time.group(2)):02d}" if m_time else datetime.now(IST).strftime("%H:%M")
-        event_time = f"{day} {hhmm}:00"
+    if day and m_time:
+        try:
+            datetime.strptime(day, "%Y-%m-%d")
+            event_time = f"{day} {int(m_time.group(1)):02d}:{m_time.group(2)}:00"
+        except ValueError:
+            pass
 
     hits = sum(1 for x in (cost, liters, price, station, fuel_type, event_time) if x)
     return {

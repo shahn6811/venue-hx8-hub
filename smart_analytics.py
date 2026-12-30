@@ -212,14 +212,16 @@ def compute_pump_brand_mileage(
         if last_full is not None and r.get("computed_kml") and r.get("cycle_distance_km") and r.get("cycle_liters"):
             ckm = float(r["cycle_distance_km"])
             cl = float(r["cycle_liters"])
-            ccost = float(r.get("cycle_cost_inr") if r.get("cycle_cost_inr") is not None else eff_cost)
+            ccost = r.get("cycle_cost_inr")
 
             involved_brands = {last_full["brand"]} | {p["brand"] for p in partials}
             if len(involved_brands) == 1:
                 tb = _brand_b(last_full["brand"])
                 tb["cycle_km"] += ckm
                 tb["cycle_l"] += cl
-                tb["cycle_spend"] += ccost
+                if ccost is not None:
+                    tb["cycle_spend"] += ccost
+                    tb["priced_km"] = tb.get("priced_km", 0) + ckm
                 tb["cycles_measured"] += 1
             else:
                 for b_name in involved_brands:
@@ -233,7 +235,9 @@ def compute_pump_brand_mileage(
                     tp = _pump_b(last_full["station"], last_full["brand"], last_full["fuel_type"])
                     tp["cycle_km"] += ckm
                     tp["cycle_l"] += cl
-                    tp["cycle_spend"] += ccost
+                    if ccost is not None:
+                        tp["cycle_spend"] += ccost
+                        tp["priced_km"] = tp.get("priced_km", 0) + ckm
                     tp["cycles_measured"] += 1
                 else:
                     for pk_st, pk_br, pk_ft in involved_pumps:
@@ -251,9 +255,7 @@ def compute_pump_brand_mileage(
             avg_price = round(sum(b["prices"]) / len(b["prices"]), 2) if b["prices"] else None
             avg_kml = round(b["cycle_km"] / b["cycle_l"], 2) if b["cycle_l"] > 0 else None
             cpk = (
-                round(b["cycle_spend"] / b["cycle_km"], 2)
-                if (b["cycle_km"] > 0 and b["cycle_spend"] > 0)
-                else (round(avg_price / avg_kml, 2) if (avg_price is not None and avg_kml and avg_kml > 0) else None)
+                round(b["cycle_spend"] / b["priced_km"], 2) if b.get("priced_km") else None
             )
             item = {
                 k: v for k, v in b.items()
@@ -401,21 +403,22 @@ def compute_smart_insights(
         b["spend"] += r.get("effective_cost_inr") or 0.0
         if r.get("price_per_l"):
             b["prices"].append(r["price_per_l"])
-        if r.get("computed_kml") and r.get("cycle_distance_km") and r.get("cycle_liters"):
+    for r in refuels:
+        grade = r.get("cycle_grade", r.get("fuel_type") or "Petrol")
+        if grade in grade_buckets and r.get("computed_kml") and r.get("cycle_distance_km") and r.get("cycle_liters"):
+            b = grade_buckets[grade]
             b["cycle_km"] += r["cycle_distance_km"]
             b["cycle_l"] += r["cycle_liters"]
-            b["cycle_spend"] += float(r.get("cycle_cost_inr") if r.get("cycle_cost_inr") is not None else (r.get("effective_cost_inr") or 0.0))
+            if r.get("cycle_cost_inr") is not None:
+                b["cycle_spend"] += r["cycle_cost_inr"]
+                b["priced_km"] = b.get("priced_km", 0) + r["cycle_distance_km"]
             b["eff_count"] += 1
 
     grade_comparison = []
     for g, b in grade_buckets.items():
         avg_price = round(sum(b["prices"]) / len(b["prices"]), 2) if b["prices"] else None
         avg_kml = round(b["cycle_km"] / b["cycle_l"], 2) if b["cycle_l"] > 0 else None
-        cost_per_km = (
-            round(b["cycle_spend"] / b["cycle_km"], 2)
-            if (b["cycle_km"] > 0 and b["cycle_spend"] > 0)
-            else (round(avg_price / avg_kml, 2) if (avg_price is not None and avg_kml and avg_kml > 0) else None)
-        )
+        cost_per_km = round(b["cycle_spend"] / b["priced_km"], 2) if b.get("priced_km") else None
         grade_comparison.append({
             "fuel_type": g,
             "fills": b["fills"],

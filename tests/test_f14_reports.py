@@ -15,6 +15,8 @@ def test_f14_ownership_value_validation_and_all_reports_render(tmp_path, monkeyp
     db_path = tmp_path / "f14.db"
     ts = TelemetryStore(db_path)
     fs = FuelioStore(db_path)
+    with fs._connect() as conn:
+        conn.execute("INSERT INTO vehicles(id,name) VALUES(2,'Second')")
     dm = DatabaseManager(db_path)
     vs = CarSuperAppStore(dm)
     monkeypatch.setattr(hub_app, "store", ts)

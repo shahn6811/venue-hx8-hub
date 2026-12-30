@@ -16,6 +16,8 @@ def _wire_temp_app(tmp_path, monkeypatch):
     db_path = tmp_path / "f06.db"
     ts = TelemetryStore(db_path)
     fs = FuelioStore(db_path)
+    with fs._connect() as conn:
+        conn.execute("INSERT INTO vehicles(id,name) VALUES(2,'Second')")
     dm = DatabaseManager(db_path)
     vs = CarSuperAppStore(dm)
     monkeypatch.setattr(hub_app, "store", ts)
@@ -90,7 +92,7 @@ def test_f06_edit_preserves_auto_pct_and_vehicle_id_and_validates_fields(tmp_pat
         json={
             "odometer_km": 2000,
             "event_time": "2026-12-26 11:00:00",
-            "liters_actual": 27.5,
+            "edit_revision": created["edit_revision"], "liters_actual": 27.5,
             "cost_inr": 2750.0,
         },
     )
@@ -130,7 +132,7 @@ def test_f06_partial_patch_preserves_omitted_fields_and_discount_guard(tmp_path,
     rid = r.get_json()["refuel"]["id"]
 
     # Partial PATCH updating notes only must keep every other field intact
-    rp = client.patch(f"/api/refuels/{rid}", json={"notes": "Updated note"})
+    rp = client.patch(f"/api/refuels/{rid}", json={"notes": "Updated note", "edit_revision": 0})
     assert rp.status_code == 200
     up = rp.get_json()["refuel"]
     assert up["notes"] == "Updated note"

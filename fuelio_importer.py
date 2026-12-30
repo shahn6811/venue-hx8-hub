@@ -81,6 +81,8 @@ def parse_fuelio_csv(csv_text: str) -> Dict[str, List[Dict[str, Any]]]:
             if current is not None:
                 sections[current] = buf_lines
             current = stripped.strip('"').replace("## ", "", 1).strip()
+            if current in sections:
+                raise ValueError("Repeated history section.")
             buf_lines = []
         elif current is not None:
             buf_lines.append(raw_line)
@@ -143,10 +145,15 @@ def parse_fuelio_csv(csv_text: str) -> Dict[str, List[Dict[str, Any]]]:
             "guid": row.get("guid") or None,
         })
 
-    for row in read_section("Log"):
+    for index, row in enumerate(read_section("Log"), 1):
+        if _f(row.get("Odo (km)")) is None:
+            raise ValueError(f"Invalid odometer in fill {index}.")
+        for field in ("Fuel (l)", "Price", "VolumePrice", "ExcludeDistance"):
+            if row.get(field) and (_f(row[field]) is None or _f(row[field]) < 0):
+                raise ValueError(f"Invalid amount in fill {index}.")
         date_str = row.get("Date") or ""
         if not date_str:
-            continue
+            raise ValueError(f"Missing date in fill {index}.")
         if len(date_str) == 16:
             date_str += ":00"
         notes = (row.get("Notes") or "").replace("\u2060", "").strip()

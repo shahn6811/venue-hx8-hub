@@ -159,7 +159,11 @@ def test_receipt_replay_does_not_duplicate_file_or_refuel(sandbox, monkeypatch):
             assert result.status_code in (200,201)
             assert bool(result.headers.get("X-Idempotent-Replay")) == bool(attempt)
         path = "/api/refuels/" + str(result.get_json()["refuel"]["id"])
+        body["edit_revision"] = str(result.get_json()["refuel"]["edit_revision"])
         if method == "PATCH":
+            # Exercise replay on a real draft state, not a confirmed manual fill.
+            with sandbox.connect() as conn:
+                conn.execute("UPDATE refuel_events SET status='draft',source='auto' WHERE id=?", (result.get_json()["refuel"]["id"],))
             path += "/confirm"
     with sandbox.connect() as conn:
         assert conn.execute("SELECT count(*) FROM refuel_events").fetchone()[0] == 1

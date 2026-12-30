@@ -566,7 +566,7 @@ def test_v33_api_confirm_multipart_vehicle_edit_and_purge():
         resp = client.post(
             f"/api/refuels/{draft_id}/confirm",
             data={
-                "odometer_km": "3500.1", "liters_actual": "25.0", "cost_inr": "2550",
+                "edit_revision": "0", "odometer_km": "3500.1", "liters_actual": "25.0", "cost_inr": "2550",
                 "fuel_type": "95 E20", "full_tank": "1",
                 "file": (io.BytesIO(png_bytes), "receipt.png"),
             },
