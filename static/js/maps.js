@@ -549,7 +549,8 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady, re
       let stopStartIdx = -1;
       let stopPins = 0;
       for (let i = 0; i < pts.length && stopPins < 12; i++) {
-        const isStopped = Number(pts[i].gps_speed_kmh ?? 99) < 2;
+        const rawSpd = pts[i].gps_speed_kmh;
+        const isStopped = rawSpd !== null && rawSpd !== undefined && rawSpd !== "" && Number.isFinite(Number(rawSpd)) && Number(rawSpd) < 2;
         if (isStopped && stopStartIdx === -1) {
           stopStartIdx = i;
         } else if ((!isStopped || i === pts.length - 1) && stopStartIdx !== -1) {

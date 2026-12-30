@@ -149,7 +149,8 @@ function renderCorridors(data) {
     host.innerHTML = `<div class="text-xs text-muted">Repeat a GPS route ≥ 5 km twice to auto-cluster corridor mileage, duration &amp; Fuel + Toll cost.</div>`;
     return;
   }
-  host.innerHTML = `<div class="overflow-x-auto"><table class="data-table data-table-compact"><thead><tr><th>Corridor</th><th class="num">Trips</th><th class="num">Avg km</th><th class="num">Avg Time</th><th class="num">Avg km/L</th><th class="num">Fuel + Toll</th></tr></thead><tbody>${
+  const isImp = state.unit === "imperial";
+  host.innerHTML = `<div class="overflow-x-auto"><table class="data-table data-table-compact"><thead><tr><th>Corridor</th><th class="num">Trips</th><th class="num">${isImp ? "Avg mi" : "Avg km"}</th><th class="num">Avg Time</th><th class="num">${isImp ? "Avg mpg" : "Avg km/L"}</th><th class="num">Fuel + Toll</th></tr></thead><tbody>${
     rows.map((r) => `<tr>
       <td class="font-medium text-primary">${esc(priv ? "Repeat Corridor" : r.label)}</td>
       <td class="num tabular-nums">${r.trips}×</td>
