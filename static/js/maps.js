@@ -13,6 +13,73 @@ let lastFuelSig = "";
 
 let routeVersion = 0;
 export const onlineMaps = () => !isPrivacyMode() && state.data?.feature_flags?.external_location === true;
+export function recenterMap(key) {
+  refitMap(key);
+}
+function isValidCoord(lat, lon) {
+  return Number.isFinite(Number(lat)) && Number.isFinite(Number(lon)) &&
+    Math.abs(Number(lat)) <= 90 && Math.abs(Number(lon)) <= 180 &&
+    !(Math.abs(Number(lat)) < 1e-6 && Math.abs(Number(lon)) < 1e-6);
+}
+function approxMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLon = (lon2 - lon1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function attachThemedTiles(map, el) {
+  if (!onlineMaps()) {
+    el.classList.remove("themed-tiles");
+    map.attributionControl.addAttribution("Local view · online maps off");
+    return;
+  }
+  const useCarto = state.data?.feature_flags?.geo_resilience === true;
+  if (useCarto) {
+    const isLight = document.documentElement.dataset.theme === "light";
+    const variant = isLight ? "light_all" : "dark_all";
+    // CartoDB serves native dark_all/light_all raster tiles — never double-invert with CSS --tile-filter
+    el.classList.remove("themed-tiles");
+    const cartoLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/${variant}/{z}/{x}/{y}{r}.png`, {
+      maxZoom: 19,
+      subdomains: "abcd",
+      attribution: "© OpenStreetMap contributors © CARTO",
+    }).addTo(map);
+    let cartoErrs = 0;
+    let fellBack = false;
+    cartoLayer.on("tileerror", () => {
+      if (fellBack) return;
+      cartoErrs += 1;
+      if (cartoErrs >= 3) {
+        fellBack = true;
+        map.removeLayer(cartoLayer);
+        el.classList.add("themed-tiles");
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 18,
+          attribution: "© OpenStreetMap contributors",
+        }).addTo(map);
+      }
+    });
+  } else {
+    el.classList.add("themed-tiles");
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18,
+      attribution: "© OpenStreetMap contributors",
+    }).addTo(map);
+  }
+}
+export function renderHomePreviewMap(elId, lat, lon) {
+  if (typeof L === "undefined") return null;
+  const el = document.getElementById(elId);
+  if (!el) return null;
+  el.textContent = "";
+  const map = L.map(elId, { attributionControl: true }).setView([lat, lon], 16);
+  attachThemedTiles(map, el);
+  L.circle([lat, lon], { radius: 250, color: "#4f46e5" }).addTo(map);
+  L.marker([lat, lon]).addTo(map);
+  return map;
+}
 function refitMap(key) {
   const map = maps[key];
   if (!map) return;
@@ -57,36 +124,7 @@ export function ensureMap(key, elId) {
   if (!maps[key]) {
     el.textContent = "";
     maps[key] = L.map(elId, { attributionControl: true }).setView([22.5, 78.9], 5);
-    if (onlineMaps()) {
-      const useCarto = state.data?.feature_flags?.geo_resilience === true;
-      if (useCarto) {
-        const isLight = document.documentElement.dataset.theme === "light";
-        const variant = isLight ? "light_all" : "dark_all";
-        const cartoLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/${variant}/{z}/{x}/{y}{r}.png`, {
-          maxZoom: 19,
-          subdomains: "abcd",
-          attribution: "© OpenStreetMap contributors © CARTO",
-        }).addTo(maps[key]);
-        let cartoErrs = 0;
-        let fellBack = false;
-        cartoLayer.on("tileerror", () => {
-          if (fellBack) return;
-          cartoErrs += 1;
-          if (cartoErrs >= 3 && maps[key]) {
-            fellBack = true;
-            maps[key].removeLayer(cartoLayer);
-            L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-              maxZoom: 18,
-              attribution: "© OpenStreetMap contributors",
-            }).addTo(maps[key]);
-          }
-        });
-      } else {
-        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          maxZoom: 18, attribution: "© OpenStreetMap contributors",
-        }).addTo(maps[key]);
-      }
-    } else maps[key].attributionControl.addAttribution("Local view · online maps off");
+    attachThemedTiles(maps[key], el);
     layers[key] = L.layerGroup().addTo(maps[key]);
     if (typeof ResizeObserver !== "undefined") {
       let wasHidden = el.offsetWidth === 0 || el.offsetHeight === 0;
@@ -139,81 +177,108 @@ export function overviewSegments(points) {
   return segments;
 }
 
-export function renderOverviewMap(points) {
+export function renderOverviewMap(points, opts = {}) {
+  const key = opts.mapKey || "overview";
+  const elId = opts.elId || "overviewMap";
   const metaEl = document.getElementById("miniMapMeta");
   const overlay = document.getElementById("overviewMapOverlay");
   const ovTitle = document.getElementById("overviewMapOverlayTitle");
   const ovSub = document.getElementById("overviewMapOverlaySub");
   const ovBtn = document.getElementById("overviewEnableMapsBtn");
+  const validPts = (points || []).filter((p) => isValidCoord(p?.lat, p?.lon));
   if (isPrivacyMode()) {
-    lastOverviewSig = "";
-  lastFuelSig = "";
-    layers.overview?.clearLayers();
-    if (metaEl) metaEl.textContent = "GPS masked";
-    if (overlay) {
-      overlay.classList.remove("hidden");
-      if (ovTitle) ovTitle.textContent = "Location hidden";
-      if (ovSub) ovSub.textContent = "Turn off Privacy Mode to view GPS history.";
-      if (ovBtn) ovBtn.classList.add("hidden");
+    if (key === "overview") lastOverviewSig = "";
+    layers[key]?.clearLayers();
+    if (key === "overview") {
+      if (metaEl) metaEl.textContent = "GPS masked";
+      if (overlay) {
+        overlay.classList.remove("hidden");
+        if (ovTitle) ovTitle.textContent = "Location hidden";
+        if (ovSub) ovSub.textContent = "Turn off Privacy Mode to view GPS history.";
+        if (ovBtn) ovBtn.classList.add("hidden");
+      }
     }
     return;
   }
   if (!onlineMaps()) {
-    lastOverviewSig = "";
-  lastFuelSig = "";
-    layers.overview?.clearLayers();
-    if (metaEl) metaEl.textContent = points?.length ? "Maps off" : "Awaiting GPS";
-    if (overlay) {
-      overlay.classList.remove("hidden");
-      if (ovTitle) ovTitle.textContent = "Online maps are off";
-      if (ovSub) ovSub.textContent = "Privacy default — enable in Feature Flags to load street tiles.";
-      if (ovBtn) ovBtn.classList.remove("hidden");
+    if (key === "overview") lastOverviewSig = "";
+    layers[key]?.clearLayers();
+    if (key === "overview") {
+      if (metaEl) metaEl.textContent = validPts.length ? "Maps off" : "Awaiting GPS";
+      if (overlay) {
+        overlay.classList.remove("hidden");
+        if (ovTitle) ovTitle.textContent = "Online maps are off";
+        if (ovSub) ovSub.textContent = "Privacy default — enable in Feature Flags to load street tiles.";
+        if (ovBtn) ovBtn.classList.remove("hidden");
+      }
     }
     return;
   }
-  if (!points || !points.length) {
-    lastOverviewSig = "";
-  lastFuelSig = "";
-    layers.overview?.clearLayers();
-    if (metaEl) metaEl.textContent = "Awaiting GPS";
-    if (overlay) {
-      overlay.classList.remove("hidden");
-      if (ovTitle) ovTitle.textContent = "No GPS points yet";
-      if (ovSub) ovSub.textContent = "Map will populate after the next dated vehicle location fix.";
-      if (ovBtn) ovBtn.classList.add("hidden");
+  if (!validPts.length) {
+    if (key === "overview") lastOverviewSig = "";
+    layers[key]?.clearLayers();
+    if (key === "overview") {
+      if (metaEl) metaEl.textContent = "Awaiting GPS";
+      if (overlay) {
+        overlay.classList.remove("hidden");
+        if (ovTitle) ovTitle.textContent = "No GPS points yet";
+        if (ovSub) ovSub.textContent = "Map will populate after the next dated vehicle location fix.";
+        if (ovBtn) ovBtn.classList.add("hidden");
+      }
     }
     return;
   }
-  overlay?.classList.add("hidden");
-  const map = ensureMap("overview", "overviewMap");
+  if (key === "overview") overlay?.classList.add("hidden");
+  const map = ensureMap(key, elId);
   if (!map) return;
-  const layer = layers.overview;
-  const last = points[points.length - 1];
-  const sig = JSON.stringify(points.map(p=>[p.location_time,p.lat,p.lon,p.journey_id,p.point_source]));
-  const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "Unknown source";
-  if (metaEl) metaEl.textContent = `${source} · ${relativeAge(last.location_time)}`;
-  if (sig === lastOverviewSig) return;
-  lastOverviewSig = sig;
+  const layer = layers[key];
+  const last = validPts[validPts.length - 1];
+  const sig = `${document.documentElement.dataset.theme}|${JSON.stringify(validPts.map((p) => [p.location_time, p.lat, p.lon, p.journey_id, p.point_source]))}`;
+  const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "GPS";
+  const lastMs = parseIstMs(last.location_time);
+  const isStale = !Number.isFinite(lastMs) || Date.now() - lastMs > 1800000;
+  if (key === "overview" && metaEl) {
+    metaEl.textContent = `${source} · ${relativeAge(last.location_time)}${isStale ? " · stale" : ""}`;
+  }
+  if (key === "overview" && sig === lastOverviewSig) return;
+  if (key === "overview") lastOverviewSig = sig;
   layer.clearLayers();
-  const lls = points.map((p) => [p.lat, p.lon]);
-  for (const segment of overviewSegments(points)) {
+  const lls = validPts.map((p) => [Number(p.lat), Number(p.lon)]);
+  let prevDwell = null;
+  for (const segment of overviewSegments(validPts)) {
     if (segment.length > 1) {
-      L.polyline(segment.map(p=>[p.lat,p.lon]), {color:"#6366f1",weight:3.5,opacity:0.9}).addTo(layer);
+      L.polyline(segment.map((p) => [Number(p.lat), Number(p.lon)]), { color: "#6366f1", weight: 3.5, opacity: 0.9 }).addTo(layer);
     } else if (segment[0] !== last) {
       const p = segment[0];
-      L.circleMarker([p.lat,p.lon], {radius:3,color:"#6366f1"}).bindPopup(esc(p.location_time)).addTo(layer);
+      // Collapse consecutive parked dwell points within 25 m
+      if (prevDwell && approxMeters(Number(prevDwell.lat), Number(prevDwell.lon), Number(p.lat), Number(p.lon)) < 25) continue;
+      prevDwell = p;
+      L.circleMarker([Number(p.lat), Number(p.lon)], { radius: 3.5, color: "#94a3b8", fillColor: "#6366f1", fillOpacity: 0.7 })
+        .bindPopup(`Dwell · ${esc(p.location_time || "unknown")} IST`).addTo(layer);
     }
   }
-  L.circleMarker([last.lat, last.lon], { radius: 6.5, color: "#fff", weight: 2, fillColor: "#10b981", fillOpacity: 1 })
-    .bindPopup(`${source} GPS: ${esc(last.location_time)}`).addTo(layer);
+  const latStr = Number(last.lat).toFixed(5);
+  const lonStr = Number(last.lon).toFixed(5);
+  const walkUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${latStr},${lonStr}`)}&travelmode=walking`;
+  const popupHtml = `<div style="min-width:170px;font-size:12px;line-height:1.45">
+    <strong>${esc(source)} GPS${isStale ? " · Stale" : ""}</strong><br/>
+    <span>${esc(last.location_time || "Unknown time")} IST (${esc(relativeAge(last.location_time))})</span><br/>
+    <span style="font-variant-numeric:tabular-nums;opacity:0.8">${esc(latStr)}, ${esc(lonStr)}</span>
+    <div style="display:flex;gap:8px;margin-top:6px">
+      <a href="${esc(walkUrl)}" target="_blank" rel="noopener noreferrer" style="color:#4f46e5;font-weight:600">Walk →</a>
+      <button type="button" data-copy-coords="${esc(`${latStr}, ${lonStr}`)}" style="border:0;background:transparent;color:#4f46e5;font-weight:600;cursor:pointer;padding:0">Copy</button>
+    </div>
+  </div>`;
+  L.circleMarker([Number(last.lat), Number(last.lon)], { radius: 6.5, color: "#fff", weight: 2, fillColor: isStale ? "#f59e0b" : "#10b981", fillOpacity: 1 })
+    .bindPopup(popupHtml).addTo(layer);
   if (lls.length >= 2) {
-    lastViews.overview = { bounds: lls, options: { padding: [22, 22], maxZoom: 15, animate: false } };
-    map.fitBounds(lls, lastViews.overview.options);
+    lastViews[key] = { bounds: lls, options: { padding: [22, 22], maxZoom: 15, animate: false } };
+    map.fitBounds(lls, lastViews[key].options);
   } else {
-    lastViews.overview = { center: [last.lat, last.lon], zoom: 13 };
-    map.setView([last.lat, last.lon], 13, { animate: false });
+    lastViews[key] = { center: [Number(last.lat), Number(last.lon)], zoom: 14 };
+    map.setView([Number(last.lat), Number(last.lon)], 14, { animate: false });
   }
-  invalidateMap("overview");
+  invalidateMap(key);
 }
 
 export function renderFuelMap(refuels) {

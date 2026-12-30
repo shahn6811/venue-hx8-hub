@@ -52,9 +52,11 @@ export function renderLineChart(key, canvasId, labels, datasets, dualAxis = fals
   const pal = getChartPalette();
   const yUnit = axisUnits?.y || "";
   const y1Unit = axisUnits?.y1 || "";
+  const fmtUnit = (v, unit) => (unit.startsWith("₹") ? `₹${v}${unit.slice(1)}` : `${v}${unit}`);
+  const xMaxTicks = window.innerWidth < 540 ? 5 : 8;
   const scales = {
     x: {
-      ticks: { color: pal.muted, maxTicksLimit: 8, font: { size: 10.5 } },
+      ticks: { color: pal.muted, maxTicksLimit: xMaxTicks, font: { size: 10.5 } },
       grid: { color: pal.grid, drawTicks: false },
       border: { display: false },
     },
@@ -63,7 +65,7 @@ export function renderLineChart(key, canvasId, labels, datasets, dualAxis = fals
         color: pal.muted,
         font: { size: 10.5 },
         padding: 6,
-        callback: yUnit ? (v) => (yUnit.startsWith("₹") ? `₹${v}${yUnit.slice(1)}` : `${v}${yUnit}`) : undefined,
+        callback: yUnit ? (v) => fmtUnit(v, yUnit) : undefined,
       },
       grid: { color: pal.grid, drawTicks: false },
       border: { display: false },
@@ -73,15 +75,25 @@ export function renderLineChart(key, canvasId, labels, datasets, dualAxis = fals
     scales.y1 = {
       position: "right",
       ticks: {
-        color: pal.accent,
+        color: pal.accentText || pal.accent,
         font: { size: 10.5 },
         padding: 6,
-        callback: y1Unit ? (v) => `${v}${y1Unit}` : undefined,
+        callback: y1Unit ? (v) => fmtUnit(v, y1Unit) : undefined,
       },
       grid: { drawOnChartArea: false, drawTicks: false },
       border: { display: false },
     };
   }
+  const tooltip = makeTooltipOptions(pal);
+  tooltip.callbacks = {
+    label: (ctx) => {
+      const raw = ctx.parsed?.y;
+      const val = Number.isFinite(raw) ? raw : "—";
+      const unit = ctx.dataset?.yAxisID === "y1" ? y1Unit : yUnit;
+      const txt = unit && Number.isFinite(raw) ? fmtUnit(raw, unit) : String(val);
+      return ` ${ctx.dataset?.label || ""}: ${txt}`;
+    },
+  };
   upsertChart(key, canvasId, {
     type: "line",
     data: { labels, datasets },
@@ -93,7 +105,7 @@ export function renderLineChart(key, canvasId, labels, datasets, dualAxis = fals
       elements: { line: { borderWidth: 2 }, point: { hoverRadius: 5, hitRadius: 10 } },
       plugins: {
         legend: { display: datasets.length > 1, position: "top", align: "end", labels: { color: pal.text, font: { size: 11 }, usePointStyle: true, boxWidth: 7, boxHeight: 7 } },
-        tooltip: makeTooltipOptions(pal),
+        tooltip,
       },
       scales,
     },
@@ -127,7 +139,7 @@ export function renderBarChart(key, canvasId, labels, datasets, stacked = false,
     scales.y1 = {
       position: "right",
       ticks: {
-        color: pal.ok,
+        color: pal.okText || pal.ok,
         font: { size: 10.5 },
         padding: 6,
         callback: y1Unit ? (v) => `${v}${y1Unit}` : undefined,
