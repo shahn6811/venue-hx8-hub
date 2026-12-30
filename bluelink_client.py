@@ -142,10 +142,10 @@ def _format_location_time(loc_dt: Any) -> Optional[str]:
                 return None
         else:
             return None
-        if dt.year <= 2001 or dt.astimezone(IST) > datetime.now(IST) + timedelta(minutes=5):
-            return None
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=IST)
+        if dt.year <= 2001 or dt.astimezone(IST) > datetime.now(IST) + timedelta(minutes=5):
+            return None
         return dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S")
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
