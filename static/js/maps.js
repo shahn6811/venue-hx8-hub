@@ -422,7 +422,10 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
   stopPlayback();
   const version = ++routeVersion;
   const map = ensureMap("journey", "journeyMap");
-  if (!map) return [];
+  if (!map) {
+    document.querySelector("#journeyMap .no-gps-overlay")?.remove();
+    return [];
+  }
   const layer = layers.journey;
   layer.clearLayers();
   playbackMarker = null;
@@ -435,17 +438,15 @@ export async function renderJourneyPlaybackMap(id, source, pts, onRouteReady) {
       if (!notice) {
         notice = document.createElement("div");
         notice.className = "no-gps-overlay";
-        notice.style.cssText =
-          "position:absolute;inset:0;z-index:500;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1.25rem;background:rgba(9,11,16,0.78);backdrop-filter:blur(4px);color:#f3f5f8;border-radius:10px;pointer-events:none;";
         el.appendChild(notice);
       }
       const noGpsDesc = source === "bluelink"
         ? "Hyundai India CCU pushed odometer telemetry without GPS for this trip. Only recorded vehicle positions are shown."
         : "No start/end coordinates were entered for this manual or imported trip.";
       notice.innerHTML =
-        `<div style="margin-bottom:8px;opacity:0.85">${icon("pin", 22)}</div>` +
-        '<div style="font-size:13px;font-weight:600">No GPS Breadcrumbs Recorded</div>' +
-        `<div style="font-size:11.5px;opacity:0.78;max-width:260px;margin-top:4px;line-height:1.45">${noGpsDesc}</div>`;
+        `<div class="no-gps-ico">${icon("pin", 22)}</div>` +
+        '<div class="no-gps-title">No GPS Breadcrumbs Recorded</div>' +
+        `<div class="no-gps-desc">${esc(noGpsDesc)}</div>`;
     }
     setTimeout(() => map.invalidateSize(), 120);
     return [];
@@ -520,12 +521,13 @@ export function formatPlaybackLabel(routePoints, idx, snaps, metaPts = null) {
   return `Point ${i + 1} / ${routePoints.length}`;
 }
 
-export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps, metaPts = null) {
+export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps, metaPts = null, speedMul = 1, onStep = null) {
   if (playbackTimer) {
     stopPlayback();
     return;
   }
   if (!routePoints || routePoints.length < 2) return;
+  const mul = Math.max(0.5, Number(speedMul) || 1);
   btnEl.textContent = "Pause";
   let idx = Number(sliderEl.value) || 0;
   if (idx >= routePoints.length - 1) idx = 0;
@@ -535,17 +537,19 @@ export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps, met
   const span = hasTimes ? times[times.length - 1] - start : NaN;
   if (Number.isFinite(start) && Number.isFinite(span) && span > 0) {
     const clock = performance.now();
-    const duration = Math.max(5000, Math.min(60000, span / 60));
+    const duration = Math.max(2000, Math.min(60000, span / 60) / mul);
     playbackTimer = setInterval(() => {
       const elapsed = Math.min(1, (performance.now() - clock) / duration);
       while (idx + 1 < times.length && times[idx + 1] <= start + elapsed * span) idx += 1;
       sliderEl.value = idx;
       setPlaybackIndex(routePoints, idx);
       labelEl.textContent = formatPlaybackLabel(routePoints, idx, snaps, metaPts);
+      if (typeof onStep === "function") onStep(idx);
       if (elapsed === 1) stopPlayback();
     }, 100);
     return;
   }
+  const stepMs = Math.max(20, Math.round(80 / mul));
   playbackTimer = setInterval(() => {
     idx += 1;
     if (idx >= routePoints.length) {
@@ -555,5 +559,6 @@ export function togglePlayback(routePoints, sliderEl, labelEl, btnEl, snaps, met
     sliderEl.value = idx;
     setPlaybackIndex(routePoints, idx);
     labelEl.textContent = formatPlaybackLabel(routePoints, idx, snaps, metaPts);
-  }, 80);
+    if (typeof onStep === "function") onStep(idx);
+  }, stepMs);
 }
