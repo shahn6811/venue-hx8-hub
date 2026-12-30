@@ -19,7 +19,7 @@ export function applyTheme(mode) {
   document.documentElement.setAttribute("data-theme", resolved);
   document.documentElement.classList.toggle("dark", resolved === "dark");
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", resolved === "dark" ? "#090b10" : "#f6f7f9");
+  if (meta) meta.setAttribute("content", resolved === "dark" ? "#07090e" : "#f2f4f8");
   const label = document.getElementById("themeLabel");
   if (label) label.textContent = mode === "system" ? "Auto" : resolved === "light" ? "Light" : "Dark";
   const btnIcon = document.getElementById("themeIcon");
@@ -41,7 +41,7 @@ export function getChartPalette() {
   const light = document.documentElement.getAttribute("data-theme") === "light";
   return {
     text: light ? "#334155" : "#bcc5d3",
-    muted: light ? "#64748b" : "#7c8798",
+    muted: light ? "#475569" : "#8a95a8",
     grid: light ? "rgba(15, 23, 42, 0.06)" : "rgba(255, 255, 255, 0.06)",
     border: light ? "#ffffff" : "#11141c",
     accent: light ? "#4f46e5" : "#6366f1",

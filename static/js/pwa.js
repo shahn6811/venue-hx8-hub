@@ -65,27 +65,32 @@ export function initPWA(onSyncComplete) {
   });
   const form = document.getElementById("savePack");
   const message = document.getElementById("packStatus");
-  form.onsubmit = async event => {
-    event.preventDefault();
-    const pass = form.elements.pass;
-    if (isPrivacyMode() || !navigator.onLine) {
-      message.textContent = "Connect and leave privacy mode to save a copy.";
-      pass.value = "";
-      return;
-    }
-    const button = form.querySelector("button");
-    button.disabled = true;
-    message.textContent = "Protecting this device copy…";
-    try {
-      await savePack(state.data,pass.value,()=>state.data);
-      message.textContent = "Copy saved for 24 hours. Open the offline screen to unlock.";
-    } catch { message.textContent = "Copy unavailable. Verify access, storage and connection."; }
-    finally { pass.value = ""; button.disabled = false; }
-  };
-  document.getElementById("forgetPack").onclick = async () => {
-    await forgetPack();
-    message.textContent = "Device copy removed.";
-  };
+  if (form && message) {
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const pass = form.elements.pass;
+      if (isPrivacyMode() || !navigator.onLine) {
+        message.textContent = "Connect and leave privacy mode to save a copy.";
+        pass.value = "";
+        return;
+      }
+      const button = form.querySelector("button");
+      if (button) button.disabled = true;
+      message.textContent = "Protecting this device copy…";
+      try {
+        await savePack(state.data,pass.value,()=>state.data);
+        message.textContent = "Copy saved for 24 hours. Open the offline screen to unlock.";
+      } catch { message.textContent = "Copy unavailable. Verify access, storage and connection."; }
+      finally { pass.value = ""; if (button) button.disabled = false; }
+    };
+  }
+  const forgetBtn = document.getElementById("forgetPack");
+  if (forgetBtn) {
+    forgetBtn.onclick = async () => {
+      await forgetPack();
+      if (message) message.textContent = "Device copy removed.";
+    };
+  }
 
   const badge = document.getElementById("offlineBadge");
   let timer, busy = false, dirty = false, auth = false;

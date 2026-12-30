@@ -12,7 +12,7 @@ def test_f19_manifest_and_service_worker_hygiene():
     assert "fuelio" not in raw.lower()
     mj = rm.get_json()
     assert mj["display"] == "standalone"
-    assert mj["background_color"] == "#090b10"
+    assert mj["background_color"] == "#07090e"
     assert len(mj["icons"]) >= 3
     assert len(mj["shortcuts"]) >= 3
 

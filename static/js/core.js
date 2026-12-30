@@ -110,19 +110,19 @@ export function showBanner(msg, type = "info") {
   const el = $("statusBanner");
   if (!el) return;
   const map = {
-    info: "badge-accent",
-    success: "badge-ok",
-    warning: "badge-warn",
-    danger: "badge-danger",
+    info: "banner-info",
+    success: "banner-ok",
+    warning: "banner-warn",
+    danger: "banner-danger",
   };
-  el.className = `card px-4 py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm ${map[type] || map.info}`;
-  el.style.display = "flex";
+  el.className = `card status-banner px-4 py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm ${map[type] || map.info}`;
+  el.classList.remove("hidden");
   $("statusBannerText").textContent = msg;
 }
 
 export function hideBanner() {
   const el = $("statusBanner");
-  if (el) el.style.display = "none";
+  if (el) el.classList.add("hidden");
 }
 
 export function statusTile(label, value, ok = true, sub = "") {
