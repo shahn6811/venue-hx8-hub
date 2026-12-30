@@ -508,3 +508,28 @@ def test_upgrades_1_3_5_live_phone_only_and_geofence_naming(tmp_path, monkeypatc
     c.post("/api/features", json={"flags": {"hybrid_gps": True}})
     dash_on = c.get("/api/dashboard").get_json()
     assert dash_on["live_phone_trip"]["trip"] == "gps_live_only_01"
+
+
+def test_commute_clusters_baseline_and_skip_gaps(tmp_path, monkeypatch):
+    _wire_temp_app(tmp_path, monkeypatch)
+    sample = [
+        {"start_lat": 19.0760, "start_lon": 72.8777, "end_lat": 19.1100, "end_lon": 72.8900,
+         "start_name": "Home", "end_name": "Office", "distance_km": 4.2, "duration_min": 20.0,
+         "trip_avg_kml": 12.0, "status": "completed", "quality": "phone_fused"},
+        {"start_lat": 19.0765, "start_lon": 72.8780, "end_lat": 19.1104, "end_lon": 72.8902,
+         "start_name": "Home", "end_name": "Office", "distance_km": 4.3, "duration_min": 30.0,
+         "trip_avg_kml": 10.0, "status": "completed", "quality": "verified"},
+        {"start_lat": 19.0760, "start_lon": 72.8777, "end_lat": 19.1100, "end_lon": 72.8900,
+         "distance_km": 4.0, "duration_min": None, "status": "recovered", "quality": "recovered"},
+        {"start_lat": 18.5000, "start_lon": 73.8500, "end_lat": 18.6000, "end_lon": 73.9000,
+         "distance_km": 15.0, "duration_min": 40.0, "status": "completed", "quality": "verified"},
+    ]
+    hub_app._attach_commute_clusters(sample)
+    assert sample[0]["cluster_count"] == 2
+    assert sample[0]["cluster_label"] == "Home → Office"
+    assert sample[0]["cluster_avg_min"] == 25.0
+    assert sample[0]["cluster_delta_min"] == -5
+    assert sample[1]["cluster_delta_min"] == 5
+    assert sample[0]["cluster_best_kml"] == 12.0
+    assert "cluster_id" not in sample[2]  # gap excluded
+    assert "cluster_id" not in sample[3]  # singleton excluded

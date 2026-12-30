@@ -3549,3 +3549,39 @@ dialog.shell-dialog .btn { min-height: 40px; }
 @media (max-width: 640px) {
   #fuelSearchInput, #fuelCsvExportLink, #fuelCsvFilteredBtn { min-height:44px; }
 }
+
+/* Trip Upgrades #2, #4, #6: minor gap dim, inline Work/Private chip, speed legend */
+.trip-card-shell { position: relative; }
+.trip-card.is-minor-gap { opacity: 0.68; }
+.trip-card.is-minor-gap:hover { opacity: 0.96; }
+.trip-quick-cat {
+  position: absolute;
+  right: 10px;
+  bottom: 9px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-solid);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.trip-quick-cat.is-work {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.trip-quick-cat:hover { border-color: var(--accent); color: var(--text-primary); }
+.trip-speed-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.trip-speed-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.trip-speed-legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; }
+.trip-speed-legend i.is-stop { width: 7px; height: 7px; border-radius: 999px; border: 1px solid #fff; }
