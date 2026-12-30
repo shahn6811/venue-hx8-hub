@@ -4134,7 +4134,21 @@ async function triggerPoll(force = false, refreshMaint = false) {
 }
 
 function wireEvents() {
-  // Sidebar collapse / narrow-screen expand toggle
+  // Sidebar collapse / narrow-screen expand toggle + drag-resize
+  const SIDEBAR_DEFAULT_W = 260;
+  const SIDEBAR_MIN_W = 200;
+  const SIDEBAR_MAX_W = 420;
+  const applySidebarWidth = (px, persist = false) => {
+    const w = Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, Math.round(Number(px) || SIDEBAR_DEFAULT_W)));
+    document.documentElement.style.setProperty("--sidebar-w", `${w}px`);
+    $("sidebarResizer")?.setAttribute("aria-valuenow", String(w));
+    if (persist) {
+      try { localStorage.setItem("venue_sidebar_w", String(w)); } catch {}
+    }
+    return w;
+  };
+  const savedW = Number(localStorage.getItem("venue_sidebar_w") || 0);
+  if (savedW >= SIDEBAR_MIN_W && savedW <= SIDEBAR_MAX_W) applySidebarWidth(savedW, false);
   const syncSidebarBtn = () => {
     const nav = $("sideNav"), btn = $("sidebarCollapseBtn");
     if (!nav || !btn) return;
@@ -4143,11 +4157,56 @@ function wireEvents() {
     btn.title = isCollapsed ? "Expand sidebar" : "Collapse sidebar";
     btn.setAttribute("aria-label", btn.title);
     btn.setAttribute("aria-expanded", String(!isCollapsed));
+    $("sidebarResizer")?.classList.toggle("is-hidden", isNarrow || nav.classList.contains("collapsed"));
   };
   if (localStorage.getItem("venue_sidebar_collapsed") === "1" && window.innerWidth > 1120) {
     $("sideNav")?.classList.add("collapsed");
   }
   syncSidebarBtn();
+  const resizer = $("sidebarResizer");
+  if (resizer) {
+    let dragging = false;
+    resizer.addEventListener("pointerdown", (e) => {
+      if (window.innerWidth <= 1120 || $("sideNav")?.classList.contains("collapsed")) return;
+      dragging = true;
+      document.body.classList.add("sidebar-resizing");
+      try { resizer.setPointerCapture(e.pointerId); } catch {}
+      e.preventDefault();
+    });
+    resizer.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      applySidebarWidth(e.clientX, false);
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      document.body.classList.remove("sidebar-resizing");
+      try { resizer.releasePointerCapture(e.pointerId); } catch {}
+      const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-w")) || SIDEBAR_DEFAULT_W;
+      applySidebarWidth(cur, true);
+      ["overview", "fuel", "stations", "journey"].forEach((k) => invalidateMap(k));
+    };
+    resizer.addEventListener("pointerup", endDrag);
+    resizer.addEventListener("pointercancel", endDrag);
+    resizer.addEventListener("dblclick", () => {
+      applySidebarWidth(SIDEBAR_DEFAULT_W, true);
+      ["overview", "fuel", "stations", "journey"].forEach((k) => invalidateMap(k));
+    });
+    resizer.addEventListener("keydown", (e) => {
+      if (window.innerWidth <= 1120 || $("sideNav")?.classList.contains("collapsed")) return;
+      const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-w")) || SIDEBAR_DEFAULT_W;
+      let next = null;
+      if (e.key === "ArrowLeft") next = cur - 16;
+      else if (e.key === "ArrowRight") next = cur + 16;
+      else if (e.key === "Home") next = SIDEBAR_MIN_W;
+      else if (e.key === "End") next = SIDEBAR_MAX_W;
+      if (next !== null) {
+        e.preventDefault();
+        applySidebarWidth(next, true);
+        ["overview", "fuel", "stations", "journey"].forEach((k) => invalidateMap(k));
+      }
+    });
+  }
   $("sidebarCollapseBtn")?.addEventListener("click", () => {
     const nav = $("sideNav");
     if (!nav) return;
