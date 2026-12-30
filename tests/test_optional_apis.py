@@ -61,6 +61,19 @@ def test_integration_status_hides_secrets_and_defaults_off(tmp_path, monkeypatch
     assert "tollguru" not in st
     assert "mappls" not in st
     assert st["open_meteo_aqi"] is True
+    assert st["carto_tiles"] is False
+
+    # CartoDB key stays boolean-only in /api/integrations/status, omitted in ?demo=1, present only on non-demo /
+    monkeypatch.setenv("CARTO_BASEMAPS_API_KEY", "SYNTHETIC_CARTO_KEY_XYZ")
+    r_carto = client.get("/api/integrations/status")
+    assert "SYNTHETIC_CARTO_KEY_XYZ" not in r_carto.get_data(as_text=True)
+    assert r_carto.get_json()["status"]["carto_tiles"] is True
+    demo_resp = client.get("/?demo=1")
+    assert "SYNTHETIC_CARTO_KEY_XYZ" not in demo_resp.get_data(as_text=True)
+    assert "basemaps.cartocdn.com" not in demo_resp.headers.get("Content-Security-Policy", "")
+    home_resp = client.get("/")
+    assert '<meta name="venue-carto-key" content="SYNTHETIC_CARTO_KEY_XYZ"' in home_resp.get_data(as_text=True)
+    assert "basemaps.cartocdn.com" in home_resp.headers.get("Content-Security-Policy", "")
 
     flags = client.get("/api/features").get_json()["flags"]
     for k in ("geo_resilience", "air_quality_compare", "enhanced_routing", "receipt_ocr", "expo_push_alerts", "sentry_telemetry"):

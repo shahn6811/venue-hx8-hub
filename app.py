@@ -178,7 +178,7 @@ def _get_integration_status() -> dict[str, bool]:
     return {
         "open_meteo_aqi": True,
         "overpass_mirrors": True,
-        "carto_tiles": True,
+        "carto_tiles": bool(os.environ.get("CARTO_BASEMAPS_API_KEY", "").strip()),
         "geoapify": bool(os.environ.get("GEOAPIFY_API_KEY", "").strip()),
         "locationiq": bool(os.environ.get("LOCATIONIQ_API_KEY", "").strip()),
         "ors": bool(os.environ.get("ORS_API_KEY", "").strip()),
@@ -679,11 +679,16 @@ def _optimize_response(resp: Response) -> Response:
     if os.environ.get("VERCEL") or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https":
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if resp.mimetype == "text/html" and not resp.headers.get("Content-Security-Policy"):
+        carto_csp = (
+            " https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com"
+            if os.environ.get("CARTO_BASEMAPS_API_KEY", "").strip() and request.args.get("demo") != "1"
+            else ""
+        )
         resp.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
+            f"img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org{carto_csp}; "
             "font-src 'self' data:; "
             "connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'self'"
@@ -1023,7 +1028,14 @@ def logout_page():
 
 @app.get("/")
 def index():
-    return render_template("index.html", app_version=APP_VERSION, build_sha=BUILD_SHA, cloud_storage=is_turso_enabled())
+    carto_key = "" if request.args.get("demo") == "1" else os.environ.get("CARTO_BASEMAPS_API_KEY", "").strip()
+    return render_template(
+        "index.html",
+        app_version=APP_VERSION,
+        build_sha=BUILD_SHA,
+        cloud_storage=is_turso_enabled(),
+        carto_key=carto_key,
+    )
 
 
 @app.get("/phone-gps")

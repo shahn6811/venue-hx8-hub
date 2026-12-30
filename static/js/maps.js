@@ -35,17 +35,21 @@ function attachThemedTiles(map, el) {
     map.attributionControl.addAttribution("Local view · online maps off");
     return;
   }
-  const useCarto = state.data?.feature_flags?.geo_resilience === true;
+  const cartoKey = document.querySelector('meta[name="venue-carto-key"]')?.content?.trim() || "";
+  const useCarto = state.data?.feature_flags?.geo_resilience === true && Boolean(cartoKey);
   if (useCarto) {
     const isLight = document.documentElement.dataset.theme === "light";
     const variant = isLight ? "light_all" : "dark_all";
-    // CartoDB serves native dark_all/light_all raster tiles — never double-invert with CSS --tile-filter
+    // CartoDB native dark_all/light_all raster tiles require ?key= — never double-invert with CSS --tile-filter
     el.classList.remove("themed-tiles");
-    const cartoLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/rastertiles/${variant}/{z}/{x}/{y}{r}.png`, {
-      maxZoom: 19,
-      subdomains: "abcd",
-      attribution: "© OpenStreetMap contributors © CARTO",
-    }).addTo(map);
+    const cartoLayer = L.tileLayer(
+      `https://{s}.basemaps.cartocdn.com/rastertiles/${variant}/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoKey)}`,
+      {
+        maxZoom: 19,
+        subdomains: "abcd",
+        attribution: "© OpenStreetMap contributors © CARTO",
+      },
+    ).addTo(map);
     let cartoErrs = 0;
     let fellBack = false;
     cartoLayer.on("tileerror", () => {
@@ -62,6 +66,7 @@ function attachThemedTiles(map, el) {
       }
     });
   } else {
+    // Free, zero-API-key OpenStreetMap tiles themed via CSS --tile-filter
     el.classList.add("themed-tiles");
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 18,
