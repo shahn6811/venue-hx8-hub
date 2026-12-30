@@ -192,10 +192,17 @@ export function renderOverviewMap(points, opts = {}) {
   const ovSub = document.getElementById("overviewMapOverlaySub");
   const ovBtn = document.getElementById("overviewEnableMapsBtn");
   const validPts = (points || []).filter((p) => isValidCoord(p?.lat, p?.lon));
+  const recenterBtn = key === "overview" ? document.getElementById("overviewMapRecenterBtn") : null;
+  const expandBtn = key === "overview" ? document.getElementById("overviewMapExpandBtn") : null;
+  const setOverviewBtns = (enabled, reason = "") => {
+    if (recenterBtn) { recenterBtn.disabled = !enabled; recenterBtn.title = enabled ? "Recenter map" : reason; }
+    if (expandBtn) { expandBtn.disabled = !enabled; expandBtn.title = enabled ? "Expand map" : reason; }
+  };
   if (isPrivacyMode()) {
     if (key === "overview") lastOverviewSig = "";
     layers[key]?.clearLayers();
     if (key === "overview") {
+      setOverviewBtns(false, "Turn off Privacy Mode to use GPS map.");
       if (metaEl) metaEl.textContent = "GPS masked";
       if (overlay) {
         overlay.classList.remove("hidden");
@@ -210,6 +217,7 @@ export function renderOverviewMap(points, opts = {}) {
     if (key === "overview") lastOverviewSig = "";
     layers[key]?.clearLayers();
     if (key === "overview") {
+      setOverviewBtns(false, "Enable Online Maps in Feature Flags first.");
       if (metaEl) metaEl.textContent = validPts.length ? "Maps off" : "Awaiting GPS";
       if (overlay) {
         overlay.classList.remove("hidden");
@@ -224,6 +232,7 @@ export function renderOverviewMap(points, opts = {}) {
     if (key === "overview") lastOverviewSig = "";
     layers[key]?.clearLayers();
     if (key === "overview") {
+      setOverviewBtns(false, "No GPS coordinates recorded yet.");
       if (metaEl) metaEl.textContent = "Awaiting GPS";
       if (overlay) {
         overlay.classList.remove("hidden");
@@ -234,7 +243,10 @@ export function renderOverviewMap(points, opts = {}) {
     }
     return;
   }
-  if (key === "overview") overlay?.classList.add("hidden");
+  if (key === "overview") {
+    overlay?.classList.add("hidden");
+    setOverviewBtns(true);
+  }
   const map = ensureMap(key, elId);
   if (!map) return;
   const layer = layers[key];
