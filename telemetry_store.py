@@ -895,7 +895,11 @@ class TelemetryStore:
         existing_by_start = {r["start_time"]: r for r in existing_rows}
 
         def _is_auto_recovered_text(lbl: Optional[str], nt: Optional[str]) -> bool:
-            return bool((lbl or "").startswith("Unrecorded Drive(s) — PC Off") or (nt or "").startswith("Auto-recovered from odometer gap"))
+            return bool(
+        (lbl or "").startswith("Unrecorded Drive(s) — PC Off")
+        or (lbl or "").startswith("Unrecorded Drive (Poll Gap")
+        or (nt or "").startswith("Auto-recovered from odometer gap")
+    )
 
         def _find_preserved_meta(st_s: str, et_s: str, st_status: str) -> tuple[Optional[str], Optional[str], int]:
             exact = existing_by_start.get(st_s)
@@ -1358,7 +1362,7 @@ class TelemetryStore:
 
             label, notes, hidden_flag = _find_preserved_meta(start_time, end_time, status)
             if status == "recovered" and not label:
-                label = f"Unrecorded Drive(s) — PC Off (+{dist_km} km)"
+                label = f"Unrecorded Drive (Poll Gap · +{dist_km} km)"
             if status == "recovered" and not notes:
                 notes = f"Auto-recovered from odometer gap {start_odo} → {end_odo} km between {start_time} and {end_time}."
             if base_quality == "sparse" and quality == "sparse" and not notes:

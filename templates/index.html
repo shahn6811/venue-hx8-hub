@@ -168,6 +168,7 @@
           <div class="flex justify-between gap-4"><span class="text-muted">Sync schedule</span><strong id="nextPollBadge" class="text-accent tabular-nums">—</strong></div>
           <div class="flex justify-between gap-4"><span class="text-muted">Last cloud sync</span><strong id="lastCloudSync" class="text-primary tabular-nums"></strong></div>
           <div class="flex justify-between gap-4"><span class="text-muted">Automatic sync</span><strong id="lastScheduled" class="text-primary tabular-nums"></strong></div>
+          <div class="flex justify-between gap-4"><span class="text-muted">Poll health</span><strong id="pollHealthLabel" class="text-primary tabular-nums">—</strong></div>
           <div class="flex justify-between gap-4"><span class="text-muted">Vehicle GPS</span><strong id="gpsAge" class="text-primary tabular-nums"></strong></div>
           <button id="popoverRefreshBtn" type="button" class="btn btn-sm btn-primary w-full">Check Cloud Now</button>
         </div>
@@ -1247,7 +1248,7 @@
                 <button type="button" class="trip-filter-chip" data-trip-filter="work">Work</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="private">Private</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="sparse">Sparse</button>
-                <button type="button" class="trip-filter-chip" data-trip-filter="recovered">PC Off</button>
+                <button type="button" class="trip-filter-chip" data-trip-filter="recovered">Poll Gap</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="gps">Has GPS</button>
               </div>
               <div id="tripFilteredBar" class="hidden fuel-filtered-bar tabular-nums">
@@ -1965,7 +1966,7 @@
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-ok shrink-0">REAL IMPORT</span><span class="text-muted">Verbatim fill-ups, prices, notes &amp; trips from imported CSV or manual entries.</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-accent shrink-0">EST</span><span class="text-muted">Calculated honestly from real inputs (liters left, real DTE, trip cost ₹).</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-accent shrink-0">EXT</span><span class="text-muted">Free Open-Meteo weather &amp; OpenStreetMap petrol station lookups.</span></div>
-              <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-warn shrink-0">PC OFF</span><span class="text-muted">Odometer increased while poller wasn't running—logged as a gap trip.</span></div>
+              <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-warn shrink-0">POLL GAP</span><span class="text-muted">Odometer increased between cloud polls without mid-drive readings—distance preserved honestly.</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge shrink-0">N/A</span><span class="text-muted">Not exposed by Venue HX8 (exact PSI, RPM, coolant, 12V voltage).</span></div>
               <div class="card-subtle p-2.5 flex items-start gap-2"><span class="badge badge-ok shrink-0">0 WAKES</span><span class="text-muted">Read from cloud cache only—car cellular modem stayed asleep.</span></div>
             </div>
