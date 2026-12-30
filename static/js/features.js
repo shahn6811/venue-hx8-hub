@@ -52,8 +52,97 @@ async function loadFastagWebhookUrl(force = false) {
   } catch {}
 }
 
+let aqiAbort = null;
+let routeAbort = null;
+let tripPlanAbort = null;
+let splitAbort = null;
+const RP_RECENT_KEY = "venue_rp_recent";
+const calcModeState = {
+  cost: { dist: "250", eff: "9.17" },
+  fuel: { dist: "250", eff: "9.17" },
+  range: { dist: "30", eff: "9.17" },
+  econ: { dist: "250", eff: "25" },
+};
+let lastCalcMode = "cost";
+
+export function abortFeaturesRequests() {
+  for (const ctrl of [aqiAbort, routeAbort, tripPlanAbort, splitAbort]) {
+    try { ctrl?.abort(); } catch {}
+  }
+  aqiAbort = routeAbort = tripPlanAbort = splitAbort = null;
+}
+
+export function clearPrivacyFeatureOutputs() {
+  const aq = $("smAirQualityBody");
+  if (aq) aq.textContent = "Location hidden in privacy mode.";
+  const rp = $("routePlanResult");
+  if (rp) rp.innerHTML = "";
+  renderRecentRouteChips();
+}
+
+function readRecentRoutes() {
+  if (isPrivacyMode()) return [];
+  try {
+    const arr = JSON.parse(localStorage.getItem(RP_RECENT_KEY) || "[]");
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()).slice(0, 5) : [];
+  } catch { return []; }
+}
+
+function pushRecentRoute(dest) {
+  if (isPrivacyMode() || !dest?.trim()) return;
+  const clean = dest.trim();
+  const next = [clean, ...readRecentRoutes().filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, 5);
+  try { localStorage.setItem(RP_RECENT_KEY, JSON.stringify(next)); } catch {}
+  renderRecentRouteChips();
+}
+
+function renderRecentRouteChips() {
+  const bar = $("rpRecentBar");
+  if (!bar) return;
+  const items = readRecentRoutes();
+  if (!items.length || isPrivacyMode()) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = `<span class="text-muted">Recent:</span>${items.map((d) => `<button type="button" class="sm-plan-pill" data-rp-recent="${esc(d)}">${esc(d)}</button>`).join("")}`;
+  bar.querySelectorAll("[data-rp-recent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if ($("rpDest")) $("rpDest").value = btn.dataset.rpRecent || "";
+      $("rpDest")?.focus();
+    });
+  });
+}
+
+function computeDemoTripPlan(dist, roundTrip, bufferPct) {
+  const totalKm = roundTrip ? dist * 2 : dist;
+  const fStats = state.data?.fuelio?.stats || {};
+  const avgKml = Number(fStats.weighted_avg_kml || state.data?.smart?.range_comparison?.avg_kml_used || 10.5);
+  const lastPrice = Number(fStats.last_price_l || 102);
+  const tankCap = Number(state.data?.settings?.tank_capacity_l || 45);
+  const fuelPct = Number(state.data?.latest?.fuel_level_pct ?? 50);
+  const fuelNow = Math.max(0, (tankCap * fuelPct) / 100);
+  const needed = avgKml > 0 ? totalKm / avgKml : 0;
+  const required = needed * (1 + bufferPct / 100);
+  const arrival = fuelNow - needed;
+  const arrivalPct = tankCap > 0 ? Math.max(0, Math.round((arrival / tankCap) * 100)) : 0;
+  const verdict = fuelNow >= required ? "go" : fuelNow >= needed ? "top_up" : "refuel";
+  const verdict_label = verdict === "go" ? "Good to go (demo est.)" : verdict === "top_up" ? "Top up recommended" : "Refuel required";
+  return { total_km: totalKm, avg_kml_used: avgKml, liters_needed: needed, est_cost_inr: needed * lastPrice, arrival_fuel_l: Math.max(0, arrival), arrival_fuel_pct: arrivalPct, verdict, verdict_label };
+}
+
 export function runMultiCalc() {
   const mode = $("calcMode")?.value || "cost";
+  if (mode !== lastCalcMode) {
+    if ($("calcDist") && $("calcEff")) {
+      calcModeState[lastCalcMode] = { dist: $("calcDist").value, eff: $("calcEff").value };
+      const next = calcModeState[mode] || { dist: "250", eff: "9.17" };
+      $("calcDist").value = next.dist;
+      $("calcEff").value = next.eff;
+    }
+    lastCalcMode = mode;
+  }
   const isImp = state.unit === "imperial";
   const dUnit = isImp ? "mi" : "km";
   const vUnit = isImp ? "gal" : "L";
@@ -66,11 +155,36 @@ export function runMultiCalc() {
     if (rangeOpt) rangeOpt.textContent = `Range Possible (${dUnit})`;
   }
   if ($("calcPriceLbl")) $("calcPriceLbl").textContent = `Price/${vUnit}`;
-  const d = Math.max(0, Number($("calcDist")?.value || 0));
-  const rawEff = Number($("calcEff")?.value || 0);
-  const eff = rawEff > 0 ? rawEff : 0;
-  const pr = Math.max(0, Number($("calcPrice")?.value || 0));
-  const ppl = Math.max(1, Math.round(Number($("calcPeople")?.value || 1)));
+  const hintMap = {
+    cost: "Estimate total trip spend, fuel volume, and per-person split",
+    fuel: "Calculate fuel volume required for a planned trip",
+    range: "Estimate max driving range from available tank volume",
+    econ: "Compute real economy from distance driven and fuel burned",
+  };
+  if ($("calcHint")) $("calcHint").textContent = hintMap[mode] || hintMap.cost;
+  const markInvalid = (id, bad) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.toggle("calc-input-invalid", bad);
+    if (bad) el.setAttribute("aria-invalid", "true");
+    else el.removeAttribute("aria-invalid");
+  };
+  const rawD = Number($("calcDist")?.value);
+  const rawEff = Number($("calcEff")?.value);
+  const rawPr = Number($("calcPrice")?.value);
+  const rawPpl = Number($("calcPeople")?.value);
+  const badD = !Number.isFinite(rawD) || rawD < 0;
+  const badEff = !Number.isFinite(rawEff) || rawEff < 0;
+  const badPr = !Number.isFinite(rawPr) || rawPr < 0;
+  const badPpl = !Number.isFinite(rawPpl) || rawPpl < 1;
+  markInvalid("calcDist", badD);
+  markInvalid("calcEff", badEff);
+  markInvalid("calcPrice", badPr);
+  markInvalid("calcPeople", badPpl);
+  const d = badD ? 0 : rawD;
+  const eff = badEff ? 0 : rawEff;
+  const pr = badPr ? 0 : rawPr;
+  const ppl = badPpl ? 1 : Math.round(rawPpl);
   const out = $("calcOutput");
   if (!out) return;
   if (mode === "range") {
@@ -81,7 +195,7 @@ export function runMultiCalc() {
       <div class="card-subtle p-2.5"><div class="micro-label">Max Range</div><strong class="text-primary tabular-nums">${maxDist.toFixed(0)} ${dUnit}</strong></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Est. Cost</div><strong class="text-primary tabular-nums">${fmtINR(d * pr)}</strong></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Reserve 15%</div><strong class="text-primary tabular-nums">${(maxDist * 0.85).toFixed(0)} ${dUnit}</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">Efficiency</div><strong class="text-primary tabular-nums">${eff > 0 ? `${eff.toFixed(isImp ? 1 : 2)} ${eUnit}` : "—"}</strong></div>`;
+      <div class="card-subtle p-2.5"><div class="micro-label">Est. CO₂</div><strong class="text-primary tabular-nums">${(d * (isImp ? 8.75 : 2.31)).toFixed(1)} kg</strong></div>`;
   } else if (mode === "econ") {
     if ($("calcDistLbl")) $("calcDistLbl").textContent = `Distance (${dUnit})`;
     if ($("calcEffLbl")) $("calcEffLbl").textContent = `Fuel Used (${vUnit})`;
@@ -101,7 +215,7 @@ export function runMultiCalc() {
       <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Fuel Needed" : "Total Cost"}</div><strong class="text-ok tabular-nums">${mode === "fuel" ? `${vol.toFixed(2)} ${vUnit}` : fmtINR(tot)}</strong></div>
       <div class="card-subtle p-2.5"><div class="micro-label">${mode === "fuel" ? "Total Cost" : "Fuel Needed"}</div><strong class="text-primary tabular-nums">${mode === "fuel" ? fmtINR(tot) : `${vol.toFixed(2)} ${vUnit}`}</strong></div>
       <div class="card-subtle p-2.5"><div class="micro-label">Per Person</div><strong class="text-primary tabular-nums">${fmtINR(tot / ppl)}</strong></div>
-      <div class="card-subtle p-2.5"><div class="micro-label">Cost / ${dUnit}</div><strong class="text-primary tabular-nums">${d > 0 ? `${fmtINR(tot / d)}` : "—"}</strong></div>`;
+      <div class="card-subtle p-2.5"><div class="micro-label">Est. CO₂</div><strong class="text-primary tabular-nums">${(vol * (isImp ? 8.75 : 2.31)).toFixed(1)} kg</strong></div>`;
   }
 }
 
@@ -242,10 +356,10 @@ export function renderSmartExtras(data) {
         </div>`);
     }
     if (tyreAlerts.length) {
-      blocks.push(`<div class="space-y-1">${tyreAlerts.map((a) => `<div class="flex items-center gap-2"><span class="badge ${a.severity === "critical" ? "badge-danger" : "badge-warn"}">TYRE</span><span class="text-primary">${esc(a.message)}</span></div>`).join("")}</div>`);
+      blocks.push(`<div class="space-y-1">${tyreAlerts.map((a) => `<button type="button" data-sm-go-tab="vault" class="w-full text-left flex items-center gap-2 rounded-lg p-1 -m-1 hover:bg-[var(--surface-2)] cursor-pointer"><span class="badge ${a.severity === "critical" ? "badge-danger" : "badge-warn"}">TYRE</span><span class="text-primary">${esc(a.message)}</span></button>`).join("")}</div>`);
     }
     if (dropAlerts.length) {
-      blocks.push(`<div class="space-y-1">${dropAlerts.map((d) => `<div class="flex items-center gap-2"><span class="badge badge-warn">MILEAGE</span><span class="text-primary">${esc(priv ? "Fuel station" : d.name)}: ${fmtEcon(d.avg_kml)} (${d.delta_pct}% vs avg, ${d.cycles_measured} cycles)</span></div>`).join("")}</div>`);
+      blocks.push(`<div class="space-y-1">${dropAlerts.map((d) => `<button type="button" ${priv ? "" : `data-sm-fuel-q="${esc(d.name)}"`} class="w-full text-left flex items-center gap-2 rounded-lg p-1 -m-1 hover:bg-[var(--surface-2)] cursor-pointer"><span class="badge badge-warn">MILEAGE</span><span class="text-primary">${esc(priv ? "Fuel station" : d.name)}: ${fmtEcon(d.avg_kml)} (${d.delta_pct}% vs avg, ${d.cycles_measured} cycles)</span></button>`).join("")}</div>`);
     }
     if (!tyreAlerts.length && !dropAlerts.length) {
       blocks.push(`<div class="text-[11px] text-ok">All checked tyre pressures steady &amp; no pump/brand mileage drops detected.</div>`);
@@ -483,18 +597,24 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode.", "info");
     const btn = $("refreshAqiBtn");
     const box = $("smAirQualityBody");
+    try { aqiAbort?.abort(); } catch {}
+    const ctrl = new AbortController();
+    aqiAbort = ctrl;
     if (btn) btn.disabled = true;
     if (box) box.textContent = "Checking outdoor air quality…";
     try {
-      const r = await fetch("/api/air-quality", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const r = await fetch("/api/air-quality", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: ctrl.signal });
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (!r.ok) {
         if (box) box.textContent = j.error || "AQI check failed.";
         return showToast(j.error || "AQI lookup failed.", "warning");
       }
       const badgeCls = (j.us_aqi ?? 0) <= 50 ? "badge-ok" : (j.us_aqi ?? 0) <= 100 ? "badge-accent" : "badge-warn";
       const deltaTxt = j.filter_reduction_pct != null ? `Cabin filter delta: ${j.filter_reduction_pct >= 0 ? `-${j.filter_reduction_pct}%` : `+${Math.abs(j.filter_reduction_pct)}%`}` : "Cabin PM2.5 reading pending";
+      const ts = new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
       if (box) {
         box.innerHTML = `
           <div class="flex items-baseline justify-between gap-2">
@@ -502,11 +622,13 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
             <span class="badge ${badgeCls}">${esc(j.category || "Unknown")}</span>
           </div>
           <div class="text-xs text-muted mt-1.5 tabular-nums">Out PM2.5: ${esc(j.pm2_5 ?? "—")} µg/m³ · PM10: ${esc(j.pm10 ?? "—")} · Cabin: ${esc(j.cabin_pm2_5 ?? "—")} µg/m³</div>
-          <div class="text-[11px] text-secondary mt-1">${esc(deltaTxt)} · Open-Meteo</div>`;
+          <div class="text-[11px] text-muted mt-1 tabular-nums">${esc(deltaTxt)} · Open-Meteo · Checked ${ts} IST</div>`;
       }
-    } catch {
+    } catch (err) {
+      if (err?.name === "AbortError") return;
       if (box) box.textContent = "Network error while checking AQI.";
     } finally {
+      if (aqiAbort === ctrl) aqiAbort = null;
       if (btn) btn.disabled = false;
     }
   });
@@ -708,44 +830,65 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   });
 
   // Pre-Trip Range Planner
+  const renderTripPlanCard = (p) => {
+    const badgeCls = p.verdict === "go" ? "badge-ok" : p.verdict === "top_up" ? "badge-warn" : "badge-danger";
+    const box = $("tripPlanResult");
+    if (!box) return;
+    box.innerHTML = `
+      <div class="card-subtle p-3.5 space-y-2 text-xs">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <span class="badge ${badgeCls}">${esc(p.verdict_label)}</span>
+          <span class="text-muted tabular-nums">${fmtDist(p.total_km, 1)} @ ${fmtEcon(p.avg_kml_used)}</span>
+        </div>
+        <div class="grid grid-cols-3 gap-2 tabular-nums">
+          <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${fmtVol(p.liters_needed, 1)}</strong></div>
+          <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
+          <div><div class="text-[10px] text-muted uppercase">Arrival Left</div><strong class="text-primary">${fmtVol(p.arrival_fuel_l, 1)} (${p.arrival_fuel_pct}%)</strong></div>
+        </div>
+        <button type="button" id="copyTripPlanBtn" class="btn btn-sm">Copy Summary</button>
+      </div>`;
+    $("copyTripPlanBtn")?.addEventListener("click", async () => {
+      const txt = `Trip Plan: ${fmtDist(p.total_km, 1)} · ${p.verdict_label} · Fuel ${fmtVol(p.liters_needed, 1)} (${fmtINR(p.est_cost_inr)}) · Arrival ${fmtVol(p.arrival_fuel_l, 1)} (${p.arrival_fuel_pct}%)`;
+      try { await navigator.clipboard.writeText(txt); showToast("Trip plan copied.", "success"); }
+      catch { showToast("Copy failed.", "warning"); }
+    });
+  };
   $("runTripPlanBtn")?.addEventListener("click", async () => {
     const dist = Number($("planDistKm")?.value || 0);
     if (!dist || dist <= 0) return showToast("Enter trip distance in km.", "warning");
+    const roundTrip = Boolean($("planRoundTrip")?.checked);
+    const bufferPct = Math.max(0, Math.min(60, Number($("planBufferPct")?.value || 15)));
+    if (state.data?.demo_mode) {
+      return renderTripPlanCard(computeDemoTripPlan(dist, roundTrip, bufferPct));
+    }
     const btn = $("runTripPlanBtn");
+    try { tripPlanAbort?.abort(); } catch {}
+    const ctrl = new AbortController();
+    tripPlanAbort = ctrl;
     if (btn) btn.disabled = true;
     try {
       const r = await fetch("/api/trip-planner", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
         body: JSON.stringify({
           vehicle_id: state.vehicleId || undefined,
           distance_km: dist,
-          round_trip: Boolean($("planRoundTrip")?.checked),
-          buffer_pct: Number($("planBufferPct")?.value || 15),
+          round_trip: roundTrip,
+          buffer_pct: bufferPct,
         }),
       });
+      if (ctrl.signal.aborted) return;
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (ctrl.signal.aborted) return;
       if (!r.ok || !j.plan) return showToast(j.error || "Planner failed.", "danger");
-      const p = j.plan;
-      const badgeCls = p.verdict === "go" ? "badge-ok" : p.verdict === "top_up" ? "badge-warn" : "badge-danger";
-      if ($("tripPlanResult")) {
-        $("tripPlanResult").innerHTML = `
-          <div class="card-subtle p-3.5 space-y-2 text-xs">
-            <div class="flex flex-wrap justify-between items-center gap-2">
-              <span class="badge ${badgeCls}">${esc(p.verdict_label)}</span>
-              <span class="text-muted tabular-nums">${fmtDist(p.total_km, 1)} @ ${fmtEcon(p.avg_kml_used)}</span>
-            </div>
-            <div class="grid grid-cols-3 gap-2 tabular-nums">
-              <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${fmtVol(p.liters_needed, 1)}</strong></div>
-              <div><div class="text-[10px] text-muted uppercase">Est. Cost</div><strong class="text-primary">${fmtINR(p.est_cost_inr)}</strong></div>
-              <div><div class="text-[10px] text-muted uppercase">Arrival Left</div><strong class="text-primary">${fmtVol(p.arrival_fuel_l, 1)} (${p.arrival_fuel_pct}%)</strong></div>
-            </div>
-          </div>`;
-      }
-    } catch {
+      renderTripPlanCard(j.plan);
+    } catch (err) {
+      if (err?.name === "AbortError") return;
       showToast("Network error while calculating trip plan.", "danger");
     } finally {
+      if (tripPlanAbort === ctrl) tripPlanAbort = null;
       if (btn) btn.disabled = false;
     }
   });
@@ -753,6 +896,19 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   $("splitStart")?.addEventListener("change", () => {
     if ($("splitEnd")) $("splitEnd").min = $("splitStart").value || "";
   });
+  const renderSplitCard = (sp) => {
+    if (!$("splitResult")) return;
+    $("splitResult").innerHTML = `
+      <div class="card-subtle p-3.5 space-y-2 text-xs">
+        <div class="flex justify-between items-center"><strong class="text-primary text-sm">${fmtINR(sp.per_person_inr)} / person</strong><span class="badge badge-ok tabular-nums">Total ${fmtINR(sp.total_inr)}</span></div>
+        <pre class="whitespace-pre-wrap text-[11px] text-secondary p-2 rounded" style="background:var(--input-bg)">${esc(sp.share_text)}</pre>
+        <button type="button" id="copySplitBtn" class="btn btn-sm btn-primary">Copy WhatsApp Text</button>
+      </div>`;
+    $("copySplitBtn")?.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(sp.share_text); showToast("Copied split summary!", "success"); }
+      catch { showToast("Copy failed — select text above.", "warning"); }
+    });
+  };
   // Road-Trip Cost Split
   $("runSplitBtn")?.addEventListener("click", async () => {
     const startDate = $("splitStart")?.value || "";
@@ -760,42 +916,52 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     if (startDate && endDate && startDate > endDate) {
       return showToast("Start date must be on or before end date.", "warning");
     }
+    const people = Math.max(1, Math.min(20, Math.round(Number($("splitPeople")?.value || 2))));
+    const dist = Math.max(0, Number($("splitDistKm")?.value || 0));
+    const tolls = Math.max(0, Number($("splitTolls")?.value || 0));
+    const title = ($("splitTitle")?.value || "Road Trip").trim() || "Road Trip";
+    if (state.data?.demo_mode) {
+      const fStats = state.data?.fuelio?.stats || {};
+      const avgKml = Number(fStats.weighted_avg_kml || 10.5);
+      const lastPrice = Number(fStats.last_price_l || 102);
+      const estFuelCost = dist > 0 ? (dist / Math.max(1, avgKml)) * lastPrice : 0;
+      const total = estFuelCost + tolls;
+      const perPerson = total / people;
+      const share_text = `${title} (Demo Split)\nFuel est.: ${fmtINR(estFuelCost)}\nTolls: ${fmtINR(tolls)}\nTotal: ${fmtINR(total)}\nSplit (${people}): ${fmtINR(perPerson)} each`;
+      return renderSplitCard({ per_person_inr: perPerson, total_inr: total, share_text });
+    }
     const btn = $("runSplitBtn");
+    try { splitAbort?.abort(); } catch {}
+    const ctrl = new AbortController();
+    splitAbort = ctrl;
     if (btn) btn.disabled = true;
     try {
       const r = await fetch("/api/trips/split", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
         body: JSON.stringify({
           vehicle_id: state.vehicleId || undefined,
-          title: $("splitTitle")?.value || "Road Trip",
-          people: Number($("splitPeople")?.value || 2),
+          title,
+          people,
           start_date: startDate,
           end_date: endDate,
-          distance_km: Number($("splitDistKm")?.value || 0),
-          extra_tolls_inr: Number($("splitTolls")?.value || 0),
+          distance_km: dist,
+          extra_tolls_inr: tolls,
           fuel_mode: $("splitMode")?.value || "auto",
         }),
       });
+      if (ctrl.signal.aborted) return;
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (ctrl.signal.aborted) return;
       if (!r.ok || !j.split) return showToast(j.error || "Split failed.", "danger");
-      const sp = j.split;
-      if ($("splitResult")) {
-        $("splitResult").innerHTML = `
-          <div class="card-subtle p-3.5 space-y-2 text-xs">
-            <div class="flex justify-between items-center"><strong class="text-primary text-sm">${fmtINR(sp.per_person_inr)} / person</strong><span class="badge badge-ok tabular-nums">Total ${fmtINR(sp.total_inr)}</span></div>
-            <pre class="whitespace-pre-wrap text-[11px] text-secondary p-2 rounded" style="background:var(--input-bg)">${esc(sp.share_text)}</pre>
-            <button type="button" id="copySplitBtn" class="btn btn-sm btn-primary">Copy WhatsApp Text</button>
-          </div>`;
-        $("copySplitBtn")?.addEventListener("click", async () => {
-          try { await navigator.clipboard.writeText(sp.share_text); showToast("Copied split summary!", "success"); }
-          catch { showToast("Copy failed — select text above.", "warning"); }
-        });
-      }
-    } catch {
+      renderSplitCard(j.split);
+    } catch (err) {
+      if (err?.name === "AbortError") return;
       showToast("Network error while calculating split.", "danger");
     } finally {
+      if (splitAbort === ctrl) splitAbort = null;
       if (btn) btn.disabled = false;
     }
   });
@@ -893,7 +1059,17 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
   });
 
   // A → B Route Planner & Stations on Route
+  $("rpSwapBtn")?.addEventListener("click", () => {
+    const o = $("rpOrigin");
+    const d = $("rpDest");
+    if (!o || !d) return;
+    const tmp = o.value;
+    o.value = d.value;
+    d.value = tmp;
+  });
+  renderRecentRouteChips();
   $("runRoutePlanBtn")?.addEventListener("click", async () => {
+    if (state.data?.demo_mode) return showToast("Exit Demo Mode for live OSM/OSRM route planning.", "info");
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     if (state.data?.feature_flags?.external_location === false) {
       return showToast("Enable 'Online maps & place names' in Feature Flags first.", "warning");
@@ -901,6 +1077,9 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
     const dest = ($("rpDest")?.value || "").trim();
     if (!dest) return showToast("Enter a destination city or address.", "warning");
     const btn = $("runRoutePlanBtn");
+    try { routeAbort?.abort(); } catch {}
+    const ctrl = new AbortController();
+    routeAbort = ctrl;
     if (btn) btn.disabled = true;
     const out = $("routePlanResult");
     if (out) out.innerHTML = '<div class="text-xs text-muted">Calculating road route, ETA &amp; pumps along route…</div>';
@@ -908,6 +1087,7 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
       const r = await fetch("/api/route-planner", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
         body: JSON.stringify({
           vehicle_id: state.vehicleId || undefined,
           origin: ($("rpOrigin")?.value || "").trim(),
@@ -915,12 +1095,15 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
           round_trip: Boolean($("rpRoundTrip")?.checked),
         }),
       });
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
+      if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (!r.ok || !j.plan) {
         if (out) out.innerHTML = "";
         return showToast(j.error || "Route lookup failed.", "danger");
       }
+      pushRecentRoute(dest);
       const p = j.plan;
       const etaH = Math.floor(j.eta_min / 60);
       const etaM = j.eta_min % 60;
@@ -935,7 +1118,10 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
           <div class="card-subtle p-4 space-y-2.5 text-xs">
             <div class="flex flex-wrap justify-between items-center gap-2">
               <strong class="text-primary">${esc(j.origin.name)} → ${esc(j.destination.name)} (${fmtDist(j.distance_km, 1)}${j.round_trip ? " one-way" : ""} · ETA ${etaH > 0 ? `${etaH}h ` : ""}${etaM}m)</strong>
-              <span class="badge ${bCls}">${esc(p.verdict_label)}</span>
+              <div class="flex items-center gap-1.5">
+                <span class="badge ${bCls}">${esc(p.verdict_label)}</span>
+                <button type="button" id="copyRoutePlanBtn" class="btn btn-sm">Copy</button>
+              </div>
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
               <div><div class="text-[10px] text-muted uppercase">Fuel Needed</div><strong class="text-primary">${fmtVol(p.liters_needed, 1)}</strong></div>
@@ -947,16 +1133,37 @@ export function wireFeaturesEvents(onApplyDashboard, showToast) {
             <div class="micro-label pt-1">Stations Along Route (${(j.stations || []).length})</div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${stHtml}</div>
           </div>`;
+        $("copyRoutePlanBtn")?.addEventListener("click", async () => {
+          const txt = `${j.origin.name} → ${j.destination.name} (${fmtDist(j.distance_km, 1)}, ETA ${etaH > 0 ? `${etaH}h ` : ""}${etaM}m) · Fuel ${fmtVol(p.liters_needed, 1)} (${fmtINR(p.est_cost_inr)}) · ${p.verdict_label}`;
+          try { await navigator.clipboard.writeText(txt); showToast("Route summary copied.", "success"); }
+          catch { showToast("Copy failed.", "warning"); }
+        });
       }
-    } catch {
+    } catch (err) {
+      if (err?.name === "AbortError") return;
       if (out) out.innerHTML = "";
       showToast("Route planner service unreachable.", "danger");
     } finally {
+      if (routeAbort === ctrl) routeAbort = null;
       if (btn) btn.disabled = false;
     }
   });
 
   // Multi-Mode Trip Calculator Hook (single source of truth)
+  $("calcUseAvgBtn")?.addEventListener("click", () => {
+    const fStats = state.data?.fuelio?.stats || {};
+    const avgKml = Number(fStats.weighted_avg_kml || state.data?.smart?.range_comparison?.avg_kml_used || 0);
+    const lastPrice = Number(fStats.last_price_l || 0);
+    const isImp = state.unit === "imperial";
+    if (avgKml > 0 && $("calcEff") && $("calcMode")?.value !== "econ") {
+      $("calcEff").value = (isImp ? avgKml * 2.35215 : avgKml).toFixed(isImp ? 1 : 2);
+    }
+    if (lastPrice > 0 && $("calcPrice")) {
+      $("calcPrice").value = (isImp ? lastPrice * 3.78541 : lastPrice).toFixed(1);
+    }
+    runMultiCalc();
+    showToast("Loaded your car's live avg & fuel price.", "success");
+  });
   ["calcMode", "calcDist", "calcEff", "calcPrice", "calcPeople"].forEach((id) => {
     const el = $(id);
     if (el) {

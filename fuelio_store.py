@@ -1886,6 +1886,28 @@ class FuelioStore:
             )
             return dict(conn.execute("SELECT * FROM geofences WHERE id = ?", (cur.lastrowid,)).fetchone())
 
+    def update_geofence(self, gf_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM geofences WHERE id = ? AND deleted_at IS NULL", (gf_id,)).fetchone()
+            if not row:
+                return None
+            existing = dict(row)
+            name = str(payload.get("name") if "name" in payload else existing["name"] or "").strip()
+            if not name:
+                raise ValueError("name is required.")
+            lat = _opt_coord(payload, "lat", -90.0, 90.0) if "lat" in payload else existing["lat"]
+            lon = _opt_coord(payload, "lon", -180.0, 180.0) if "lon" in payload else existing["lon"]
+            if lat is None or lon is None:
+                raise ValueError("lat and lon are required.")
+            raw_rad = payload.get("radius_m") if "radius_m" in payload and payload.get("radius_m") not in (None, "") else existing["radius_m"]
+            radius_m = max(50, min(5000, int(raw_rad or 250)))
+            cat = str(payload.get("category") if "category" in payload else existing["category"] or "place").strip()
+            conn.execute(
+                "UPDATE geofences SET name = ?, lat = ?, lon = ?, radius_m = ?, category = ? WHERE id = ? AND deleted_at IS NULL",
+                (name, lat, lon, radius_m, cat, gf_id),
+            )
+            return dict(conn.execute("SELECT * FROM geofences WHERE id = ?", (gf_id,)).fetchone())
+
     def delete_geofence(self, gf_id: int) -> bool:
         with self._lock, self._connect() as conn:
             return conn.execute("UPDATE geofences SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", (_now_str(), gf_id)).rowcount > 0
