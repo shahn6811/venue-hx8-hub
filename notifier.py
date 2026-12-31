@@ -237,6 +237,7 @@ def send_notification(
                     "body": body,
                     "sound": None if priority == "low" else "default",
                     "priority": "high" if priority in ("critical", "warning") else "default",
+                    "channelId": "security-critical" if priority == "critical" else "vehicle-alerts",
                 }
                 for tok in valid_expo[:10]
             ]
