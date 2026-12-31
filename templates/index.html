@@ -361,6 +361,11 @@
                 <div class="micro-label">Odometer</div>
                 <div id="kpiOdo" class="hero-num text-[32px] text-primary mt-1.5">—</div>
                 <div id="kpiOdoSub" class="text-xs text-muted mt-1 tabular-nums">—</div>
+                <div id="kpiMidModePill" class="mid-mode-pill" role="group" aria-label="MID fuel efficiency counter">
+                  <button type="button" class="mid-mode-btn" data-mid-mode="drive">Drive</button>
+                  <button type="button" class="mid-mode-btn" data-mid-mode="refuel">Refuel</button>
+                  <button type="button" class="mid-mode-btn" data-mid-mode="accum">Acc</button>
+                </div>
               </div>
               <div class="hero-divider pt-3 border-t flex items-end justify-between gap-3">
                 <div>
@@ -1154,14 +1159,27 @@
               </div>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button id="findNearbyStationsBtn" type="button" class="btn btn-primary btn-sm">Find Nearby Car</button>
+              <div class="seg-group st-view-toggle" role="group" aria-label="Stations view">
+                <button id="stViewMapBtn" type="button" class="subtab-btn active" data-st-view="map">Map</button>
+                <button id="stViewListBtn" type="button" class="subtab-btn" data-st-view="list">List</button>
+              </div>
+              <button id="findNearbyStationsBtn" type="button" class="btn btn-primary btn-sm">Find Nearby</button>
               <select id="onRouteTripSelect" aria-label="Select trip for on-route search" class="app-input st-route-select"></select>
               <button id="findOnRouteBtn" type="button" class="btn btn-ok btn-sm">Stations on Route</button>
             </div>
           </div>
+          <div id="stPoiCategoryRow" class="trip-filter-row st-poi-row" role="group" aria-label="Nearby place categories">
+            <button type="button" class="trip-filter-chip is-active" data-st-cat="fuel">Fuel</button>
+            <button type="button" class="trip-filter-chip" data-st-cat="dealer">Hyundai Dealer</button>
+            <button type="button" class="trip-filter-chip" data-st-cat="food">Eat &amp; Drink</button>
+            <button type="button" class="trip-filter-chip" data-st-cat="repair">Tyre &amp; Repair</button>
+            <button type="button" class="trip-filter-chip" data-st-cat="hospital">Hospital</button>
+            <button type="button" class="trip-filter-chip" data-st-cat="parking">Parking</button>
+            <button type="button" class="trip-filter-chip" data-st-cat="multiplex">Multiplex</button>
+          </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div class="card xl:col-span-2 p-5 space-y-3">
-              <div class="st-map-frame">
+              <div id="stMapStage" class="st-map-frame">
                 <div id="stationsMap" class="st-map-canvas"></div>
                 <button id="stMapCenterBtn" type="button" class="btn btn-sm st-map-center-btn" aria-label="Center stations map">Center</button>
                 <div class="st-map-legend" aria-label="Station pin colors">
@@ -1172,11 +1190,19 @@
                 </div>
                 <div id="stMapEmpty" class="hidden st-map-empty">
                   <div class="font-semibold text-primary">No station pins yet</div>
-                  <div class="text-xs text-muted mt-1">Save a favorite with coordinates, log a fill-up with GPS, or search nearby pumps.</div>
+                  <div class="text-xs text-muted mt-1">Save a favorite with coordinates, log a fill-up with GPS, or search nearby places.</div>
                 </div>
               </div>
+              <div id="stNearestCard" class="hidden st-nearest-card"></div>
               <div id="osmResultsBox" class="hidden space-y-2.5 pt-3 border-t border-default">
-                <div class="flex justify-between items-center"><h3 id="osmResultsTitle" class="micro-label text-accent">Results</h3><button id="clearOsmResultsBtn" type="button" class="btn btn-sm">Clear</button></div>
+                <div class="flex flex-wrap justify-between items-center gap-2">
+                  <h3 id="osmResultsTitle" class="micro-label text-accent">Results</h3>
+                  <div class="flex items-center gap-1.5">
+                    <button id="stSeeMoreBtn" type="button" class="hidden btn btn-sm btn-ghost text-accent">See more</button>
+                    <button id="clearOsmResultsBtn" type="button" class="btn btn-sm">Clear</button>
+                  </div>
+                </div>
+                <div id="stBrandFilterRow" class="hidden trip-filter-row" role="group" aria-label="Filter fuel brand"></div>
                 <div id="osmResultsList" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs max-h-56 overflow-y-auto"></div>
               </div>
             </div>
@@ -1575,6 +1601,32 @@
                 </div>
               </div>
               <div id="systemsHealthGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs"></div>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="card p-5 space-y-3">
+              <div class="flex items-center gap-2.5">
+                <span class="vault-icon-badge" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>
+                </span>
+                <div>
+                  <h2 class="text-sm font-semibold text-primary">Climate &amp; Defrost</h2>
+                  <p class="text-[11px] text-muted">Read-only cabin, defogger &amp; rear heating state</p>
+                </div>
+              </div>
+              <div id="climateDefrostGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs"></div>
+            </div>
+            <div class="card p-5 space-y-3">
+              <div class="flex items-center gap-2.5">
+                <span class="vault-icon-badge" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+                </span>
+                <div>
+                  <h2 class="text-sm font-semibold text-primary">Exterior Lamps</h2>
+                  <p class="text-[11px] text-muted">Bulb, stop lamp, hazard &amp; discharge warnings</p>
+                </div>
+              </div>
+              <div id="exteriorLampsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs"></div>
             </div>
           </div>
           <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
