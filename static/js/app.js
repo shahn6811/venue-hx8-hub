@@ -722,16 +722,20 @@ function updateCountdowns() {
   const parkBtnEl = $("quickParkMapsBtn");
   if (pin && pin.is_parked && !isPrivacyMode()) {
     const stale = stalePin(pin);
+    const lagMin = gpsLagMin(pin, state.data?.latest);
+    const suffix = stale ? " · stale" : (lagMin != null ? " · lagging" : "");
+    const hintTitle = gpsStatusTitle(pin, state.data?.latest, stale, lagMin);
     const label = pin.location_time ? relativeAge(pin.location_time) : "time unknown";
     if (parkBtnEl && !parkBtnEl.classList.contains("hidden")) {
-      parkBtnEl.textContent = "Vehicle location · " + label + (stale ? " · stale" : "") + " →";
+      parkBtnEl.textContent = "Vehicle location · " + label + suffix + " →";
+      parkBtnEl.title = hintTitle;
     }
     if ($("kpiDustSub").dataset.ageTs) {
-      $("kpiCtx2Label").textContent = stale ? "Last known" : "Vehicle GPS";
-      $("kpiDustSub").dataset.ageSuffix = stale ? " · stale" : "";
-      $("kpiDustSub").classList.toggle("text-warn", stale);
-      $("kpiDustSub").classList.toggle("text-muted", !stale);
-      $("kpiDustSub").title = (stale ? "Unconfirmed GPS fix " : "GPS updated ") + pin.location_time + " IST";
+      $("kpiCtx2Label").textContent = (stale || lagMin != null) ? "Last known" : "Vehicle GPS";
+      $("kpiDustSub").dataset.ageSuffix = suffix;
+      $("kpiDustSub").classList.toggle("text-warn", stale || lagMin != null);
+      $("kpiDustSub").classList.toggle("text-muted", !stale && lagMin == null);
+      $("kpiDustSub").title = hintTitle;
     }
   }
   const alertTime = $("alertReadingTime");
@@ -964,6 +968,26 @@ function stalePin(pin) {
   return !Number.isFinite(age) || age < -300000 || age > 1800000;
 }
 
+function gpsLagMin(pin, latest = state.data?.latest) {
+  const vt = parseIstMs(latest?.vehicle_time);
+  const lt = parseIstMs(pin?.location_time);
+  if (!Number.isFinite(vt) || !Number.isFinite(lt)) return null;
+  const lag = (vt - lt) / 60000;
+  return lag > 15 ? Math.round(lag) : null;
+}
+
+function gpsStatusTitle(pin, latest, stale, lagMin) {
+  const locTs = pin?.location_time;
+  if (!locTs) return "Time unknown";
+  if (lagMin != null) {
+    const vehTs = latest?.vehicle_time ? ` vs ${latest.vehicle_time} IST` : "";
+    return `Cloud pin lagging ${fmtDur(lagMin)} behind car status (${locTs} IST${vehTs}). Tap the car-location icon in the Bluelink app to refresh GPS.`;
+  }
+  return stale
+    ? `Last recorded GPS fix: ${locTs} IST (matches car status time).`
+    : `GPS updated ${locTs} IST`;
+}
+
 function resolveParkPlaceLabel(lat, lon) {
   const key = `${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
   if (_parkGeoCache.has(key)) return _parkGeoCache.get(key);
@@ -1095,10 +1119,13 @@ function renderOverview() {
     const showPark = Boolean(sm.parking?.is_parked && sm.parking?.google_maps_url && !priv);
     parkBtn.classList.toggle("hidden", !showPark);
     if (showPark) {
+      const pStale = stalePin(sm.parking);
+      const pLag = gpsLagMin(sm.parking, latest);
+      const pSuffix = pStale ? " · stale" : (pLag != null ? " · lagging" : "");
       parkBtn.href = sm.parking.google_maps_url;
-      const ageLabel = sm.parking.location_time ? `${relativeAge(sm.parking.location_time)}${stalePin(sm.parking) ? " · stale" : ""}` : "time unknown";
+      const ageLabel = sm.parking.location_time ? `${relativeAge(sm.parking.location_time)}${pSuffix}` : "time unknown";
       parkBtn.textContent = `Vehicle location · ${ageLabel} →`;
-      parkBtn.title = sm.parking.location_time ? "Vehicle GPS · " + sm.parking.location_time + " IST" : "Time unknown";
+      parkBtn.title = gpsStatusTitle(sm.parking, latest, pStale, pLag);
     }
     else { parkBtn.removeAttribute("href"); parkBtn.removeAttribute("title"); }
   }
@@ -1236,7 +1263,10 @@ function renderOverview() {
       $("kpiDust").title = priv ? "" : locLabel;
       const locTs = sm.parking?.location_time;
       const isGpsStale = Boolean(locTs) && stalePin(sm.parking);
-      if (isGpsStale && !priv && $("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Last known";
+      const gpsLag = gpsLagMin(sm.parking, latest);
+      const isGpsWarn = isGpsStale || gpsLag != null;
+      const gpsSuffix = isGpsStale ? " · stale" : (gpsLag != null ? " · lagging" : "");
+      if (isGpsWarn && !priv && $("kpiCtx2Label")) $("kpiCtx2Label").textContent = "Last known";
       if (dustSub) {
         if (priv) {
           dustSub.textContent = "Hidden";
@@ -1246,12 +1276,10 @@ function renderOverview() {
           dustSub.title = "";
         } else {
           dustSub.dataset.ageTs = locTs || "";
-          dustSub.dataset.ageSuffix = isGpsStale ? " · stale" : "";
-          dustSub.textContent = locTs ? `${relativeAge(locTs)}${isGpsStale ? " · stale" : ""}` : "—";
-          dustSub.className = `text-[10px] whitespace-normal ${isGpsStale ? "text-warn" : "text-muted"}`;
-          dustSub.title = isGpsStale
-            ? `Last recorded GPS fix: ${locTs} IST. Current position unconfirmed.`
-            : (locTs ? `GPS updated ${locTs} IST` : "");
+          dustSub.dataset.ageSuffix = gpsSuffix;
+          dustSub.textContent = locTs ? `${relativeAge(locTs)}${gpsSuffix}` : "—";
+          dustSub.className = `text-[10px] whitespace-normal ${isGpsWarn ? "text-warn" : "text-muted"}`;
+          dustSub.title = gpsStatusTitle(sm.parking, latest, isGpsStale, gpsLag);
         }
       }
       setLocationTileInteractive(Boolean(sm.parking?.google_maps_url && !priv));
@@ -1781,14 +1809,19 @@ function renderSmart() {
   $("smParkState").textContent = parkTxt;
   $("smParkState").title = priv ? "" : parkTxt;
   const lockTxt = pk ? (pk.locked === false ? "Unlocked" : (pk.locked === true ? "Locked" : "Lock unknown")) : "—";
+  const pkLag = pk ? gpsLagMin(pk, state.data?.latest) : null;
+  const pkStale = Boolean(pk) && stalePin(pk);
+  const pkHint = pkLag != null
+    ? ` · Cloud pin lagging ${fmtDur(pkLag)} behind car status — tap Bluelink Map icon to refresh GPS`
+    : "";
   $("smParkSub").textContent = !isBluelink
     ? "Primary Bluelink vehicle only"
     : priv
       ? "Hidden in Privacy Mode"
       : pk
-        ? `${pk.is_parked && pk.parked_duration_min != null ? `Parked ${fmtDur(pk.parked_duration_min)} · ` : ""}${stalePin(pk) ? "Stale" : "Vehicle GPS"} · ${relativeAge(pk.location_time)} · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}`
+        ? `${pk.is_parked && pk.parked_duration_min != null ? `Parked ${fmtDur(pk.parked_duration_min)} · ` : ""}${pkStale ? "Stale" : (pkLag != null ? "Lagging" : "Vehicle GPS")} · ${relativeAge(pk.location_time)} · ${pk.location_time ? pk.location_time + " IST" : "Time unknown"} · ${lockTxt}${pkHint}`
         : "No GPS fix recorded yet";
-  $("smParkMapLink").textContent = stalePin(pk) ? "Review last vehicle location" : "Vehicle location →";
+  $("smParkMapLink").textContent = (pkStale || pkLag != null) ? "Review last vehicle location" : "Vehicle location →";
   $("smParkMapLink").classList.toggle("hidden", !isBluelink || !pk || priv);
   if (isBluelink && pk && !priv) $("smParkMapLink").href = pk.google_maps_url;
   else $("smParkMapLink").removeAttribute("href");
