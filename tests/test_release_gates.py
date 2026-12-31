@@ -1,5 +1,8 @@
 """Synthetic release regressions. No provider credentials or network required."""
 from concurrent.futures import ThreadPoolExecutor
+import json
+from threading import Barrier
+from uuid import uuid4
 import sqlite3
 from unittest.mock import Mock
 
@@ -98,10 +101,8 @@ def test_snapshot_count(sandbox):
     assert dashboard["analytics"]["total_snapshots"] == 3000
 
 
-def test_turso_conditional_batch_rolls_back():
+def _local_hrana(sql):
     # Emulate the Hrana stream on a local SQLite connection, including skipped steps.
-    sql = sqlite3.connect(":memory:", isolation_level=None)
-    sql.executescript("CREATE TABLE links(id INTEGER PRIMARY KEY);INSERT INTO links VALUES (1);")
     remote = TursoConnection("libsql://fixture.invalid", "fixture")
     def post(url, *, json, timeout):
         request, close = json["requests"]
@@ -128,7 +129,14 @@ def test_turso_conditional_batch_rolls_back():
         reply.json.return_value = {"results":[{"type":"ok","response":{"type":"batch","result":{
             "step_results":results, "step_errors":errors}}}]}
         return reply
-    remote._session = Mock(post=post)
+    remote._session = Mock(post=Mock(side_effect=post))
+    return remote
+
+
+def test_turso_conditional_batch_rolls_back():
+    sql = sqlite3.connect(":memory:", isolation_level=None)
+    sql.executescript("CREATE TABLE links(id INTEGER PRIMARY KEY);INSERT INTO links VALUES (1);")
+    remote = _local_hrana(sql)
     with pytest.raises(sqlite3.OperationalError):
         remote.execute_batch([("DELETE FROM links",()), ("INSERT INTO missing VALUES(2)",()),
                               ("INSERT INTO links VALUES(3)",())])
@@ -340,7 +348,6 @@ def test_phase3_valet_crossing():
 
 
 def test_offline_cost_receipts_and_stale_edits(sandbox):
-    from uuid import uuid4
     c = hub.app.test_client()
     scope = c.get("/api/dashboard").get_json()["app_meta"]["offline_scope"]
     payload = dict(vehicle_id=1, title="Fixture", amount=99)
@@ -363,3 +370,152 @@ def test_offline_cost_receipts_and_stale_edits(sandbox):
     assert c.post("/api/costs", json=payload, headers=headers).status_code == 409
     with sandbox.connect() as db:
         assert [r[0] for r in db.execute("SELECT amount FROM costs")] == [110]
+
+
+@pytest.mark.parametrize("path,field,body", [
+    ("/api/parking-note", "parking_note", {"timer_min": 30, "note": "Test level", "pillar": "Demo"}),
+    ("/api/parking-note", "parking_note", {"timer_ends_at": "2030-01-01T10:00:00+05:30", "note": "Test level"}),
+    ("/api/parking-note", "parking_note", {"timer_ends_at": "", "note": "Test level"}),
+    ("/api/parking-note", "parking_note", {"clear": True}),
+    ("/api/valet", "valet_mode", {"enabled": True, "max_speed_kmh": 45, "radius_m": 250}),
+    ("/api/valet", "valet_mode", {"enabled": False}),
+])
+def test_parked_action_retries(sandbox, path, field, body):
+    c = hub.app.test_client()
+    headers = {"Idempotency-Key": str(uuid4()), "X-Venue-Scope": hub._offline_scope()}
+    first = c.post(path, json=body, headers=headers)
+    assert first.status_code == 200 and "X-Idempotent-Replay" not in first.headers
+    assert first.headers.get("X-Venue-Receipt") == headers["Idempotency-Key"]
+    result = first.get_json()
+    # Another unrelated change must be present in the dashboard on replay.
+    hub.store.set_runtime_meta("emergency_card", {"ice_name": "Later change"})
+    retry = c.post(path, json=dict(reversed(list(body.items()))), headers=headers)
+    assert retry.status_code == 200 and retry.headers.get("X-Idempotent-Replay") == "1"
+    assert retry.headers.get("X-Venue-Receipt") == headers["Idempotency-Key"]
+    assert retry.get_json()["dashboard"]["emergency_card"]["ice_name"] == "Later change"
+    assert retry.get_json()[field] == result[field] == hub.store.get_runtime_meta(field)
+    assert retry.get_json().get("warning") == result.get("warning")
+    if body.get("enabled"):
+        assert result["warning"] and result[field]["anchor_lat"] is None
+    changed = {"enabled": not body.get("enabled")} if field == "valet_mode" else {"note": "Other"}
+    assert c.post(path, json=changed, headers=headers).status_code == 409
+    assert c.post(path, json=body, headers={**headers, "X-Venue-Scope": "other"}).status_code == 409
+    with sandbox.connect() as db:
+        rows = db.execute("SELECT path,status_code,response_json FROM idempotency_keys").fetchall()
+    assert len(rows) == 1 and rows[0]["path"] == path and rows[0]["status_code"] == 200
+    assert set(json.loads(rows[0]["response_json"])) == {"fingerprint", "result_digest"}
+    # A delayed retry cannot undo a newer action or claim the old status is still active.
+    assert c.post(path, json=changed, headers={"Idempotency-Key": str(uuid4())}).status_code == 200
+    current = hub.store.get_runtime_meta(field)
+    assert c.post(path, json=body, headers=headers).status_code == 409
+    assert hub.store.get_runtime_meta(field) == current != result[field]
+
+
+@pytest.mark.parametrize("path,field,body", [
+    ("/api/parking-note", "parking_note", {"timer_min": 60}),
+    ("/api/valet", "valet_mode", {"enabled": True}),
+])
+@pytest.mark.parametrize("different", [False, True])
+def test_parked_action_concurrent_claim(sandbox, monkeypatch, path, field, body, different):
+    # Force both requests past the receipt lookup before either writes.
+    barrier = Barrier(2, timeout=10)
+    original = hub.store.set_runtime_meta
+
+    def concurrent(name, *args, **kwargs):
+        if name == field:
+            barrier.wait()
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(hub.store, "set_runtime_meta", concurrent)
+    headers = {"Idempotency-Key": str(uuid4())}
+    other = {"enabled": False} if field == "valet_mode" else {"timer_min": 120}
+
+    def post(data):
+        return hub.app.test_client().post(path, headers=headers, json=data)
+
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(post, [body, other if different else body]))
+    assert sorted(r.status_code for r in responses) == [200, 409 if different else 200]
+    assert sum("X-Idempotent-Replay" in r.headers for r in responses) == (0 if different else 1)
+    for r in responses:
+        if r.status_code == 200:
+            assert r.get_json()[field] == hub.store.get_runtime_meta(field)
+    with sandbox.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM idempotency_keys").fetchone()[0] == 1
+
+
+def test_parked_action_validation_and_rollback(sandbox):
+    c = hub.app.test_client()
+    path = "/api/parking-note"
+    headers = {"Idempotency-Key": str(uuid4())}
+    body = {"timer_min": 120}
+    assert c.post(path, headers=headers, json={"timer_ends_at": "invalid"}).status_code == 400
+    assert c.post(path, headers=headers, json={"clear": "false"}).status_code == 400
+    assert c.post(path, headers=headers, json=[]).status_code == 400
+    assert c.post(path, headers={"Idempotency-Key": "a"*129}, json=body).status_code == 400
+    assert c.post(path, headers={"Idempotency-Key": " "}, json=body).status_code == 400
+    assert c.post("/api/valet", headers=headers, json={"enabled": "no"}).status_code == 400
+    with sandbox.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM idempotency_keys").fetchone()[0] == 0
+        db.execute("""CREATE TRIGGER fail_parking BEFORE INSERT ON app_meta WHEN NEW.key='parking_note'
+                      BEGIN SELECT RAISE(ABORT,'test rollback'); END""")
+    assert c.post(path, headers=headers, json=body).status_code == 409
+    with sandbox.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM idempotency_keys").fetchone()[0] == 0
+        db.execute("DROP TRIGGER fail_parking")
+    assert c.post(path, headers=headers, json=body).status_code == 200
+    # The same action ID on another endpoint has its own namespace.
+    assert c.post("/api/valet", headers=headers, json={"enabled": False}).status_code == 200
+    # Older clients without an operation ID still submit independent edits.
+    assert c.post(path, json={"note": "Legacy"}).status_code == 200
+    assert c.post(path, json={"clear": True}).get_json()["parking_note"] is None
+    with sandbox.connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM idempotency_keys").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("path,field,body", [
+    ("/api/parking-note", "parking_note", {"timer_min": 60}),
+    ("/api/valet", "valet_mode", {"enabled": True}),
+])
+def test_parked_action_lost_reply(sandbox, monkeypatch, path, field, body):
+    # Lose the response after the transaction commits, as during a disconnected drive.
+    c = hub.app.test_client()
+    headers = {"Idempotency-Key": str(uuid4())}
+    original = hub.store.set_runtime_meta
+
+    def lose_reply(name, *args, **kwargs):
+        original(name, *args, **kwargs)
+        if name == field:
+            raise sqlite3.OperationalError("simulated loss after commit")
+
+    monkeypatch.setattr(hub.store, "set_runtime_meta", lose_reply)
+    assert c.post(path, json=body, headers=headers).status_code >= 500
+    saved = hub.store.get_runtime_meta(field)
+    assert saved
+    retry = c.post(path, json=body, headers=headers)
+    assert retry.status_code == 200 and retry.headers.get("X-Idempotent-Replay") == "1"
+    assert retry.get_json()[field] == saved
+
+
+def test_parked_action_turso_batch_and_rollback(sandbox, monkeypatch):
+    with sandbox.connect() as db:
+        db.isolation_level = None
+        remote = _local_hrana(db)
+        monkeypatch.setattr(hub.store, "_connect", lambda: remote)
+        op = (str(uuid4()), "/api/parking-note", "fingerprint")
+        save = hub.store.set_runtime_meta
+        save("parking_note", {"note": "First"}, operation=op)
+        assert remote._session.post.call_count == 1
+        with pytest.raises(sqlite3.IntegrityError):
+            save("parking_note", {"note": "Other"}, operation=op)
+        assert json.loads(db.execute("SELECT value FROM app_meta WHERE key='parking_note'").fetchone()[0]) == {"note": "First"}
+        db.execute("""CREATE TRIGGER fail_valet BEFORE INSERT ON app_meta WHEN NEW.key='valet_mode'
+                      BEGIN SELECT RAISE(ABORT,'test rollback'); END""")
+        valet_op = (str(uuid4()), "/api/valet", "fingerprint")
+        with pytest.raises(sqlite3.OperationalError):
+            save("valet_mode", {"enabled": True}, operation=valet_op)
+        assert not db.in_transaction
+        assert db.execute("SELECT COUNT(*) FROM idempotency_keys").fetchone()[0] == 1
+        db.execute("DROP TRIGGER fail_valet")
+        save("valet_mode", {"enabled": True}, operation=valet_op)
+        assert db.execute("SELECT COUNT(*) FROM idempotency_keys").fetchone()[0] == 2

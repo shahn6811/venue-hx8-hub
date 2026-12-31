@@ -69,6 +69,7 @@ from smart_features import (
 from itsdangerous import BadData, URLSafeTimedSerializer
 from hybrid_gps import read_live_phone_trip, read_track, save_points, prune_tracks
 from telemetry_store import TelemetryStore
+from scripts.recovery import digest_json
 from time_utils import IST
 from trip_rules import TripConflict, revision
 from vault_store import CarSuperAppStore
@@ -2417,6 +2418,26 @@ _CREATES = {
 }
 
 
+_PARKED_WRITES = {"/api/parking-note": "parking_note", "/api/valet": "valet_mode"}
+_VALET_WAITING = "Waiting for fresh parked GPS. The first confirmed parked fix will set the boundary."
+
+
+def _replay_parked(path, receipt):
+    field = _PARKED_WRITES[path]
+    dashboard = _build_dashboard(limit=30, light=True) if field == "valet_mode" else _build_dashboard()
+    current = dashboard[field]
+    if digest_json(current) != receipt.get("result_digest"):
+        # A newer edit, anchor or alert superseded this request. Never reapply
+        # the old intent or return the newer state as the original confirmation.
+        return jsonify(error="Already saved, but the state has since changed. Sync before retrying."), 409
+    payload = {"ok": True, field: current, "dashboard": dashboard}
+    if field == "valet_mode" and current.get("enabled") and current.get("anchor_lat") is None:
+        payload["warning"] = _VALET_WAITING
+    response = jsonify(payload)
+    response.headers["X-Idempotent-Replay"] = "1"
+    return response, 200
+
+
 def _replay():
     key, path, fingerprint = g.operation
     with db_mgr._lock, db_mgr.connect() as conn:
@@ -2424,9 +2445,12 @@ def _replay():
         if not row:
             return None
         receipt = json.loads(row["response_json"])
-        if "fingerprint" in receipt:
-            if receipt["fingerprint"] != fingerprint:
-                return jsonify(error="This operation ID already belongs to another change."), 409
+        if "fingerprint" in receipt and receipt["fingerprint"] != fingerprint:
+            return jsonify(error="This operation ID already belongs to another change."), 409
+        if path in _PARKED_WRITES:
+            if "fingerprint" not in receipt:
+                return jsonify(error="Cannot verify previous operation. Sync before retrying."), 409
+        elif "fingerprint" in receipt:
             table, field = _CREATES.get("/api/costs" if path.startswith("/api/costs/") else path,
                                         ("refuel_events", "refuel"))
             record = conn.execute(f"SELECT * FROM {table} WHERE id=?", (receipt["id"],)).fetchone()
@@ -2434,6 +2458,8 @@ def _replay():
         else:
             # Older builds stored a dashboard. Do not replay stale telemetry.
             payload = {k: v for k, v in receipt.items() if k != "dashboard"}
+    if path in _PARKED_WRITES:
+        return _replay_parked(path, receipt)
     response = jsonify(payload)
     response.headers["X-Idempotent-Replay"] = "1"
     return response, (201 if path in _CREATES else 200)
@@ -2447,7 +2473,11 @@ def _check_idempotency():
     scope = request.headers.get("X-Venue-Scope")
     if scope is not None and scope != _offline_scope():
         return jsonify(error="Hub changed. Review this change before retrying."), 409
-    if not raw or not (request.endpoint == "api_cost_update" or refuel_write or (request.method == "POST" and request.path in _CREATES)):
+    parked = request.method == "POST" and request.path in _PARKED_WRITES
+    if parked and "Idempotency-Key" in request.headers and not (raw and raw.isascii() and raw.isprintable()):
+        return jsonify(error="Invalid operation ID."), 400
+    if not raw or not (parked or request.endpoint == "api_cost_update" or refuel_write
+                       or (request.method == "POST" and request.path in _CREATES)):
         return None
     if len(raw) > 128:
         return jsonify(error="Operation ID too long."), 400
@@ -2558,9 +2588,11 @@ def api_fastag_webhook():
 
 @app.post("/api/parking-note")
 def api_parking_note_save():
-    body = _json_dict()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or ("clear" in body and not isinstance(body["clear"], bool)):
+        return jsonify(error="Expected a parking note object and a boolean clear flag."), 400
     if body.get("clear"):
-        store.set_runtime_meta("parking_note", None)
+        store.set_runtime_meta("parking_note", None, operation=g.operation)
         return jsonify({"ok": True, "parking_note": None, "dashboard": _build_dashboard()})
     note_txt = str(body.get("note") or "").strip()[:240]
     pillar = str(body.get("pillar") or "").strip()[:60]
@@ -2580,7 +2612,7 @@ def api_parking_note_save():
         "timer_ends_at": timer_ends,
         "updated_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
     }
-    store.set_runtime_meta("parking_note", payload)
+    store.set_runtime_meta("parking_note", payload, operation=g.operation)
     return jsonify({"ok": True, "parking_note": payload, "dashboard": _build_dashboard()})
 
 
@@ -2611,7 +2643,7 @@ def api_valet_toggle():
             return jsonify({"error": str(exc)}), 400
         anchored = can_anchor(latest)
         if not anchored:
-            warning = "Waiting for fresh parked GPS. The first confirmed parked fix will set the boundary."
+            warning = _VALET_WAITING
         cfg = {
             "enabled": True,
             "max_speed_kmh": max_spd,
@@ -2629,7 +2661,7 @@ def api_valet_toggle():
     else:
         prev = store.get_runtime_meta("valet_mode", {})
         cfg = {**(prev if isinstance(prev, dict) else {}), "enabled": False, "stopped_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST")}
-    store.set_runtime_meta("valet_mode", cfg)
+    store.set_runtime_meta("valet_mode", cfg, operation=g.operation)
     return jsonify({"ok": True, "valet_mode": cfg, **({"warning": warning} if warning else {}), "dashboard": _build_dashboard(limit=30, light=True)})
 
 

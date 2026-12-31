@@ -14,12 +14,14 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from typing import Any, Dict, List, Optional
 import xml.sax.saxutils as saxutils
 
 from config import DEFAULT_SETTINGS, LEGACY_DESKTOP_JSON_FILE, LEGACY_JSONL_FILE
 from db_manager import connect_sqlite, get_db_lock
+from scripts.recovery import digest_json
 
 from time_utils import FMT, IST, now_ist_str as _now_ist_str, parse_dt as _parse_dt
 from trip_rules import check_revision, expire_active, TripConflict
@@ -410,13 +412,12 @@ class TelemetryStore:
                 WHERE substr(app_meta.value,1,19) <= datetime('now')""", (owner,))
             return cur.rowcount == 1
 
+    _UPSERT_META = ("INSERT INTO app_meta (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+
     def _set_meta(self, conn: sqlite3.Connection, key: str, value: Any) -> None:
         raw = value if isinstance(value, str) else json.dumps(value)
-        conn.execute(
-            "INSERT INTO app_meta (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, raw),
-        )
+        conn.execute(self._UPSERT_META, (key, raw))
 
     def _get_meta(self, conn: sqlite3.Connection, key: str, default: Any = None) -> Any:
         row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
@@ -508,9 +509,26 @@ class TelemetryStore:
             self._detect_refuels_locked(conn)
         return self.get_settings()
 
-    def set_runtime_meta(self, key: str, value: Any) -> None:
+    def set_runtime_meta(self, key: str, value: Any, *, operation=None) -> None:
         with self._lock, self._connect() as conn:
-            self._set_meta(conn, key, value)
+            if not operation:
+                self._set_meta(conn, key, value)
+                return
+            # Claim first. A competing worker cannot overwrite state before losing
+            # the unique insert. Do not retain locations, notes or dashboards here.
+            op_id, path, fingerprint = operation
+            receipt = json.dumps({"fingerprint": fingerprint, "result_digest": digest_json(value)})
+            statements = [
+                ("INSERT INTO idempotency_keys(key,method,path,status_code,response_json,created_at) "
+                 "VALUES (?, 'POST', ?, 200, ?, ?)", (op_id, path, receipt, time.time())),
+                (self._UPSERT_META, (key, json.dumps(value))),
+            ]
+            if hasattr(conn, "execute_batch"):
+                # Turso's individual execute calls would commit separately.
+                conn.execute_batch(statements)
+            else:
+                for sql, args in statements:
+                    conn.execute(sql, args)
 
     def get_runtime_meta(self, key: str, default: Any = None) -> Any:
         with self._lock, self._connect() as conn:
