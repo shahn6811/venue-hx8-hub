@@ -692,6 +692,22 @@ function buildIndiaGuideTopics(data) {
       formula: "POST /api/remote/command · CSRF + auth + 30s cooldown + ephemeral PIN",
       note: "PINs entered in the confirm box are never saved to localStorage, database, or logs. Demo Mode is completely simulated.",
     },
+    {
+      flag: "ui_v2_ia",
+      cat: "System",
+      title: "Simplified Layout (IA v2)",
+      summary: "Streamlines 12 views into 5 intent pillars (Now, Drives & Timeline, Fuel & Costs, Care, Around) plus Reports/Flags utilities and 4 safe Feature-Flag Presets.",
+      badge: "LAYOUT",
+      badgeCls: "badge-info",
+      live: "Switch live anytime via Sidebar Layout Pill, Mobile More Drawer, Settings → Account (Follow Flag / Classic / v2), or ?ui=v2 / ?ui=classic.",
+      how: [
+        "Groups related screens behind contextual sub-nav pills (Drives | Activity Timeline, Fuel Log | Costs & FASTag | Analysis, Glovebox & Tyres | Health & Reminders, Flags | Guide) identically across Web and Android.",
+        "Adds 4 safe Feature-Flag Presets (Essential, Road-Tripper, India Pro, Power User) with diff confirmation before turning off flags. Sensitive toggles (Remote Car Controls, Optional phone trips, Online maps) always remain manual opt-in.",
+        "Settings → Account includes Follow Flag so a local device override never silently locks out the synced ui_v2_ia server flag.",
+      ],
+      formula: "URL (?ui=v2|classic) → local override (Follow Flag resets it) → server flag (ui_v2_ia)",
+      note: "Zero data migration or lost bookmarks — Demo Mode previews layout changes without overwriting your saved preference.",
+    },
   ];
   return all.filter((item) => flags[item.flag] === true);
 }

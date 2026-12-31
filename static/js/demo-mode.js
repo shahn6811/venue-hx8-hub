@@ -345,6 +345,7 @@ export function buildDemoDashboard() {
       { key: "driving_streaks", label: "Driving Streaks & Fuel-Price Timing", group: "India Suite", description: "Longest drive, best tank, night run, top pump & 6-mo price range.", default: false, applies_to: "Both", enabled: false },
       { key: "breakdown_mode", label: "One-Tap Roadside Breakdown Screen", group: "India Suite", description: "Offline emergency card with cached GPS, RSA, policy & ICE.", default: false, applies_to: "Web", enabled: false },
       { key: "bluelink_remote_controls", label: "Remote Car Controls (Lock / Engine / Climate / Lights)", group: "Telemetry", description: "PIN-protected, cooldown-gated Hyundai Bluelink remote actions. Off by default.", default: false, applies_to: "Web", enabled: false },
+      { key: "ui_v2_ia", label: "Simplified Layout (IA v2)", group: "System", description: "Streamlined 5-pillar navigation + flag presets + instant Classic/v2 switcher.", default: false, applies_to: "Both", enabled: false },
     ],
     india: {
       toll_match: { trip_tolls: {}, unmatched_count: 0, total_tolls_logged: 1, total_matched_inr: 0 },

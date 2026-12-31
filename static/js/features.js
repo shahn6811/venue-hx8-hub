@@ -1,5 +1,6 @@
 import { isPrivacyMode } from "./demo-mode.js";
 import { $, esc, fmtDist, fmtEcon, fmtINR, fmtSpeed, fmtVol, state } from "./core.js";
+import { confirmDialog } from "./ui-shell.js";
 
 export function applyFeatureFlags(flags) {
   if (!flags || typeof flags !== "object") return;
@@ -372,6 +373,46 @@ export function renderSmartExtras(data) {
   }
 }
 
+// Sensitive/device flags (bluelink_remote_controls, hybrid_gps, external_location,
+// sentry_telemetry, home_widget, app_lock, offsite_backups, ui_v2_ia) are intentionally
+// excluded from 1-click presets so they always require explicit manual opt-in.
+const PRESET_ESSENTIAL_ON = new Set([
+  "smart_insights", "battery_forecast", "city_highway_split", "parking_note",
+  "receipt_parser", "fastag_webhook", "costs_tab", "stations_tab",
+  "emergency_card", "valet_guard", "service_brief", "report_center",
+]);
+const PRESET_ROAD_TRIP_ON = new Set([
+  ...PRESET_ESSENTIAL_ON,
+  "trip_planner", "trip_split", "route_planner", "highway_corridors", "trip_postcard",
+]);
+const PRESET_INDIA_PRO_ON = new Set([
+  ...PRESET_ROAD_TRIP_ON,
+  "toll_trip_match", "e20_breakeven", "bunk_trust_tags", "india_doc_presets",
+  "service_checklist", "wash_care_counter", "seasonal_coach", "asc_bill_auditor",
+  "fastag_wallet", "pump_blackbox", "resale_dossier", "arai_cab_gauge",
+  "driving_streaks", "breakdown_mode",
+]);
+const PRESET_POWER_ON = new Set([
+  ...PRESET_INDIA_PRO_ON,
+  "geo_resilience", "air_quality_compare", "enhanced_routing", "receipt_ocr", "expo_push_alerts",
+]);
+const PRESET_MANAGED_KEYS = Array.from(PRESET_POWER_ON);
+const buildPresetMap = (onSet) => Object.fromEntries(PRESET_MANAGED_KEYS.map((k) => [k, onSet.has(k)]));
+const FLAG_PRESETS = {
+  essential: buildPresetMap(PRESET_ESSENTIAL_ON),
+  road_tripper: buildPresetMap(PRESET_ROAD_TRIP_ON),
+  india_pro: buildPresetMap(PRESET_INDIA_PRO_ON),
+  power_user: buildPresetMap(PRESET_POWER_ON),
+};
+const PRESET_LABELS = { essential: "Essential", road_tripper: "Road-Tripper", india_pro: "India Pro", power_user: "Power User" };
+
+function detectActivePreset(flags) {
+  for (const [name, map] of Object.entries(FLAG_PRESETS)) {
+    if (PRESET_MANAGED_KEYS.every((k) => Boolean(flags[k]) === map[k])) return name;
+  }
+  return "custom";
+}
+
 export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   if (!data) return;
   const flags = data.feature_flags || {};
@@ -379,9 +420,72 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   renderHomeSmartStrip(data);
   renderSmartExtras(data);
 
-  // Feature Flags toggle grid
   const reg = data.feature_registry || [];
+  const labelByKey = Object.fromEntries(reg.map((it) => [it.key, it.label]));
+  const activePreset = detectActivePreset(flags);
+  if ($("activePresetBadge")) {
+    $("activePresetBadge").textContent = PRESET_LABELS[activePreset] || "Custom";
+    $("activePresetBadge").className = `badge text-[9.5px]${activePreset === "custom" ? "" : " badge-ok"}`;
+  }
+  const presetBtns = Array.from(document.querySelectorAll("[data-flag-preset]"));
+  presetBtns.forEach((btn) => {
+    const isAct = btn.dataset.flagPreset === activePreset;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-pressed", String(isAct));
+    btn.onclick = async () => {
+      const name = btn.dataset.flagPreset;
+      const preset = FLAG_PRESETS[name];
+      if (!preset) return;
+      if (state.data?.demo_mode) {
+        return showToast("Exit Demo Mode to apply live feature presets.", "info");
+      }
+      const curFlags = state.data?.feature_flags || {};
+      const toEnable = PRESET_MANAGED_KEYS.filter((k) => preset[k] && !curFlags[k]);
+      const toDisable = PRESET_MANAGED_KEYS.filter((k) => !preset[k] && curFlags[k]);
+      if (!toEnable.length && !toDisable.length) {
+        return showToast(`Already using ${PRESET_LABELS[name] || name} preset.`, "info");
+      }
+      if (toDisable.length > 0 || name === "power_user") {
+        const lines = [];
+        if (toEnable.length) lines.push(`Enable (${toEnable.length}): ${toEnable.slice(0, 6).map((k) => labelByKey[k] || k).join(", ")}${toEnable.length > 6 ? ` +${toEnable.length - 6} more` : ""}.`);
+        if (toDisable.length) lines.push(`Disable (${toDisable.length}): ${toDisable.slice(0, 6).map((k) => labelByKey[k] || k).join(", ")}${toDisable.length > 6 ? ` +${toDisable.length - 6} more` : ""}.`);
+        if (name === "power_user") lines.push("Sensitive flags (Remote Car Controls, Optional phone trips, Online maps) stay manual opt-in below.");
+        const ok = await confirmDialog({
+          title: `Apply ${PRESET_LABELS[name] || name} preset?`,
+          body: lines.join(" "),
+          confirmText: `Apply ${PRESET_LABELS[name] || name}`,
+          cancelText: "Cancel",
+          destructive: toDisable.length > 0,
+        });
+        if (!ok) return;
+      }
+      presetBtns.forEach((b) => { b.disabled = true; });
+      try {
+        const r = await fetch("/api/features", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ flags: preset }),
+        });
+        if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.dashboard) {
+          onApplyDashboard(j.dashboard);
+          showToast(`Applied ${PRESET_LABELS[name] || name} preset (+${toEnable.length} / −${toDisable.length}). Layout & sensitive flags unchanged.`, "success");
+        } else {
+          showToast(j.error || `Could not apply preset (HTTP ${r.status}).`, "danger");
+        }
+      } catch {
+        showToast("Network error while applying preset.", "danger");
+      } finally {
+        presetBtns.forEach((b) => { b.disabled = false; });
+      }
+    };
+  });
+
+  // Feature Flags toggle grid
   const flagHost = $("featureFlagsList");
+  let localUiOv = null;
+  try { const v = localStorage.getItem("venue_ui_mode"); if (v === "v2" || v === "classic") localUiOv = v; } catch {}
   const intStat = data.integration_status || {};
   const integrationBadge = (key) => {
     const map = {
@@ -415,6 +519,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
                   ${integrationBadge(it.key)}
                 </div>
                 <div class="text-[11px] text-muted mt-0.5 leading-snug">${esc(it.description)}</div>
+                ${it.key === "ui_v2_ia" && localUiOv ? `<div class="v2-override-hint">Local override (${esc(localUiOv === "v2" ? "Simplified v2" : "Classic")}) is active on this browser — choose Follow Flag in Settings → Account to sync this toggle.</div>` : ""}
               </div>
               <input type="checkbox" data-toggle-flag="${esc(it.key)}" ${it.enabled ? "checked" : ""} class="mt-0.5 shrink-0" style="width:16px;height:16px;accent-color:var(--accent)" />
             </label>`).join("")}
