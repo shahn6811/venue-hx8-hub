@@ -3805,9 +3805,50 @@ dialog.shell-dialog .btn { min-height: 40px; }
 .trip-gap-group[open] .trip-gap-summary::after { content: "Hide"; font-size: 10.5px; color: var(--accent-text); }
 .trip-gap-summary:hover { color: var(--text); }
 .trip-log-gap-btn { border-color: var(--border-accent); color: var(--accent-text); }
+.mid-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 8px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.mid-mode-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.mid-mode-btn:hover { color: var(--text); }
+.mid-mode-btn.is-active { background: var(--accent-soft); color: var(--accent-text); }
+.st-nearest-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-accent);
+  background: var(--accent-soft);
+}
+.st-list-expanded { max-height: 460px !important; }
 @media (max-width: 767px) {
+  .mid-mode-btn { min-height: 44px; min-width: 44px; padding: 4px 12px; }
   .trip-gap-summary { min-height: 44px; }
   #tab-journeys .trip-card-shell:has(.trip-log-gap-btn) .trip-meta-row { padding-right: 102px !important; }
+  #tab-stations .st-poi-row,
+  #tab-stations #stBrandFilterRow { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
+  #tab-stations .st-poi-row::-webkit-scrollbar,
+  #tab-stations #stBrandFilterRow::-webkit-scrollbar { display: none; }
+  #tab-stations .trip-filter-chip { flex-shrink: 0; min-height: 44px; min-width: 44px; }
+  #tab-stations :is(.st-view-toggle .subtab-btn, #findNearbyStationsBtn, #findOnRouteBtn, #stSeeMoreBtn, #clearOsmResultsBtn, #stNearSaveBtn) { min-height: 44px; }
+  #tab-stations .st-nearest-card a.btn { min-height: 44px; display: inline-flex; align-items: center; }
 }
 .trip-speed-legend {
   display: flex;

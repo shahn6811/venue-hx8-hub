@@ -2081,17 +2081,24 @@ def api_stations_nearby():
         return jsonify({"error": "lat and lon are required."}), 400
     try:
         lat, lon = _validate_lat_lon(body["lat"], body["lon"])
-        radius_m = int(body.get("radius_m") or 8000)
+        radius_m = max(1000, min(30000, int(body.get("radius_m") or 8000)))
+        category = str(body.get("category") or "fuel").strip().lower()
+        from external_apis import NEARBY_POI_CATEGORIES
+        if category not in NEARBY_POI_CATEGORIES:
+            raise ValueError(f"Unsupported category: {category}")
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
     flags = get_feature_flags(store.get_runtime_meta)
     if not flags.get("external_location"):
         return jsonify({"error": "Online maps and place names are disabled in Feature Flags."}), 403
     try:
-        return jsonify({"stations": fetch_nearby_stations(lat, lon, radius_m=radius_m, resilient=bool(flags.get("geo_resilience")))})
+        items = fetch_nearby_stations(
+            lat, lon, radius_m=radius_m, resilient=bool(flags.get("geo_resilience")), category=category
+        )
+        return jsonify({"stations": items, "category": category, "radius_m": radius_m})
     except Exception as exc:
-        logger.warning("Nearby station search failed: %s", type(exc).__name__)
-        return jsonify({"error": "Station search failed — try again later."}), 502
+        logger.warning("Nearby POI search failed (%s): %s", category, type(exc).__name__)
+        return jsonify({"error": "Nearby search failed — try again later."}), 502
 
 
 @app.post("/api/stations/on-route")

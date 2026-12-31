@@ -295,7 +295,46 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
-def _parse_overpass_elements(elements: List[Dict[str, Any]], ref_lat: float, ref_lon: float) -> List[Dict[str, Any]]:
+NEARBY_POI_CATEGORIES: Dict[str, Tuple[str, str]] = {
+    "fuel": ("Filling Stations", "Petrol Pump"),
+    "dealer": ("Hyundai Dealers / ASC", "Hyundai Dealer / Service"),
+    "food": ("Eat & Drink", "Restaurant / Cafe"),
+    "repair": ("Tyre & Repair", "Tyre / Repair Shop"),
+    "hospital": ("Hospitals", "Hospital / Clinic"),
+    "parking": ("Parking", "Parking"),
+    "multiplex": ("Multiplex / Cinema", "Cinema"),
+}
+
+
+def _overpass_poi_clauses(category: str, radius_m: int, lat: float, lon: float) -> str:
+    around = f"(around:{radius_m},{lat:.5f},{lon:.5f})"
+    if category == "dealer":
+        return (
+            f'node["shop"="car"]["brand"~"Hyundai",i]{around};'
+            f'way["shop"="car"]["brand"~"Hyundai",i]{around};'
+            f'node["shop"="car_repair"]["name"~"Hyundai",i]{around};'
+            f'way["shop"="car_repair"]["name"~"Hyundai",i]{around};'
+        )
+    selectors = {
+        "fuel": '["amenity"="fuel"]',
+        "food": '["amenity"~"^(restaurant|cafe|fast_food)$"]',
+        "repair": '["shop"~"^(car_repair|tyres)$"]',
+        "hospital": '["amenity"~"^(hospital|clinic)$"]',
+        "parking": '["amenity"="parking"]',
+        "multiplex": '["amenity"="cinema"]',
+    }
+    sel = selectors[category]
+    return f'node{sel}{around};way{sel}{around};'
+
+
+def _parse_overpass_elements(
+    elements: List[Dict[str, Any]],
+    ref_lat: float,
+    ref_lon: float,
+    *,
+    fallback_name: str = "Petrol Pump",
+    category: str = "fuel",
+) -> List[Dict[str, Any]]:
     stations: List[Dict[str, Any]] = []
     seen = set()
     for el in elements:
@@ -304,14 +343,16 @@ def _parse_overpass_elements(elements: List[Dict[str, Any]], ref_lat: float, ref
         if lat is None or lon is None:
             continue
         tags = el.get("tags") or {}
-        name = tags.get("name") or tags.get("brand") or tags.get("operator") or "Petrol Pump"
+        name = tags.get("name") or tags.get("brand") or tags.get("operator") or fallback_name
         key = (round(float(lat), 4), round(float(lon), 4))
         if key in seen:
             continue
         seen.add(key)
+        default_brand = "Fuel Station" if category == "fuel" else NEARBY_POI_CATEGORIES.get(category, ("Place", "Place"))[0]
         stations.append({
             "name": name,
-            "brand": tags.get("brand") or tags.get("operator") or "Fuel Station",
+            "brand": tags.get("brand") or tags.get("operator") or default_brand,
+            "category": category,
             "lat": round(float(lat), 6),
             "lon": round(float(lon), 6),
             "address": ", ".join(p for p in (tags.get("addr:street"), tags.get("addr:city")) if p) or None,
@@ -322,20 +363,32 @@ def _parse_overpass_elements(elements: List[Dict[str, Any]], ref_lat: float, ref
     return stations[:40]
 
 
-def fetch_nearby_stations(lat: float, lon: float, radius_m: int = 8000, *, resilient: bool = False) -> List[Dict[str, Any]]:
+def fetch_nearby_stations(
+    lat: float,
+    lon: float,
+    radius_m: int = 8000,
+    *,
+    resilient: bool = False,
+    category: str = "fuel",
+) -> List[Dict[str, Any]]:
+    cat = str(category or "fuel").strip().lower()
+    if cat not in NEARBY_POI_CATEGORIES:
+        raise ValueError(f"Unsupported category: {cat}")
     radius_m = max(1000, min(30000, int(radius_m)))
-    if resilient:
+    if resilient and cat == "fuel":
         geo_res = _fetch_geoapify_stations(lat, lon, radius_m)
         if geo_res is not None:
             return geo_res
-    query = (
-        f'[out:json][timeout:12];'
-        f'(node["amenity"="fuel"](around:{radius_m},{lat:.5f},{lon:.5f});'
-        f'way["amenity"="fuel"](around:{radius_m},{lat:.5f},{lon:.5f}););'
-        f'out center tags 40;'
-    )
+    clauses = _overpass_poi_clauses(cat, radius_m, lat, lon)
+    query = f'[out:json][timeout:12];({clauses});out center tags 40;'
     data = _fetch_overpass_with_mirrors(query, timeout=14.0, max_attempts=2, resilient=resilient)
-    return _parse_overpass_elements(data.get("elements") or [], lat, lon)
+    return _parse_overpass_elements(
+        data.get("elements") or [],
+        lat,
+        lon,
+        fallback_name=NEARBY_POI_CATEGORIES[cat][1],
+        category=cat,
+    )
 
 
 def fetch_stations_on_route(coords: List[Tuple[float, float]], buffer_km: float = 1.5, timeout: float = 16.0, max_attempts: int = 2, *, resilient: bool = False) -> List[Dict[str, Any]]:

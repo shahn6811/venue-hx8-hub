@@ -40,6 +40,52 @@ _SNAP_BASE_COLS = (
 )
 
 
+def _extract_climate_extras(raw_veh_json: Optional[str]) -> Dict[str, Optional[bool]]:
+    """Read-only defrost / AC state from latest raw_vehicle_json (None when unreported)."""
+    out: Dict[str, Optional[bool]] = {"front_defrost": None, "rear_defrost": None, "ac_on": None}
+    if not raw_veh_json:
+        return out
+    try:
+        raw = json.loads(raw_veh_json)
+    except (TypeError, ValueError):
+        return out
+    if not isinstance(raw, dict):
+        return out
+
+    def _pick(*paths):
+        for path in paths:
+            cur: Any = raw
+            for k in path:
+                if not isinstance(cur, dict) or k not in cur:
+                    cur = None
+                    break
+                cur = cur[k]
+            if cur in (0, 1, True, False):
+                return bool(cur)
+        return None
+
+    out["front_defrost"] = _pick(
+        ("defrost",),
+        ("Cabin", "HVAC", "Defrost", "Front", "State"),
+        ("Cabin", "HVAC", "FrontDefrost", "State"),
+        ("Cabin", "HVAC", "Row1", "Driver", "Defrost"),
+        ("Body", "Windshield", "Front", "Defog", "State"),
+    )
+    out["rear_defrost"] = _pick(
+        ("sideBackWindowHeat",),
+        ("Cabin", "HVAC", "Defrost", "Rear", "State"),
+        ("Cabin", "HVAC", "RearDefrost", "State"),
+        ("Cabin", "HVAC", "Vent", "RearDefog"),
+        ("Body", "Windshield", "Rear", "Defog", "State"),
+    )
+    out["ac_on"] = _pick(
+        ("airCtrlOn",),
+        ("Cabin", "HVAC", "Row1", "Driver", "AirControl", "State"),
+        ("Cabin", "HVAC", "Row1", "Driver", "AC", "State"),
+    )
+    return out
+
+
 def _csv_safe(val: Any) -> Any:
     if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + val
@@ -2185,6 +2231,11 @@ class TelemetryStore:
             recent_points = recent_points[-200:]
             latest_snap = dict(all_snaps[-1]) if all_snaps else None
             if latest_snap is not None:
+                raw_row = conn.execute(
+                    "SELECT raw_vehicle_json FROM telemetry_snapshots WHERE id = ?",
+                    (latest_snap["id"],),
+                ).fetchone()
+                latest_snap.update(_extract_climate_extras(raw_row["raw_vehicle_json"] if raw_row else None))
                 fix = recent_points[-1] if recent_points else {}
                 for key in fields.split(", "):
                     latest_snap[key] = fix.get(key)

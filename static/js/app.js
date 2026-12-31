@@ -174,6 +174,21 @@ let smEditingGfId = null;
 let stationSearchAbort = null;
 let visitedSort = "visits";
 let docStatusFilter = "all";
+let stPoiCategory = "fuel";
+let stRadiusM = 5000;
+let stBrandFilter = "all";
+let stViewMode = "map";
+const ST_POI_LABELS = {
+  fuel: "Filling Stations",
+  dealer: "Hyundai Dealers / ASC",
+  food: "Eat & Drink",
+  repair: "Tyre & Repair",
+  hospital: "Hospitals",
+  parking: "Parking",
+  multiplex: "Multiplex",
+};
+const VALID_MID_MODES = new Set(["drive", "refuel", "accum"]);
+let midMode = (() => { try { const v = localStorage.getItem("venue_mid_mode") || "drive"; return VALID_MID_MODES.has(v) ? v : "drive"; } catch { return "drive"; } })();
 
 function resetTyreForm() {
   if (!$("tyreForm")) return;
@@ -1136,15 +1151,17 @@ function renderOverview() {
     $("kpiOdo").textContent = latest.odometer_km != null
       ? `${(Number(latest.odometer_km) * (state.unit === "imperial" ? 0.621371 : 1)).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${state.unit === "imperial" ? "mi" : "km"}`
       : "—";
-    const driveMid = latest.avg_drive_kml && latest.avg_drive_kml > 0 ? fmtEcon(latest.avg_drive_kml) : null;
+    const midLabelMap = { drive: "Drive", refuel: "Refuel", accum: "Acc" };
+    const midValMap = { drive: latest.avg_drive_kml, refuel: latest.avg_refuel_kml, accum: latest.avg_accum_kml };
+    const chosenMid = midValMap[midMode] && midValMap[midMode] > 0 ? fmtEcon(midValMap[midMode]) : null;
     const sinceTxt = isBluelinkVeh && an.since_refuel_km != null ? `Since fill ${fmtDist(an.since_refuel_km, 1)}` : null;
-    if (driveMid && sinceTxt) {
-      $("kpiOdoSub").textContent = `MID ${driveMid} · ${sinceTxt}`;
-    } else if (sinceTxt) {
-      $("kpiOdoSub").textContent = `${sinceTxt} · Acc ${fmtEcon(latest.avg_accum_kml)}`;
-    } else {
-      $("kpiOdoSub").textContent = `MID ${driveMid || "—"} · Acc ${fmtEcon(latest.avg_accum_kml)}`;
-    }
+    const midTxt = `${midLabelMap[midMode]} ${chosenMid || "—"}`;
+    $("kpiOdoSub").textContent = sinceTxt ? `${midTxt} · ${sinceTxt}` : midTxt;
+    document.querySelectorAll("[data-mid-mode]").forEach((btn) => {
+      const act = btn.dataset.midMode === midMode;
+      btn.classList.toggle("is-active", act);
+      btn.setAttribute("aria-pressed", String(act));
+    });
 
     $("kpiFuel").textContent = fp !== null ? `${fp}%` : "—";
     const tankMeter = $("kpiTankMeter");
@@ -2675,16 +2692,94 @@ function isStationFavorited(name) {
   return (state.data?.fuelio?.fav_stations || []).some((f) => String(f.name || "").trim().toLowerCase() === key);
 }
 
+function getFilteredOsmResults(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  if (stPoiCategory !== "fuel" || stBrandFilter === "all") return list;
+  return list.filter((s) => detectFuelBrand(`${s.name || ""} ${s.brand || ""}`) === stBrandFilter);
+}
+
+function syncStationViewUi() {
+  document.querySelectorAll("[data-st-cat]").forEach((b) => {
+    const act = b.dataset.stCat === stPoiCategory;
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
+  document.querySelectorAll("[data-st-view]").forEach((b) => {
+    const act = b.dataset.stView === stViewMode;
+    b.classList.toggle("active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
+  $("stMapStage")?.classList.toggle("hidden", stViewMode === "list");
+  $("osmResultsList")?.classList.toggle("st-list-expanded", stViewMode === "list");
+}
+
 function renderOsmResultsList(list, isRoute = false) {
   const host = $("osmResultsList");
+  const nearCard = $("stNearestCard");
+  const brandRow = $("stBrandFilterRow");
+  const seeMoreBtn = $("stSeeMoreBtn");
   if (!host) return;
-  if (!list.length) {
+  syncStationViewUi();
+  const isPriv = isPrivacyMode();
+  const showBrand = !isPriv && !isRoute && stPoiCategory === "fuel" && list.length > 0;
+  if (brandRow) {
+    brandRow.classList.toggle("hidden", !showBrand);
+    if (showBrand) {
+      const brands = Array.from(new Set(list.map((s) => detectFuelBrand(`${s.name || ""} ${s.brand || ""}`))));
+      const ordered = ["all", ...brands.filter((b) => b !== "Unknown").sort()];
+      if (stBrandFilter !== "all" && !ordered.includes(stBrandFilter)) stBrandFilter = "all";
+      brandRow.innerHTML = ordered.map((b) => `<button type="button" class="trip-filter-chip ${stBrandFilter === b ? "is-active" : ""}" data-st-brand="${esc(b)}">${b === "all" ? "All" : esc(b)}</button>`).join("");
+      brandRow.querySelectorAll("[data-st-brand]").forEach((btn) => btn.onclick = () => {
+        stBrandFilter = btn.dataset.stBrand || "all";
+        renderOsmResultsList(lastOsmResults, lastOsmIsRoute);
+        if (state.activeTab === "stations") {
+          renderStationsMap(state.data?.fuelio?.visited_stations, state.data?.fuelio?.fav_stations, stationLatestGps(), getFilteredOsmResults(lastOsmResults), lastOsmRouteCoords);
+        }
+      });
+    } else {
+      brandRow.innerHTML = "";
+    }
+  }
+  const filtered = isRoute ? list : getFilteredOsmResults(list);
+  if (seeMoreBtn) {
+    const canExpand = !isPriv && !demoMode && !isRoute && stRadiusM < 30000;
+    seeMoreBtn.classList.toggle("hidden", !canExpand);
+    const nextKm = stRadiusM < 15000 ? 15 : 30;
+    seeMoreBtn.textContent = `See more (${nextKm} km)`;
+  }
+  if (nearCard) {
+    if (isPriv || !filtered.length) {
+      nearCard.classList.add("hidden");
+      nearCard.innerHTML = "";
+    } else {
+      const top = filtered[0];
+      const topDist = isRoute ? (top.distance_from_route_km ?? top.distance_km) : top.distance_km;
+      const hasCoords = Number.isFinite(Number(top.lat)) && Number.isFinite(Number(top.lon));
+      const mapsUrl = hasCoords ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${top.lat},${top.lon}`)}` : "";
+      const saved = isStationFavorited(top.name);
+      nearCard.classList.remove("hidden");
+      nearCard.innerHTML = `
+        <div class="min-w-0">
+          <div class="micro-label">Nearest · ${esc(ST_POI_LABELS[stPoiCategory] || "Place")}</div>
+          <div class="text-sm font-semibold text-primary truncate mt-0.5">${esc(top.name)}</div>
+          <div class="text-[11px] text-muted tabular-nums">${topDist != null ? esc(isRoute ? `${fmtDist(topDist, 2)} off route` : fmtDist(topDist, 1)) : "—"}${top.brand && top.brand !== top.name ? ` · ${esc(top.brand)}` : ""}${top.open_24_7 ? " · 24/7" : ""}</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Navigate →</a>` : ""}
+          <button type="button" class="btn btn-sm" id="stNearSaveBtn" ${saved ? "disabled" : ""}>${saved ? "Saved" : "+ Fav"}</button>
+        </div>`;
+      $("stNearSaveBtn")?.addEventListener("click", () => {
+        host.querySelector('[data-osm-fav="0"]')?.click();
+      });
+    }
+  }
+  if (!filtered.length) {
     host.innerHTML = isRoute
       ? '<div class="text-muted p-2">No stations found along this route.</div>'
-      : '<div class="text-muted p-2">No petrol stations found within 10 km.</div>';
+      : `<div class="text-muted p-2">No ${esc((ST_POI_LABELS[stPoiCategory] || "places").toLowerCase())} found within ${Math.round(stRadiusM / 1000)} km.</div>`;
     return;
   }
-  host.innerHTML = list.map((s, idx) => {
+  host.innerHTML = filtered.map((s, idx) => {
     const hasCoords = Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lon));
     const mapsUrl = hasCoords ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${s.lat},${s.lon}`)}` : "";
     const distRaw = isRoute ? (s.distance_from_route_km ?? s.distance_km) : s.distance_km;
@@ -2693,7 +2788,7 @@ function renderOsmResultsList(list, isRoute = false) {
     return `<div class="st-row-card flex-wrap">
       <div class="min-w-0">
         <div class="text-primary font-medium truncate">${esc(s.name)}</div>
-        <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(distLbl)}</div>
+        <div class="text-[11px] text-muted tabular-nums mt-0.5">${esc(distLbl)}${s.open_24_7 ? " · 24/7" : ""}${s.address ? ` · ${esc(s.address)}` : ""}</div>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Maps →</a>` : ""}
@@ -2703,7 +2798,7 @@ function renderOsmResultsList(list, isRoute = false) {
   }).join("");
   host.querySelectorAll("[data-osm-fav]").forEach((b) => b.onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to save favorite stations.", "info");
-    const st = list[Number(b.dataset.osmFav)];
+    const st = filtered[Number(b.dataset.osmFav)];
     if (!st || b.disabled) return;
     b.disabled = true;
     try {
@@ -2829,13 +2924,15 @@ function renderStations() {
       if (prevRt && rts.some((t) => t.uid === prevRt)) rtSel.value = prevRt;
     }
   }
+  syncStationViewUi();
   if (priv) {
     $("osmResultsBox")?.classList.add("hidden");
+    $("stNearestCard")?.classList.add("hidden");
   } else if (lastOsmResults.length && !$("osmResultsBox")?.classList.contains("hidden")) {
     renderOsmResultsList(lastOsmResults, lastOsmIsRoute);
   }
   if (state.activeTab === "stations") {
-    renderStationsMap(f.visited_stations, favs, stationLatestGps(), priv ? [] : lastOsmResults, priv ? [] : lastOsmRouteCoords);
+    renderStationsMap(f.visited_stations, favs, stationLatestGps(), priv ? [] : getFilteredOsmResults(lastOsmResults), priv ? [] : lastOsmRouteCoords);
   }
 }
 
@@ -3673,7 +3770,9 @@ function renderHealth() {
       flagTile("Trunk", latest.trunk_open, "OPEN", "Closed"),
       flagTile("Hood", latest.hood_open, "OPEN", "Closed"),
       flagTile("Sunroof", latest.sunroof_open, "OPEN", "Closed"),
-      healthTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", latest.air_cleaning == null ? "unknown" : "ok", latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : "Off"),
+      latest.all_locked == null
+        ? healthTile("All Locks", "Unknown", "unknown", "No data")
+        : healthTile("All Locks", latest.all_locked ? "Locked" : "UNLOCKED", latest.all_locked ? "ok" : "danger", latest.doors_ok === false ? "Door open" : "All doors"),
     ].join("");
     const t = latest.tires || {}, obd = state.data.obd;
     const sysTiles = [
@@ -3684,10 +3783,39 @@ function renderHealth() {
     ];
     if (obd?.count) sysTiles.push(healthTile("OBD-II", `${obd.count} pts`, "ok", obd.latest?.voltage_v != null ? `${obd.latest.voltage_v}V` : "Live"));
     $("systemsHealthGrid").innerHTML = sysTiles.join("");
+    const climEl = $("climateDefrostGrid");
+    if (climEl) {
+      const acTxt = latest.ac_on == null ? "Unknown" : latest.ac_on ? "On" : "Off";
+      const tempSub = latest.hvac_temp_c != null ? `Set ${Number(latest.hvac_temp_c).toFixed(1)}°C` : "No set temp";
+      const fanTxt = latest.hvac_blower == null ? "Unknown" : latest.hvac_blower > 0 ? `Level ${latest.hvac_blower}` : "Off";
+      climEl.innerHTML = [
+        healthTile("A/C", acTxt, latest.ac_on == null ? "unknown" : "ok", tempSub),
+        healthTile("Fan", fanTxt, latest.hvac_blower == null ? "unknown" : "ok", latest.hvac_blower != null && latest.hvac_blower > 0 ? "Running" : ""),
+        healthTile("Front Defogger", latest.front_defrost == null ? "Unknown" : latest.front_defrost ? "ON" : "Off", latest.front_defrost == null ? "unknown" : latest.front_defrost ? "warn" : "ok"),
+        healthTile("Rear Heating", latest.rear_defrost == null ? "Unknown" : latest.rear_defrost ? "ON" : "Off", latest.rear_defrost == null ? "unknown" : latest.rear_defrost ? "warn" : "ok"),
+        healthTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", latest.air_cleaning == null ? "unknown" : "ok", latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : ""),
+      ].join("");
+    }
+    const lampsEl = $("exteriorLampsGrid");
+    if (lampsEl) {
+      const lw = latest.lamp_warnings || {};
+      lampsEl.innerHTML = [
+        flagTile("Headlamp", lw.headlamp_system, "FAULT", "OK"),
+        flagTile("FL Low", lw.fl_low, "WARN", "OK"),
+        flagTile("FR Low", lw.fr_low, "WARN", "OK"),
+        flagTile("RL Stop", lw.rl_stop, "WARN", "OK"),
+        flagTile("RR Stop", lw.rr_stop, "WARN", "OK"),
+        flagTile("Tail Alert", lw.tail_alert, "ALERT", "OK"),
+        flagTile("Hazard", lw.hazard_alert, "ON", "Off"),
+        flagTile("Discharge", lw.discharge_alert, "ALERT", "OK"),
+      ].join("");
+    }
   } else {
     const emptyMsg = isBluelink ? "Waiting for vehicle telemetry…" : "Primary Bluelink vehicle only.";
     $("doorsWindowsGrid").innerHTML = `<div class="text-muted col-span-2 py-4 text-center">${emptyMsg}</div>`;
     $("systemsHealthGrid").innerHTML = `<div class="text-muted col-span-2 sm:col-span-3 py-4 text-center">${emptyMsg}</div>`;
+    if ($("climateDefrostGrid")) $("climateDefrostGrid").innerHTML = `<div class="text-muted col-span-2 sm:col-span-3 py-4 text-center">${emptyMsg}</div>`;
+    if ($("exteriorLampsGrid")) $("exteriorLampsGrid").innerHTML = `<div class="text-muted col-span-2 sm:col-span-4 py-4 text-center">${emptyMsg}</div>`;
   }
   const allRems = state.data.fuelio.reminders || [];
   const remFilter = state.remFilter || "all";
@@ -6039,15 +6167,24 @@ function wireEvents() {
       if (submitBtn) submitBtn.disabled = false;
     }
   };
+  document.querySelectorAll("[data-mid-mode]").forEach((btn) => btn.addEventListener("click", () => {
+    const m = btn.dataset.midMode || "drive";
+    if (!VALID_MID_MODES.has(m)) return;
+    midMode = m;
+    try { localStorage.setItem("venue_mid_mode", midMode); } catch {}
+    renderOverview();
+  }));
   $("clearOsmResultsBtn").onclick = () => {
     lastOsmResults = [];
     lastOsmIsRoute = false;
     lastOsmRouteCoords = [];
+    stBrandFilter = "all";
     $("osmResultsBox").classList.add("hidden");
+    $("stNearestCard")?.classList.add("hidden");
     renderStations();
   };
-  $("findNearbyStationsBtn").onclick = async () => {
-    if (demoMode) return showToast("Exit Demo Mode to search nearby stations.", "info");
+  const runNearbyPoiSearch = async (radiusOverride = null) => {
+    if (demoMode) return showToast("Exit Demo Mode to search nearby places.", "info");
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
     if (state.data?.feature_flags?.external_location === false) {
       return showToast("Enable 'Online maps & place names' in Feature Flags first.", "warning");
@@ -6057,14 +6194,23 @@ function wireEvents() {
     const lat = hasCarGps ? carLatest.lat : state.data?.fuelio?.visited_stations?.[0]?.lat;
     const lon = hasCarGps ? carLatest.lon : state.data?.fuelio?.visited_stations?.[0]?.lon;
     if (lat == null || lon == null) return showToast("No GPS coordinates available yet — sync car or log a station with coords.", "warning");
+    stRadiusM = radiusOverride || stRadiusM || 5000;
     const btn = $("findNearbyStationsBtn");
+    const moreBtn = $("stSeeMoreBtn");
     abortStationSearch();
     const ctrl = new AbortController();
     stationSearchAbort = ctrl;
-    btn.disabled = true;
-    showToast(hasCarGps ? "Searching nearby petrol stations…" : "Searching near last visited station…", "info");
+    if (btn) btn.disabled = true;
+    if (moreBtn) moreBtn.disabled = true;
+    const catLabel = ST_POI_LABELS[stPoiCategory] || "places";
+    showToast(`Searching ${catLabel.toLowerCase()} within ${Math.round(stRadiusM / 1000)} km…`, "info");
     try {
-      const r = await fetch("/api/stations/nearby", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, radius_m: 10000 }), signal: ctrl.signal });
+      const r = await fetch("/api/stations/nearby", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lat, lon, radius_m: stRadiusM, category: stPoiCategory }),
+        signal: ctrl.signal,
+      });
       if (ctrl.signal.aborted || isPrivacyMode()) return;
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
@@ -6074,20 +6220,42 @@ function wireEvents() {
         lastOsmResults = list;
         lastOsmIsRoute = false;
         lastOsmRouteCoords = [];
+        stBrandFilter = "all";
         $("osmResultsBox").classList.remove("hidden");
-        $("osmResultsTitle").textContent = hasCarGps ? `Nearby Car (${list.length})` : `Near Last Visited Station (${list.length})`;
+        $("osmResultsTitle").textContent = `${catLabel} · ${Math.round(stRadiusM / 1000)} km (${list.length})`;
         renderOsmResultsList(list, false);
-        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, carLatest, list);
+        renderStationsMap(state.data.fuelio.visited_stations, state.data.fuelio.fav_stations, carLatest, getFilteredOsmResults(list));
       } else {
-        showToast(j.error || "Nearby station search failed.", "danger");
+        showToast(j.error || "Nearby search failed.", "danger");
       }
     } catch (err) {
-      if (err?.name !== "AbortError") showToast("Station search service unreachable.", "danger");
+      if (err?.name !== "AbortError") showToast("Nearby search service unreachable.", "danger");
     } finally {
       if (stationSearchAbort === ctrl) stationSearchAbort = null;
-      btn.disabled = false;
+      if (btn) btn.disabled = false;
+      if (moreBtn) moreBtn.disabled = false;
     }
   };
+  $("findNearbyStationsBtn").onclick = () => { stRadiusM = 5000; void runNearbyPoiSearch(5000); };
+  $("stSeeMoreBtn")?.addEventListener("click", () => {
+    const nextR = stRadiusM < 15000 ? 15000 : 30000;
+    void runNearbyPoiSearch(nextR);
+  });
+  document.querySelectorAll("[data-st-cat]").forEach((btn) => btn.addEventListener("click", () => {
+    stPoiCategory = btn.dataset.stCat || "fuel";
+    stBrandFilter = "all";
+    stRadiusM = 5000;
+    syncStationViewUi();
+    void runNearbyPoiSearch(5000);
+  }));
+  document.querySelectorAll("[data-st-view]").forEach((btn) => btn.addEventListener("click", () => {
+    stViewMode = btn.dataset.stView === "list" ? "list" : "map";
+    syncStationViewUi();
+    if (stViewMode === "map") {
+      invalidateMap("stations");
+      renderStationsMap(state.data?.fuelio?.visited_stations, state.data?.fuelio?.fav_stations, stationLatestGps(), isPrivacyMode() ? [] : getFilteredOsmResults(lastOsmResults), isPrivacyMode() ? [] : lastOsmRouteCoords);
+    }
+  }));
   $("findOnRouteBtn").onclick = async () => {
     if (demoMode) return showToast("Exit Demo Mode to search stations along trips.", "info");
     if (isPrivacyMode()) return showToast("Location hidden in privacy mode", "info");
