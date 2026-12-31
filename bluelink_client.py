@@ -22,7 +22,7 @@ try:
 except ImportError:
     winreg = None
 
-from hyundai_kia_connect_api import VehicleManager, const
+from hyundai_kia_connect_api import ClimateRequestOptions, VehicleManager, const
 from hyundai_kia_connect_api.exceptions import APIError, AuthenticationError
 
 # Silence noisy library logs that dump raw payloads (including VIN / coordinates).
@@ -377,6 +377,16 @@ def _extract_snapshot(vehicle: Any, mode: str) -> Dict[str, Any]:
         "location": fix,
         "raw_vehicle": _sanitize(veh),
     }
+
+
+VALID_REMOTE_ACTIONS = (
+    "lock",
+    "unlock",
+    "start_engine",
+    "stop_engine",
+    "lights",
+    "lights_horn",
+)
 
 
 class BluelinkClient:
@@ -783,3 +793,129 @@ class BluelinkClient:
             except AuthenticationError as exc:
                 self._record_auth_failure()
                 raise RuntimeError("Hyundai Bluelink auth failed during tripinfo probe.") from exc
+
+    def pin_configured(self) -> bool:
+        """Return True iff server-side BLUELINK_PIN is set (never exposes value)."""
+        return bool(_read_env_or_user_reg("BLUELINK_PIN"))
+
+    def execute_remote_command(
+        self,
+        action: str,
+        *,
+        temp_c: float = 25.0,
+        duration_min: int = 5,
+        ac_mode: str = "on",
+        defrost: bool = False,
+        rear_heat: bool = False,
+        pin_override: Optional[str] = None,
+        last_known_temp_c: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Execute one explicit user-confirmed Hyundai Bluelink remote command.
+        Never retries, never logs or stores PINs, and honors the auth circuit breaker.
+        """
+        act = str(action or "").strip().lower()
+        if act not in VALID_REMOTE_ACTIONS:
+            raise ValueError(f"Unsupported remote action: {act!r}")
+        ac = str(ac_mode or "on").strip().lower()
+        if ac not in ("on", "off", "last"):
+            raise ValueError("ac_mode must be 'on', 'off', or 'last'.")
+        if not isinstance(duration_min, int) or isinstance(duration_min, bool) or not (1 <= duration_min <= 10):
+            raise ValueError("duration_min must be an integer between 1 and 10.")
+        try:
+            t_val = float(temp_c)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("temp_c must be a valid number.") from exc
+        if not math.isfinite(t_val):
+            raise ValueError("temp_c must be finite.")
+        # Hyundai India KiaUvoApiIN.temperature_range is 14.0..29.5 C in 0.5 C steps.
+        target_temp = round(max(14.0, min(29.5, round(t_val * 2.0) / 2.0)), 1)
+        if ac == "last":
+            base_last = last_known_temp_c if isinstance(last_known_temp_c, (int, float)) and math.isfinite(last_known_temp_c) else 22.0
+            target_temp = round(max(14.0, min(29.5, round(float(base_last) * 2.0) / 2.0)), 1)
+
+        pin_clean: Optional[str] = None
+        if pin_override is not None and str(pin_override).strip() != "":
+            p = str(pin_override).strip()
+            if not (p.isascii() and p.isdigit() and 4 <= len(p) <= 6):
+                raise ValueError("Bluelink PIN must be 4 to 6 digits.")
+            pin_clean = p
+
+        with self._lock:
+            self._deadline = time.monotonic() + 25
+            self._check_circuit_breaker()
+            vm = self._ensure_vm()
+            try:
+                vm.check_and_refresh_token()
+            except AuthenticationError as exc:
+                self._record_auth_failure()
+                raise RuntimeError("Hyundai Bluelink login failed. Verify credentials.") from exc
+            if not vm.vehicles:
+                raise RuntimeError("No primary vehicle available.")
+            vid = self._primary_id(vm)
+            needs_pin = act in ("lock", "unlock", "stop_engine", "lights", "lights_horn")
+            token = getattr(vm, "token", None)
+            prev_pin = getattr(token, "pin", None) if token is not None else None
+            prev_ctrl = getattr(token, "control_token", None) if token is not None else None
+            prev_exp = getattr(token, "control_token_expiry", 0) if token is not None else 0
+            effective_pin = pin_clean or prev_pin or _read_env_or_user_reg("BLUELINK_PIN")
+            if needs_pin and not effective_pin:
+                raise ValueError("Enter your 4-digit Bluelink PIN (or configure BLUELINK_PIN on the server).")
+
+            # Apply transient PIN override safely without persisting it anywhere.
+            swapped_pin = False
+            if token is not None and pin_clean:
+                token.pin = pin_clean
+                token.control_token = None
+                token.control_token_expiry = 0
+                swapped_pin = True
+
+            try:
+                if act == "lock":
+                    vm.lock(vid)
+                    summary = "Lock command sent."
+                elif act == "unlock":
+                    vm.unlock(vid)
+                    summary = "Unlock command sent."
+                elif act == "lights":
+                    vm.start_hazard_lights(vid)
+                    summary = "Hazard lights command sent."
+                elif act == "lights_horn":
+                    vm.start_hazard_lights_and_horn(vid)
+                    summary = "Lights & horn command sent."
+                elif act == "stop_engine":
+                    vm.stop_climate(vid)
+                    summary = "Stop engine / climate command sent."
+                else:
+                    opts = ClimateRequestOptions(
+                        set_temp=target_temp,
+                        duration=duration_min,
+                        defrost=bool(defrost),
+                        climate=(ac != "off"),
+                        heating=1 if rear_heat else 0,
+                    )
+                    vm.start_climate(vid, opts)
+                    mode_lbl = "AC Off" if ac == "off" else f"{target_temp:.1f}°C ({'Last Temp' if ac == 'last' else 'AC On'})"
+                    extras = [x for x, on in (("Front Defog", defrost), ("Rear Heat", rear_heat)) if on]
+                    extra_txt = f" · {', '.join(extras)}" if extras else ""
+                    summary = f"Start engine sent · {mode_lbl} · {duration_min}m{extra_txt}."
+                return {"ok": True, "action": act, "outcome": "sent", "summary": summary}
+            except AuthenticationError as exc:
+                self._record_auth_failure()
+                raise RuntimeError("Bluelink authentication failed — command rejected.") from exc
+            except APIError as exc:
+                if "429" in str(exc) or "rate" in str(exc).lower():
+                    streak, _ = self._load_circuit_state()
+                    self._save_circuit_state(streak, time.time() + 300)
+                msg = str(exc)
+                if "pin" in msg.lower():
+                    raise ValueError("PIN verification failed. Double-check your Bluelink PIN.") from exc
+                raise RuntimeError("Hyundai Bluelink rejected the remote command.") from exc
+            except (ConnectionError, OSError, TimeoutError) as exc:
+                self._vm = None
+                raise TimeoutError("Remote command outcome unknown (connection dropped). Check vehicle status before retrying.") from exc
+            finally:
+                if swapped_pin and token is not None:
+                    token.pin = prev_pin
+                    token.control_token = prev_ctrl
+                    token.control_token_expiry = prev_exp

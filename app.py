@@ -70,7 +70,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from hybrid_gps import read_live_phone_trip, read_track, save_points, prune_tracks
 from telemetry_store import TelemetryStore
 from scripts.recovery import digest_json
-from time_utils import IST
+from time_utils import IST, parse_dt
 from trip_rules import TripConflict, revision
 from vault_store import CarSuperAppStore
 
@@ -846,6 +846,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     ov = store.get_runtime_meta("ownership_value", {})
     payload["ownership_value"] = ov if isinstance(ov, dict) else {"purchase_price_inr": 0, "current_value_inr": 0}
     payload["india"] = compute_india_insights(payload, store.get_runtime_meta)
+    payload["remote_status"] = _get_remote_status()
     if payload["feature_flags"].get("hybrid_gps"):
         payload["live_phone_trip"] = read_live_phone_trip(db_mgr)
     else:
@@ -853,6 +854,33 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     _attach_geofence_place_names(payload.get("fuelio", {}).get("trips") or [], geofences)
     _attach_commute_clusters(payload.get("fuelio", {}).get("trips") or [])
     return payload
+
+
+_REMOTE_COOLDOWN_S = 30
+_REMOTE_CONFIRM_REQUIRED = {"unlock", "start_engine", "lights_horn"}
+_remote_lock = threading.Lock()
+
+
+def _get_remote_status() -> Dict[str, Any]:
+    flags = get_feature_flags(store.get_runtime_meta)
+    last_raw = store.get_runtime_meta("last_remote_at")
+    rem = 0
+    if last_raw:
+        try:
+            dt = parse_dt(str(last_raw))
+            if dt is not None:
+                elapsed = (datetime.now(IST) - dt).total_seconds()
+                if 0 <= elapsed < _REMOTE_COOLDOWN_S:
+                    rem = int(math.ceil(_REMOTE_COOLDOWN_S - elapsed))
+        except Exception:
+            pass
+    return {
+        "enabled": bool(flags.get("bluelink_remote_controls")),
+        "pin_configured": bool(poller.client.pin_configured()),
+        "cooldown_s": _REMOTE_COOLDOWN_S,
+        "cooldown_remaining_s": rem,
+        "recent": store.get_recent_events("remote_control", limit=6),
+    }
 
 
 def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -3176,6 +3204,84 @@ def api_backup_restore():
         return jsonify(error="Restore rejected. Check the archive, version and file integrity."), 400
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+@app.get("/api/remote/status")
+def api_remote_status():
+    return jsonify(_get_remote_status())
+
+
+@app.post("/api/remote/command")
+def api_remote_command():
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("bluelink_remote_controls"):
+        return jsonify({"error": "Remote controls are disabled in Feature Flags."}), 403
+    body = _json_dict()
+    action = str(body.get("action") or "").strip().lower()
+    from bluelink_client import VALID_REMOTE_ACTIONS
+    if action not in VALID_REMOTE_ACTIONS:
+        return jsonify({"error": "Unsupported remote action."}), 400
+    if action in _REMOTE_CONFIRM_REQUIRED and body.get("confirmed") is not True:
+        return jsonify({"error": "Explicit confirmation is required for this action."}), 400
+
+    ac_mode = str(body.get("ac_mode") or "on").strip().lower()
+    if ac_mode not in ("on", "off", "last"):
+        return jsonify({"error": "ac_mode must be 'on', 'off', or 'last'."}), 400
+    try:
+        temp_c = float(body.get("temp_c") if body.get("temp_c") is not None else 25.0)
+        if not math.isfinite(temp_c):
+            raise ValueError("Invalid temp_c")
+    except (TypeError, ValueError):
+        return jsonify({"error": "temp_c must be a valid number."}), 400
+    dur_raw = body.get("duration_min") if body.get("duration_min") is not None else 5
+    if isinstance(dur_raw, bool) or not isinstance(dur_raw, (int, float)) or not math.isfinite(dur_raw):
+        return jsonify({"error": "duration_min must be an integer between 1 and 10."}), 400
+    duration_min = max(1, min(10, int(round(dur_raw))))
+    defrost = bool(body.get("defrost"))
+    rear_heat = bool(body.get("rear_heat"))
+    pin_override = body.get("pin")
+    if pin_override is not None and str(pin_override).strip() != "":
+        p_s = str(pin_override).strip()
+        if not (p_s.isascii() and p_s.isdigit() and 4 <= len(p_s) <= 6):
+            return jsonify({"error": "Bluelink PIN must be 4 to 6 digits."}), 400
+    else:
+        p_s = None
+
+    with _remote_lock:
+        status_now = _get_remote_status()
+        if status_now["cooldown_remaining_s"] > 0:
+            return jsonify({
+                "error": f"Remote cooldown active ({status_now['cooldown_remaining_s']}s left) to protect 12V battery and account.",
+                "cooldown_remaining_s": status_now["cooldown_remaining_s"],
+            }), 429
+        # Reserve cooldown before dispatching so concurrent requests cannot double-fire.
+        store.set_runtime_meta("last_remote_at", datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
+
+    last_snap = store.get_dashboard_payload(limit_snapshots=1, light=True).get("latest") or {}
+    try:
+        res = poller.client.execute_remote_command(
+            action,
+            temp_c=temp_c,
+            duration_min=duration_min,
+            ac_mode=ac_mode,
+            defrost=defrost,
+            rear_heat=rear_heat,
+            pin_override=p_s,
+            last_known_temp_c=last_snap.get("hvac_temp_c"),
+        )
+        store.record_event("remote_control", "info", res.get("summary") or f"{action} sent.")
+        return jsonify({**res, "remote_status": _get_remote_status()})
+    except ValueError as exc:
+        # Clear reservation only on local/PIN validation rejection before provider executed action.
+        store.set_runtime_meta("last_remote_at", "")
+        store.record_event("remote_control", "warning", f"{action} rejected: {exc}")
+        return jsonify({"error": str(exc), "remote_status": _get_remote_status()}), 400
+    except TimeoutError as exc:
+        store.record_event("remote_control", "warning", f"{action} outcome unknown (timeout).")
+        return jsonify({"error": str(exc), "outcome": "unknown", "remote_status": _get_remote_status()}), 504
+    except Exception as exc:
+        store.record_event("remote_control", "warning", f"{action} failed ({type(exc).__name__}).")
+        return jsonify({"error": "Hyundai Bluelink could not complete the command.", "remote_status": _get_remote_status()}), 502
 
 
 if __name__ == "__main__":

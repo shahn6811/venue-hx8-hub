@@ -580,6 +580,23 @@ class TelemetryStore:
         with self._lock, self._connect() as conn:
             return self._get_meta(conn, key, default)
 
+    def record_event(self, event_type: str, severity: str, message: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO events_log (event_time, event_type, severity, message) VALUES (?, ?, ?, ?)",
+                (_now_ist_str(), str(event_type), str(severity), str(message)[:400]),
+            )
+
+    def get_recent_events(self, event_type: str, limit: int = 6) -> List[Dict[str, Any]]:
+        lim = max(1, min(30, int(limit)))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, event_time, event_type, severity, message FROM events_log "
+                "WHERE event_type = ? ORDER BY event_time DESC, id DESC LIMIT ?",
+                (str(event_type), lim),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def _import_legacy_real_logs(self) -> None:
         """One-time import of verified real Nov 30 readings (never imports fake seed rows)."""
         with self._lock, self._connect() as conn:

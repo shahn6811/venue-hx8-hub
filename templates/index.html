@@ -285,6 +285,10 @@
             <a class="btn btn-sm" hidden href="/phone-gps">Hybrid GPS</a>
             <a id="quickParkMapsBtn" href="#" target="_blank" rel="noopener noreferrer" class="hidden btn btn-sm">Vehicle location →</a>
             <button id="quickPinPillarBtn" type="button" class="hidden btn btn-sm">Pin Pillar</button>
+            <button id="openRemoteBtn" type="button" class="hidden btn btn-sm" aria-haspopup="dialog" data-flag="bluelink_remote_controls">
+              <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 18h.01M10 7h4"/></svg>
+              <span>Remote</span>
+            </button>
             <div class="home-layout-toggles ml-auto flex items-center gap-1">
               <button id="homeMapFirstBtn" type="button" class="btn btn-sm btn-ghost" aria-pressed="false" title="Show GPS map above charts">Map first</button>
               <button id="homeCompactBtn" type="button" class="btn btn-sm btn-ghost" aria-pressed="false" title="Toggle compact Home density">Compact</button>
@@ -2182,6 +2186,100 @@
       </div>
       <div class="p-4 overflow-x-auto">
         <canvas id="inPostcardCanvas" width="800" height="440" role="img" aria-label="Road trip summary postcard" class="w-full max-w-[800px] rounded-xl border border-default"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <div id="remoteModal" role="dialog" aria-modal="true" aria-labelledby="remoteModalTitle" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-lg max-h-[92vh] overflow-y-auto">
+      <div class="sheet-drag-handle" aria-hidden="true"><span></span></div>
+      <div class="pump-sheet-head">
+        <div>
+          <h3 id="remoteModalTitle" class="text-sm font-semibold text-primary">Remote Controls</h3>
+          <p class="text-[11px] text-muted mt-0.5">PIN-protected · 30s cooldown · Zero auto-retries</p>
+        </div>
+        <button id="closeRemoteModalBtn" type="button" class="btn btn-sm">Close</button>
+      </div>
+      <div class="p-5 space-y-4 text-xs">
+        <div id="remoteStatusStrip" class="flex flex-wrap gap-1.5 tabular-nums"></div>
+        <div id="remoteLowBattWarn" class="hidden card-subtle p-2.5 text-[11px] text-warn"></div>
+
+        <div class="remote-cmd-grid" role="group" aria-label="Remote vehicle commands">
+          <button type="button" class="remote-cmd-tile" data-remote-action="lock">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span>Lock</span>
+          </button>
+          <button type="button" class="remote-cmd-tile is-caution" data-remote-action="start_engine">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+            <span>Start Engine</span>
+          </button>
+          <button type="button" class="remote-cmd-tile is-danger" data-remote-action="unlock">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.9-1"/></svg>
+            <span>Unlock</span>
+          </button>
+          <button type="button" class="remote-cmd-tile" data-remote-action="stop_engine">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>
+            <span>Stop Engine</span>
+          </button>
+          <button type="button" class="remote-cmd-tile" data-remote-action="lights">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 9 16H3Z"/><path d="M12 9v4m0 4h.01"/></svg>
+            <span>Lights</span>
+          </button>
+          <button type="button" class="remote-cmd-tile is-caution" data-remote-action="lights_horn">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h2l6 4V6L6 10H4a1 1 0 0 0-1 1Z"/><path d="M16 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></svg>
+            <span>Lights / Horn</span>
+          </button>
+        </div>
+
+        <div class="card-subtle p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="micro-label">Climate Settings</span>
+            <div class="seg-group" role="group" aria-label="Remote start duration">
+              <button type="button" class="subtab-btn active" data-remote-dur="5">5 min</button>
+              <button type="button" class="subtab-btn" data-remote-dur="10">10 min</button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <button id="remoteTempDownBtn" type="button" class="btn btn-sm remote-step-btn" aria-label="Decrease target temperature">−</button>
+            <div id="remoteTempReadout" class="remote-temp-readout tabular-nums">25.0 °C</div>
+            <button id="remoteTempUpBtn" type="button" class="btn btn-sm remote-step-btn" aria-label="Increase target temperature">+</button>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-[10.5px] text-muted font-semibold">LOW</span>
+            <input id="remoteTempSlider" type="range" min="14" max="29.5" step="0.5" value="25" aria-label="Target cabin temperature in Celsius" class="flex-1" />
+            <span class="text-[10.5px] text-muted font-semibold">HIGH</span>
+          </div>
+          <div class="remote-radio-row" role="radiogroup" aria-label="Air conditioning mode">
+            <label class="remote-radio-opt"><input type="radio" name="remoteAcMode" value="on" checked /> <span>Start AC On</span></label>
+            <label class="remote-radio-opt"><input type="radio" name="remoteAcMode" value="off" /> <span>Start AC Off</span></label>
+            <label class="remote-radio-opt"><input type="radio" name="remoteAcMode" value="last" /> <span>Last Set Temp</span></label>
+          </div>
+          <div class="remote-defrost-row">
+            <label class="remote-check-opt"><input id="remoteDefrostChk" type="checkbox" /> <span>Windscreen Defogger</span></label>
+            <label class="remote-check-opt"><input id="remoteRearHeatChk" type="checkbox" /> <span>Rear Window Heating</span></label>
+          </div>
+        </div>
+
+        <div id="remoteConfirmBox" class="hidden remote-confirm-box space-y-2.5">
+          <div class="font-semibold text-primary" id="remoteConfirmTitle">Confirm command</div>
+          <p class="text-[11px] text-secondary" id="remoteConfirmDesc"></p>
+          <div id="remotePinWrap" class="space-y-1">
+            <label for="remotePinInput" class="text-[11px] text-muted block">Bluelink PIN (never stored or logged)</label>
+            <input id="remotePinInput" type="password" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="4-digit PIN" class="app-input tabular-nums" />
+          </div>
+          <div class="flex justify-end gap-2">
+            <button id="remoteCancelBtn" type="button" class="btn btn-sm">Cancel</button>
+            <button id="remoteSendBtn" type="button" class="btn btn-primary btn-sm">Confirm &amp; Send</button>
+          </div>
+        </div>
+
+        <div class="space-y-1.5 border-t border-default pt-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="micro-label">Recent Remote Activity</span>
+            <span id="remoteCooldownNote" class="text-[11px] text-muted tabular-nums"></span>
+          </div>
+          <div id="remoteActivityList" class="space-y-1 text-[11px] text-secondary"></div>
+        </div>
       </div>
     </div>
   </div>
