@@ -676,6 +676,22 @@ function buildIndiaGuideTopics(data) {
       formula: "0 Wake Car calls · works offline via cached dashboard / Glovebox pack.",
       note: "All sensitive fields mask automatically when Privacy Mode is active.",
     },
+    {
+      flag: "bluelink_remote_controls",
+      cat: "Telemetry",
+      title: "Remote Car Controls (Lock / Engine / Climate / Lights)",
+      summary: "PIN-protected, cooldown-gated Hyundai Bluelink remote actions modeled after the official app.",
+      badge: "REMOTE",
+      badgeCls: "badge-warn",
+      live: "Accessible from Home Quick Strip (Remote) when enabled.",
+      how: [
+        "Supports Lock, Unlock, Start Engine (with 14.0–29.5°C slider, AC On/Off/Last Temp, Windscreen Defogger, Rear Window Heating & 5/10m duration), Stop Engine, Lights, and Lights / Horn.",
+        "High-risk commands (Unlock, Start Engine, Lights / Horn) require explicit confirmation and display a ventilation warning before Start Engine.",
+        "Every attempt enforces a 30-second persisted cooldown, never auto-retries on timeout, and writes a redacted audit line to Car Timeline.",
+      ],
+      formula: "POST /api/remote/command · CSRF + auth + 30s cooldown + ephemeral PIN",
+      note: "PINs entered in the confirm box are never saved to localStorage, database, or logs. Demo Mode is completely simulated.",
+    },
   ];
   return all.filter((item) => flags[item.flag] === true);
 }

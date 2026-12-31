@@ -223,6 +223,14 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
     {"key": "arai_cab_gauge", "label": "ARAI Claim & Car-vs-Cab Gauge", "group": "India Suite", "description": "Compares real mileage vs ARAI claim and all-in ₹/km ownership cost vs local cab rate.", "default": False, "applies_to": "Both"},
     {"key": "driving_streaks", "label": "Driving Streaks & Fuel-Price Timing", "group": "India Suite", "description": "Highlights longest drive, best tank, quietest night run, top pump & 6-mo price range.", "default": False, "applies_to": "Both"},
     {"key": "breakdown_mode", "label": "One-Tap Roadside Breakdown Screen", "group": "India Suite", "description": "High-contrast offline emergency card with cached GPS, RSA, policy & ICE numbers (0 wakes).", "default": False, "applies_to": "Web"},
+    {
+        "key": "bluelink_remote_controls",
+        "label": "Remote Car Controls (Lock / Engine / Climate / Lights)",
+        "group": "Telemetry",
+        "description": "Adds PIN-protected, cooldown-gated Hyundai Bluelink remote actions (Lock, Unlock, Start/Stop Engine with Climate/Defrost/Temp slider, Lights, Lights & Horn). Off by default; never runs automatically.",
+        "default": False,
+        "applies_to": "Web",
+    },
 ]
 
 DEFAULT_FEATURE_FLAGS: Dict[str, bool] = {item["key"]: bool(item["default"]) for item in FEATURE_REGISTRY}

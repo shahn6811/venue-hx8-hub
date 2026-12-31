@@ -344,6 +344,7 @@ export function buildDemoDashboard() {
       { key: "arai_cab_gauge", label: "ARAI Claim & Car-vs-Cab Gauge", group: "India Suite", description: "Real mileage vs ARAI and ownership ₹/km vs cab rate.", default: false, applies_to: "Both", enabled: false },
       { key: "driving_streaks", label: "Driving Streaks & Fuel-Price Timing", group: "India Suite", description: "Longest drive, best tank, night run, top pump & 6-mo price range.", default: false, applies_to: "Both", enabled: false },
       { key: "breakdown_mode", label: "One-Tap Roadside Breakdown Screen", group: "India Suite", description: "Offline emergency card with cached GPS, RSA, policy & ICE.", default: false, applies_to: "Web", enabled: false },
+      { key: "bluelink_remote_controls", label: "Remote Car Controls (Lock / Engine / Climate / Lights)", group: "Telemetry", description: "PIN-protected, cooldown-gated Hyundai Bluelink remote actions. Off by default.", default: false, applies_to: "Web", enabled: false },
     ],
     india: {
       toll_match: { trip_tolls: {}, unmatched_count: 0, total_tolls_logged: 1, total_matched_inr: 0 },
@@ -365,5 +366,6 @@ export function buildDemoDashboard() {
     valet_mode: { enabled: false, max_speed_kmh: 60, radius_m: 500, alerts: [] },
     fastag_webhook: { configured: false, recent_count: 1 },
     ownership_value: { purchase_price_inr: 1350000, current_value_inr: 1180000 },
+    remote_status: { enabled: false, pin_configured: false, cooldown_s: 30, cooldown_remaining_s: 0, recent: [] },
   };
 }

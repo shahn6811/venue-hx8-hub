@@ -189,6 +189,169 @@ const ST_POI_LABELS = {
 };
 const VALID_MID_MODES = new Set(["drive", "refuel", "accum"]);
 let midMode = (() => { try { const v = localStorage.getItem("venue_mid_mode") || "drive"; return VALID_MID_MODES.has(v) ? v : "drive"; } catch { return "drive"; } })();
+let pendingRemoteAction = null;
+let remoteDurationMin = 5;
+
+function renderRemoteModalState() {
+  const latest = state.data?.latest || {};
+  const rs = state.data?.remote_status || {};
+  const pinSet = Boolean(rs.pin_configured);
+  if (typeof rs.cooldown_remaining_s === "number" && rs.cooldown_remaining_s > (state.remoteCooldown || 0)) {
+    state.remoteCooldown = rs.cooldown_remaining_s;
+  }
+  const strip = $("remoteStatusStrip");
+  if (strip) {
+    const lockTxt = latest.all_locked === true ? "Locked" : latest.all_locked === false ? "Unlocked" : "Lock ?";
+    const engTxt = latest.driving_ready === true ? "Engine On" : latest.ignition1 === 1 ? "IGN On" : "Engine Off";
+    const battTxt = latest.battery_12v_pct != null ? `12V ${latest.battery_12v_pct}%` : "12V ?";
+    const ageTxt = latest.vehicle_time ? `Read ${relativeAge(latest.vehicle_time)}` : "No reading";
+    strip.innerHTML = [
+      `<span class="badge ${latest.all_locked === false ? "badge-danger" : latest.all_locked === true ? "badge-ok" : ""}">${esc(lockTxt)}</span>`,
+      `<span class="badge">${esc(engTxt)}</span>`,
+      `<span class="badge ${latest.battery_12v_pct != null && latest.battery_12v_pct <= 75 ? "badge-warn" : ""}">${esc(battTxt)}</span>`,
+      `<span class="badge">${esc(ageTxt)}</span>`,
+      `<span class="badge ${pinSet ? "badge-ok" : "badge-warn"}">${pinSet ? "Server PIN set" : "PIN per command"}</span>`,
+    ].join("");
+  }
+  const warnEl = $("remoteLowBattWarn");
+  if (warnEl) {
+    const low = latest.battery_12v_pct != null && latest.battery_12v_pct <= 75;
+    warnEl.classList.toggle("hidden", !low);
+    if (low) warnEl.textContent = `12V battery is at ${latest.battery_12v_pct}%. Remote commands wake the car modem and draw additional 12V charge.`;
+  }
+  const cdEl = $("remoteCooldownNote");
+  if (cdEl) cdEl.textContent = state.remoteCooldown > 0 ? `Cooldown: ${state.remoteCooldown}s` : "";
+  const actList = $("remoteActivityList");
+  if (actList) {
+    const recent = demoMode ? [] : (rs.recent || []);
+    actList.innerHTML = recent.length
+      ? recent.map((e) => `<div class="flex justify-between gap-2"><span class="truncate">${esc(e.message)}</span><span class="text-muted shrink-0 tabular-nums">${esc(String(e.event_time || "").slice(11, 19))}</span></div>`).join("")
+      : `<div class="text-muted">${demoMode ? "Simulated in Demo Mode — zero real commands sent." : "No remote commands logged yet."}</div>`;
+  }
+}
+
+function clearRemoteConfirm() {
+  pendingRemoteAction = null;
+  if ($("remotePinInput")) $("remotePinInput").value = "";
+  $("remoteConfirmBox")?.classList.add("hidden");
+}
+
+function openRemoteModal() {
+  if (!state.data?.feature_flags?.bluelink_remote_controls) return showToast("Enable Remote Car Controls in Feature Flags first.", "info");
+  clearRemoteConfirm();
+  renderRemoteModalState();
+  openOverlay("remoteModal", {
+    origin: $("openRemoteBtn"),
+    focusEl: $("closeRemoteModalBtn"),
+    onClose: clearRemoteConfirm,
+  });
+}
+
+function wireRemoteEvents() {
+  const META = {
+    lock: { title: "Lock Doors", desc: "Locks all four doors and tailgate via Bluelink.", confirm: false, pin: true },
+    unlock: { title: "Unlock Doors", desc: "Unlocks vehicle doors remotely. Confirm the car is in a safe location.", confirm: true, pin: true },
+    start_engine: { title: "Start Engine & Climate", desc: "Safety check: Confirm the Venue is parked outdoors or in a well-ventilated area — never start indoors.", confirm: true, pin: false },
+    stop_engine: { title: "Stop Engine & Climate", desc: "Turns off remote-started engine and climate control.", confirm: false, pin: true },
+    lights: { title: "Flash Hazard Lights", desc: "Flashes hazard lamps briefly to help locate the vehicle.", confirm: false, pin: true },
+    lights_horn: { title: "Lights & Horn", desc: "Flashes hazard lights and sounds the horn briefly.", confirm: true, pin: true },
+  };
+  const syncTemp = (val) => {
+    const clamped = Math.round(Math.max(14, Math.min(29.5, Math.round(Number(val) * 2) / 2)) * 10) / 10;
+    if ($("remoteTempSlider")) $("remoteTempSlider").value = String(clamped);
+    if ($("remoteTempReadout")) $("remoteTempReadout").textContent = `${clamped.toFixed(1)} °C`;
+  };
+  $("openRemoteBtn")?.addEventListener("click", openRemoteModal);
+  $("closeRemoteModalBtn")?.addEventListener("click", () => void closeOverlay("remoteModal", { force: true }));
+  $("remoteTempSlider")?.addEventListener("input", (e) => syncTemp(e.target.value));
+  $("remoteTempDownBtn")?.addEventListener("click", () => syncTemp(Number($("remoteTempSlider")?.value || 25) - 0.5));
+  $("remoteTempUpBtn")?.addEventListener("click", () => syncTemp(Number($("remoteTempSlider")?.value || 25) + 0.5));
+  document.querySelectorAll("[data-remote-dur]").forEach((btn) => btn.addEventListener("click", () => {
+    remoteDurationMin = Number(btn.dataset.remoteDur) === 10 ? 10 : 5;
+    document.querySelectorAll("[data-remote-dur]").forEach((b) => {
+      const act = b === btn;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-pressed", String(act));
+    });
+  }));
+  document.querySelectorAll("[data-remote-action]").forEach((tile) => tile.addEventListener("click", () => {
+    const act = tile.dataset.remoteAction;
+    const info = META[act];
+    if (!info) return;
+    pendingRemoteAction = act;
+    const rs = state.data?.remote_status || {};
+    $("remoteConfirmTitle").textContent = info.title;
+    const acMode = document.querySelector('input[name="remoteAcMode"]:checked')?.value || "on";
+    const tempVal = Number($("remoteTempSlider")?.value || 25).toFixed(1);
+    const extras = [
+      $("remoteDefrostChk")?.checked ? "Front Defogger" : "",
+      $("remoteRearHeatChk")?.checked ? "Rear Heating" : "",
+    ].filter(Boolean);
+    const climSummary = act === "start_engine"
+      ? ` (${acMode === "off" ? "AC Off" : acMode === "last" ? "Last Set Temp" : `${tempVal}°C AC On`} · ${remoteDurationMin}m${extras.length ? ` · ${extras.join(", ")}` : ""})`
+      : "";
+    $("remoteConfirmDesc").textContent = info.desc + climSummary;
+    const needPinInput = !demoMode && info.pin && !rs.pin_configured;
+    $("remotePinWrap")?.classList.toggle("hidden", !needPinInput);
+    if ($("remotePinInput")) $("remotePinInput").value = "";
+    $("remoteSendBtn").disabled = (state.remoteCooldown || 0) > 0;
+    $("remoteConfirmBox")?.classList.remove("hidden");
+    if (needPinInput) $("remotePinInput")?.focus();
+    else $("remoteSendBtn")?.focus();
+  }));
+  $("remoteCancelBtn")?.addEventListener("click", clearRemoteConfirm);
+  $("remoteSendBtn")?.addEventListener("click", async () => {
+    const act = pendingRemoteAction;
+    if (!act) return;
+    if (demoMode) {
+      clearRemoteConfirm();
+      showToast(`Demo Mode: simulated "${META[act]?.title || act}" (no command sent).`, "info");
+      return;
+    }
+    const rs = state.data?.remote_status || {};
+    const pinVal = ($("remotePinInput")?.value || "").trim();
+    if ($("remotePinInput")) $("remotePinInput").value = "";
+    if (!rs.pin_configured && META[act]?.pin && !/^\d{4,6}$/.test(pinVal)) {
+      return showToast("Enter your 4-to-6-digit Bluelink PIN.", "warning");
+    }
+    const btn = $("remoteSendBtn");
+    btn.disabled = true;
+    const acMode = document.querySelector('input[name="remoteAcMode"]:checked')?.value || "on";
+    const payload = {
+      action: act,
+      confirmed: true,
+      temp_c: Number($("remoteTempSlider")?.value || 25),
+      duration_min: remoteDurationMin,
+      ac_mode: acMode,
+      defrost: Boolean($("remoteDefrostChk")?.checked),
+      rear_heat: Boolean($("remoteRearHeatChk")?.checked),
+    };
+    if (pinVal) payload.pin = pinVal;
+    try {
+      const r = await fetch("/api/remote/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      if (j.remote_status && state.data) state.data.remote_status = j.remote_status;
+      if (typeof j.cooldown_remaining_s === "number") state.remoteCooldown = j.cooldown_remaining_s;
+      else if (j.remote_status?.cooldown_remaining_s != null) state.remoteCooldown = j.remote_status.cooldown_remaining_s;
+      renderRemoteModalState();
+      if (r.ok) {
+        clearRemoteConfirm();
+        showToast(j.summary || "Command sent.", "success");
+      } else {
+        showToast(j.error || `Command failed (HTTP ${r.status}).`, r.status === 504 ? "warning" : "danger");
+      }
+    } catch {
+      showToast("Network error — check vehicle status before retrying.", "danger");
+    } finally {
+      btn.disabled = (state.remoteCooldown || 0) > 0;
+    }
+  });
+}
 
 function resetTyreForm() {
   if (!$("tyreForm")) return;
@@ -848,6 +1011,12 @@ function updateCountdowns() {
 
   const label = state.forceCooldown > 0 ? `Wake (${state.forceCooldown}s)` :
     wakeUncertain ? "Check status first" : "Wake car";
+  if (state.remoteCooldown > 0) {
+    state.remoteCooldown = Math.max(0, state.remoteCooldown - 1);
+    const rcEl = $("remoteCooldownNote");
+    if (rcEl) rcEl.textContent = state.remoteCooldown > 0 ? `Cooldown: ${state.remoteCooldown}s` : "";
+    if ($("remoteSendBtn") && pendingRemoteAction) $("remoteSendBtn").disabled = state.remoteCooldown > 0;
+  }
   const wakeReason = demoMode ? "Exit Demo Mode to wake your real vehicle."
     : !connectedVehicle() ? "Primary Bluelink vehicle only."
     : !navigator.onLine ? "Reconnect to wake vehicle."
@@ -1126,6 +1295,7 @@ function renderOverview() {
     lptLogEl.textContent = lptText;
   }
 
+  $("openRemoteBtn")?.classList.toggle("hidden", !state.data?.feature_flags?.bluelink_remote_controls || !isBluelinkVeh);
   const parkBtn = $("quickParkMapsBtn");
   const pinBtn = $("quickPinPillarBtn");
   const canParkAct = Boolean(sm.parking?.is_parked && !priv);
@@ -6890,6 +7060,7 @@ initTheme();
 updateCountdowns();
 onThemeChange(() => { if (state.data) { renderOverview(); if (state.activeTab === "smart") renderSmart(); if (state.activeTab === "costs") renderCosts(); if (state.activeTab === "fuel" && state.activeFuelSub === "charts") renderFuelCharts(); } });
 wireEvents();
+wireRemoteEvents();
 wireFeaturesEvents(applyDashboard, showToast);
 wireIndiaEvents(applyDashboard, showToast, () => currentTripDetail);
 wireGuideEvents(() => state.data);

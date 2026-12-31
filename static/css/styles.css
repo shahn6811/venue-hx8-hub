@@ -3838,6 +3838,42 @@ dialog.shell-dialog .btn { min-height: 40px; }
   background: var(--accent-soft);
 }
 .st-list-expanded { max-height: 460px !important; }
+.remote-cmd-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.remote-cmd-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 70px;
+  padding: 10px 8px;
+  border-radius: 13px;
+  border: 1px solid var(--border-input);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.remote-cmd-tile:hover { border-color: var(--accent); background: var(--accent-soft); transform: translateY(-1px); }
+.remote-cmd-tile.is-caution { border-color: rgba(245, 158, 11, 0.35); }
+.remote-cmd-tile.is-danger { border-color: rgba(239, 68, 68, 0.35); }
+.remote-temp-readout { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; color: var(--accent-text); }
+.remote-step-btn { min-width: 40px; min-height: 36px; font-size: 16px; font-weight: 700; }
+.remote-radio-row { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.remote-radio-opt, .remote-check-opt { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 11.5px; color: var(--text-2); min-height: 32px; }
+.remote-defrost-row { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 6px; border-top: 1px solid var(--border); }
+.remote-confirm-box { padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08); }
+@media (max-width: 767px) {
+  .remote-cmd-tile { min-height: 64px; }
+  .remote-step-btn, .remote-radio-opt, .remote-check-opt, #remoteModal :is(.btn-sm, .subtab-btn, #remotePinInput) { min-height: 44px; min-width: 44px; }
+  #remoteTempSlider { height: 44px; background: transparent; }
+}
 @media (max-width: 767px) {
   .mid-mode-btn { min-height: 44px; min-width: 44px; padding: 4px 12px; }
   .trip-gap-summary { min-height: 44px; }
