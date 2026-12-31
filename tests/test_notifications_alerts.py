@@ -145,3 +145,59 @@ def test_notifications_test_preview_invalid_and_expo_health(tmp_path, monkeypatc
     assert ok.status_code == 200
     okj = ok.get_json()
     assert okj["sent_via"] == ["expo_push"] and okj["alert_type"] == "low_12v"
+
+
+def test_security_alert_parked_windows_home_rearm_and_new_issue():
+    meta = {}
+    ev = notifier.CarAlertEvaluator(lambda k, d=None: meta.get(k, d), lambda k, v: meta.__setitem__(k, v))
+    t0 = datetime(2026, 12, 31, 23, 15, 0, tzinfo=notifier.IST)  # quiet hours!
+    t1 = datetime(2026, 12, 31, 23, 20, 0, tzinfo=notifier.IST)
+    t2 = datetime(2026, 12, 31, 23, 25, 0, tzinfo=notifier.IST)
+    t3 = datetime(2026, 12, 31, 23, 30, 0, tzinfo=notifier.IST)
+
+    with patch.object(notifier, "is_configured", return_value=True), \
+         patch.object(notifier, "send_notification", return_value={"ok": True, "sent_via": ["webhook"]}) as mock_send:
+        # Driving with window open must NOT trigger parked security alert
+        assert ev.evaluate(
+            {"activity": "driving", "driving_ready": True, "all_locked": False, "any_window_open": True},
+            {}, [], [], quiet_hours=True, now=t0,
+        ) == []
+
+        # Parked (sleep_mode=0) at Home geofence with Front Right window open MUST fire critical alert immediately (bypasses quiet hours)
+        s1 = ev.evaluate(
+            {"activity": "parked", "sleep_mode": 0, "all_locked": True, "doors_ok": True,
+             "any_window_open": True, "windows": {"front_right": {"open": True, "level": 50}}},
+            {"parking": {"geofence": "Home", "away_from_saved": False}}, [], [], quiet_hours=True, now=t0,
+        )
+        assert len(s1) == 1 and s1[0]["priority"] == "critical"
+        assert "Front Right window open" in s1[0]["title"]
+        assert "at Home" in mock_send.call_args[0][1]
+
+        # Same issue 5m later does NOT spam
+        assert ev.evaluate(
+            {"activity": "parked", "sleep_mode": 0, "all_locked": True, "doors_ok": True,
+             "any_window_open": True, "windows": {"front_right": {"open": True, "level": 50}}},
+            {"parking": {"geofence": "Home"}}, [], [], quiet_hours=True, now=t1,
+        ) == []
+
+        # New unsafe condition (boot opened too!) fires IMMEDIATELY even inside 1h cooldown
+        s2 = ev.evaluate(
+            {"activity": "parked", "sleep_mode": 0, "all_locked": True, "doors_ok": True,
+             "any_window_open": True, "trunk_open": True, "windows": {"front_right": {"open": True, "level": 50}}},
+            {"parking": {"geofence": "Home"}}, [], [], quiet_hours=True, now=t1,
+        )
+        assert len(s2) == 1 and "Boot open" in mock_send.call_args[0][1]
+
+        # Car secured -> re-arms immediately
+        assert ev.evaluate(
+            {"activity": "parked", "sleep_mode": 0, "all_locked": True, "doors_ok": True,
+             "any_window_open": False, "trunk_open": False, "hood_open": False, "sunroof_open": False},
+            {"parking": {"geofence": "Home"}}, [], [], quiet_hours=True, now=t2,
+        ) == []
+
+        # Unlocked again 5m later -> fires immediately!
+        s3 = ev.evaluate(
+            {"activity": "parked", "sleep_mode": 0, "all_locked": False, "doors_ok": True},
+            {"parking": {"geofence": "Home"}}, [], [], quiet_hours=True, now=t3,
+        )
+        assert len(s3) == 1 and "Doors unlocked" in s3[0]["title"]

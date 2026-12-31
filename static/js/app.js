@@ -4757,11 +4757,56 @@ function applyDashboard(payload, fromRead = false, sample = false) {
   renderDashboard(payload);
 }
 
+let lastBrowserSecSig = "";
+function maybeNotifyBrowserSecurity(payload) {
+  if (demoMode || typeof window === "undefined" || !("Notification" in window) || Notification.permission !== "granted") return;
+  if (payload?.smart?.is_bluelink_vehicle === false) return;
+  const latest = payload?.latest;
+  if (!latest) return;
+  const act = String(latest.activity || "").toLowerCase();
+  const isParked = (latest.sleep_mode === 1 || act === "parked" || act === "sleeping") && latest.driving_ready !== true;
+  if (!isParked) { lastBrowserSecSig = ""; return; }
+  const issues = [];
+  if (latest.all_locked === false) issues.push("Doors unlocked");
+  const doors = latest.doors || {};
+  const doorLabels = { front_right: "Front Right door", front_left: "Front Left door", rear_left: "Rear Left door", rear_right: "Rear Right door" };
+  const openDoors = Object.entries(doorLabels).filter(([k]) => doors[k]?.open === true).map(([, lbl]) => `${lbl} open`);
+  if (openDoors.length) issues.push(...openDoors);
+  else if (latest.doors_ok === false) issues.push("Door open");
+  const wins = latest.windows || {};
+  const winLabels = { front_right: "Front Right window", front_left: "Front Left window", rear_left: "Rear Left window", rear_right: "Rear Right window" };
+  const openWins = Object.entries(winLabels).filter(([k]) => wins[k]?.open === true || (wins[k]?.level || 0) > 0).map(([, lbl]) => `${lbl} open`);
+  if (openWins.length) issues.push(...openWins);
+  else if (latest.any_window_open) issues.push("Window open");
+  if (latest.hood_open) issues.push("Hood open");
+  if (latest.trunk_open) issues.push("Boot open");
+  if (latest.sunroof_open) issues.push("Sunroof open");
+  if (latest.lamp_warnings?.hazard_alert === true) issues.push("Hazard lights on");
+  if (!issues.length) {
+    if (latest.all_locked === true && latest.doors_ok !== false && !latest.any_window_open && !latest.trunk_open && !latest.hood_open && !latest.sunroof_open) {
+      lastBrowserSecSig = "";
+    }
+    return;
+  }
+  const sig = [...issues].sort().join("|");
+  if (sig === lastBrowserSecSig) return;
+  lastBrowserSecSig = sig;
+  const where = !isPrivacyMode() && payload?.smart?.parking?.geofence ? ` at ${payload.smart.parking.geofence}` : "";
+  const summary = issues.slice(0, 2).join(", ") + (issues.length > 2 ? ` +${issues.length - 2}` : "");
+  try {
+    new Notification(`Venue Security Alert: ${summary}`, {
+      body: `Parked car is not safe${where}: ${issues.join(", ")}.`,
+      tag: "venue-security-alert",
+      requireInteraction: true,
+    });
+  } catch {}
+}
+
 function renderDashboard(payload) {
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
     link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
   });
-  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports(); renderFeaturesPanel(payload, applyDashboard, showToast); renderIndiaFeatures(payload, currentTripDetail);
+  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); maybeNotifyBrowserSecurity(payload); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports(); renderFeaturesPanel(payload, applyDashboard, showToast); renderIndiaFeatures(payload, currentTripDetail);
   if (state.activeTab === "guide") renderGuidePage(payload);
   if (state.activeTab === "smart") renderSmart();
   if (state.activeTab === "timeline") refreshTimeline();
@@ -4918,6 +4963,21 @@ function openSettingsModal(opts = {}) {
       `<span class="badge ${ch.webhook ? "badge-ok" : ""}">${esc(ch.webhook ? `Webhook (${ch.webhook_kind || "generic"})` : "Webhook")}: ${ch.webhook ? "On" : "Off"}</span>`,
       `<span class="badge ${ch.expo_push ? "badge-ok" : ""}">Expo Push: ${ch.expo_push ? "On" : "Off"}</span>`,
     ].join("");
+  }
+  const bnb = $("enableBrowserNotifyBtn");
+  if (bnb) {
+    const supported = typeof window !== "undefined" && "Notification" in window;
+    if (!supported) {
+      bnb.disabled = true;
+      bnb.textContent = "Browser Alerts N/A";
+    } else if (Notification.permission === "granted") {
+      bnb.textContent = "Browser Alerts: On";
+      bnb.classList.add("badge-ok");
+    } else if (Notification.permission === "denied") {
+      bnb.textContent = "Browser Alerts: Blocked";
+    } else {
+      bnb.textContent = "Enable Browser Alerts";
+    }
   }
   const ntr = $("notifyTestResult");
   if (ntr) { ntr.classList.add("hidden"); ntr.textContent = ""; }
@@ -6988,6 +7048,25 @@ function wireEvents() {
     if ($("setQuietHours")) $("setQuietHours").checked = SETTINGS_DEFAULTS.notify_quiet_hours;
     updateSettingsDirty();
     showToast("Defaults loaded — click Save Settings to apply.", "info");
+  });
+  $("enableBrowserNotifyBtn")?.addEventListener("click", async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      return showToast("Browser notifications are not supported on this device.", "warning");
+    }
+    const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    const bnb = $("enableBrowserNotifyBtn");
+    if (perm === "granted") {
+      if (bnb) { bnb.textContent = "Browser Alerts: On"; bnb.classList.add("badge-ok"); }
+      try {
+        new Notification("Venue HX8 Hub - Browser Alerts Ready", {
+          body: "You will be notified immediately when the parked car is unlocked or has a door/window open.",
+        });
+      } catch {}
+      showToast("Browser security alerts enabled!", "success");
+    } else {
+      if (bnb) bnb.textContent = perm === "denied" ? "Browser Alerts: Blocked" : "Enable Browser Alerts";
+      showToast("Browser notification permission not granted.", "warning");
+    }
   });
   $("previewNotifyBtn")?.addEventListener("click", async () => {
     const alertType = $("testAlertTypeSel")?.value || "test";

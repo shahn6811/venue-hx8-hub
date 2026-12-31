@@ -99,7 +99,13 @@ TEST_ALERT_TEMPLATES: Dict[str, Dict[str, str]] = {
     "unlocked_away": {
         "label": "Security: Unlocked Away (Critical)",
         "title": "Venue Security Alert: Unlocked / Open",
-        "body": "[TEST] Your car appears unlocked or open while parked away from home. Bypasses quiet hours.",
+        "body": "[TEST] Your car appears unlocked or open while parked. Bypasses quiet hours.",
+        "priority": "critical",
+    },
+    "window_open": {
+        "label": "Security: Window / Boot Open (Critical)",
+        "title": "Venue Security Alert: Window open",
+        "body": "[TEST] Parked car is not safe: Front Right window open. Bypasses quiet hours.",
         "priority": "critical",
     },
     "valet_geofence": {
@@ -261,6 +267,59 @@ def send_notification(
     return {"ok": bool(sent_via), "sent_via": sent_via, "errors": errors, "configured": is_configured(valid_expo)}
 
 
+_WINDOW_LABELS = {
+    "front_right": "Front Right window",
+    "front_left": "Front Left window",
+    "rear_left": "Rear Left window",
+    "rear_right": "Rear Right window",
+}
+_DOOR_LABELS = {
+    "front_right": "Front Right door",
+    "front_left": "Front Left door",
+    "rear_left": "Rear Left door",
+    "rear_right": "Rear Right door",
+}
+
+
+def describe_security_issues(latest: Optional[Dict[str, Any]]) -> List[str]:
+    """List every unsafe parked condition (unlocked, open doors, windows, hood, boot, sunroof, hazards)."""
+    if not latest:
+        return []
+    issues: List[str] = []
+    if latest.get("all_locked") is False:
+        issues.append("Doors unlocked")
+    doors = latest.get("doors") if isinstance(latest.get("doors"), dict) else {}
+    named_doors = [
+        f"{lbl} open"
+        for k, lbl in _DOOR_LABELS.items()
+        if isinstance(doors.get(k), dict) and doors[k].get("open") is True
+    ]
+    if named_doors:
+        issues.extend(named_doors)
+    elif latest.get("doors_ok") is False:
+        issues.append("Door open")
+    windows = latest.get("windows") if isinstance(latest.get("windows"), dict) else {}
+    named_wins = [
+        f"{lbl} open"
+        for k, lbl in _WINDOW_LABELS.items()
+        if isinstance(windows.get(k), dict) and (windows[k].get("open") is True or (windows[k].get("level") or 0) > 0)
+    ]
+    if named_wins:
+        issues.extend(named_wins)
+    elif latest.get("any_window_open"):
+        issues.append("Window open")
+    if latest.get("hood_open"):
+        issues.append("Hood open")
+    if latest.get("trunk_open"):
+        issues.append("Boot open")
+    if latest.get("sunroof_open"):
+        issues.append("Sunroof open")
+    lamps = latest.get("lamp_warnings") if isinstance(latest.get("lamp_warnings"), dict) else {}
+    if lamps.get("hazard_alert") is True:
+        issues.append("Hazard lights on")
+    return issues
+
+
 class CarAlertEvaluator:
     """Evaluates proactive car companion rules off cached telemetry (0 extra car wakes)."""
 
@@ -311,23 +370,46 @@ class CarAlertEvaluator:
                 sent.append({"key": key, "title": title, "priority": priority})
 
         if latest:
-            # 1. Unlocked / open while sleeping away from saved geofences
-            parking = (smart or {}).get("parking") or {}
-            away = bool(parking.get("away_from_saved"))
-            insecure = (
-                latest.get("all_locked") is False
-                or latest.get("doors_ok") is False
-                or bool(latest.get("trunk_open"))
-                or bool(latest.get("hood_open"))
-                or bool(latest.get("sunroof_open"))
-            )
-            if latest.get("sleep_mode") == 1 and insecure and (away or not parking.get("geofence")):
-                emit(
-                    "unlocked_away", 3600,
-                    "Venue Security Alert: Unlocked / Open",
-                    f"Your car appears unlocked or open while parked ({latest.get('vehicle_time')}).",
-                    "critical",
-                )
+            # 1. Instant critical security alert whenever car is parked/sleeping and NOT safe
+            #    (unlocked, open door, ANY open window, hood, boot, sunroof, or hazard lights left on).
+            #    Fires at Home too (no geofence suppression), bypasses quiet hours, re-fires immediately
+            #    for any new unsafe condition, and re-arms the instant the car is secured again.
+            is_parked_or_sleep = (
+                latest.get("sleep_mode") == 1
+                or str(latest.get("activity") or "").lower() in ("parked", "sleeping")
+            ) and latest.get("driving_ready") is not True
+            sec_issues = describe_security_issues(latest)
+            if is_parked_or_sleep:
+                if sec_issues:
+                    sig = "|".join(sorted(sec_issues))
+                    prev_sig = str(self._get_meta("notify:unlocked_away:sig", "") or "")
+                    if sig != prev_sig:
+                        self._set_meta("notify:unlocked_away", "")
+                    summary = ", ".join(sec_issues[:2]) + (f" +{len(sec_issues) - 2}" if len(sec_issues) > 2 else "")
+                    parking = (smart or {}).get("parking") or {}
+                    where = f" at {parking['geofence']}" if parking.get("geofence") else ""
+                    prev_sent_len = len(sent)
+                    emit(
+                        "unlocked_away", 3600,
+                        f"Venue Security Alert: {summary}",
+                        f"Car is not safe while parked{where}: {', '.join(sec_issues)} ({latest.get('vehicle_time') or 'latest'}).",
+                        "critical",
+                    )
+                    if len(sent) > prev_sent_len:
+                        self._set_meta("notify:unlocked_away:sig", sig)
+                else:
+                    # Confirmed parked & secured — re-arm so the next unsafe event notifies immediately
+                    all_safe = (
+                        latest.get("all_locked") is True
+                        and latest.get("doors_ok") is not False
+                        and not latest.get("any_window_open")
+                        and not latest.get("trunk_open")
+                        and not latest.get("hood_open")
+                        and not latest.get("sunroof_open")
+                    )
+                    if all_safe:
+                        self._set_meta("notify:unlocked_away", "")
+                        self._set_meta("notify:unlocked_away:sig", "")
 
             # 2. 12V battery drop (re-arms once battery recovers > threshold + 5%)
             batt = latest.get("battery_12v_pct")

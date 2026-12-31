@@ -2729,7 +2729,8 @@ BLUELINK_PIN=your_pin</pre>
               <label for="testAlertTypeSel" class="sr-only">Alert type</label>
               <select id="testAlertTypeSel" data-ignore-dirty="1" class="app-input text-xs flex-1 min-w-[180px]">
                 <option value="test">Basic Connectivity Test (default)</option>
-                <option value="unlocked_away">Security: Unlocked Away (critical)</option>
+                <option value="unlocked_away">Security: Unlocked / Open (critical)</option>
+                <option value="window_open">Security: Window / Boot Open (critical)</option>
                 <option value="valet_geofence">Valet Geofence Exit (critical)</option>
                 <option value="low_12v">12V Battery Low (warning)</option>
                 <option value="tpms_low">Tyre Pressure Low (warning)</option>
@@ -2740,6 +2741,7 @@ BLUELINK_PIN=your_pin</pre>
               </select>
               <button id="previewNotifyBtn" type="button" class="btn btn-sm">Preview</button>
               <button id="testNotifyBtn" type="button" class="btn btn-sm btn-primary">Send Test Alert</button>
+              <button id="enableBrowserNotifyBtn" type="button" class="btn btn-sm" title="Show instant desktop/PWA alert popups when parked car is unlocked or open">Browser Alerts</button>
             </div>
             <div id="notifyTestResult" class="hidden text-[11px] leading-snug text-muted" aria-live="polite"></div>
           </div>
