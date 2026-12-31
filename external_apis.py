@@ -472,7 +472,7 @@ def fetch_enhanced_road_route(coords: List[Tuple[float, float]], timeout: float 
         try:
             body = {"coordinates": [[lon, lat] for lat, lon in coords[:20]]}
             data = _http_post_json(
-                "https://api.openrouteservice.org/v2/directions/driving-car/geojson",
+                "https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson",
                 body,
                 headers={"Authorization": ors_key},
                 timeout=timeout,
