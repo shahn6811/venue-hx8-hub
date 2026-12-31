@@ -3898,10 +3898,14 @@ dialog.shell-dialog .btn { min-height: 40px; }
 .trip-speed-legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; }
 .trip-speed-legend i.is-stop { width: 7px; height: 7px; border-radius: 999px; border: 1px solid #fff; }
 
-/* Simplified Layout (IA v2) — active only when body.ui-v2 is toggled via flag / ?ui=v2 */
+/* Simplified Layout (IA v2) — active via html.ui-v2 / body.ui-v2 (pre-paint safe) */
 .v2-only-mob { display: none; }
-body.ui-v2 [data-v2-hide="1"] { display: none !important; }
-body.ui-v2 .v2-only-mob { display: flex; }
+.v2-only-sec { display: none; }
+:is(html.ui-v2, body.ui-v2) [data-v2-hide="1"],
+:is(html.ui-v2, body.ui-v2) [data-v2-drawer-hide="1"],
+:is(html.ui-v2, body.ui-v2) [data-v2-sec-hide="1"] { display: none !important; }
+:is(html.ui-v2, body.ui-v2) .v2-only-mob { display: flex; }
+:is(html.ui-v2, body.ui-v2) .v2-only-sec { display: block; }
 .v2-pillar-bar {
   display: flex;
   flex-wrap: nowrap;
@@ -3920,7 +3924,7 @@ body.ui-v2 .v2-only-mob { display: flex; }
 .v2-pillar-btn {
   border: 0;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 12px;
   font-weight: 600;
   padding: 7px 13px;
@@ -3934,12 +3938,23 @@ body.ui-v2 .v2-only-mob { display: flex; }
 .v2-pillar-btn.active {
   background: var(--accent-soft);
   color: var(--accent-text);
-  box-shadow: inset 0 0 0 1px var(--accent-border);
+  box-shadow: inset 0 0 0 1px var(--border-accent);
 }
 .flag-preset-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+.flag-preset-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--border-accent);
+  font-weight: 700;
+}
+.v2-override-hint {
+  font-size: 10.5px;
+  color: var(--warn-text);
+  margin-top: 3px;
 }
 @media (max-width: 767px) {
   .v2-pillar-btn { min-height: 44px; padding: 8px 14px; }

@@ -685,11 +685,22 @@ function syncDetailCategoryButtons(catName) {
 }
 
 const V2_PILLAR_GROUPS = [
-  { id: "now", parent: "overview", items: [{ tab: "overview", label: "Now" }, { tab: "timeline", label: "Activity Timeline" }] },
+  { id: "drives", parent: "journeys", items: [{ tab: "journeys", label: "Drives" }, { tab: "timeline", label: "Activity Timeline" }] },
   { id: "money", parent: "fuel", items: [{ tab: "fuel", label: "Fuel Log" }, { tab: "costs", label: "Costs & FASTag", flag: "costs_tab" }, { tab: "smart", label: "Analysis", flag: "smart_insights" }] },
   { id: "care", parent: "vault", items: [{ tab: "vault", label: "Glovebox & Tyres" }, { tab: "health", label: "Health & Reminders" }] },
   { id: "system", parent: "features", items: [{ tab: "features", label: "Feature Flags & Tools" }, { tab: "guide", label: "How It Works" }] },
 ];
+
+let demoUiModeOverride = null;
+
+function getUiModeOverride() {
+  if (demoMode) return demoUiModeOverride;
+  try {
+    const ls = localStorage.getItem("venue_ui_mode");
+    if (ls === "v2" || ls === "classic") return ls;
+  } catch {}
+  return null;
+}
 
 function isUiV2() {
   try {
@@ -697,11 +708,9 @@ function isUiV2() {
     if (qp === "v2") return true;
     if (qp === "classic") return false;
   } catch {}
-  try {
-    const ls = localStorage.getItem("venue_ui_mode");
-    if (ls === "v2") return true;
-    if (ls === "classic") return false;
-  } catch {}
+  const ov = getUiModeOverride();
+  if (ov === "v2") return true;
+  if (ov === "classic") return false;
   return state.data?.feature_flags?.ui_v2_ia === true;
 }
 
@@ -717,28 +726,63 @@ function renderV2PillarBar(tab) {
   if (vis.length < 2) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
   bar.classList.remove("hidden");
   bar.innerHTML = vis
-    .map((i) => `<button type="button" role="tab" aria-selected="${i.tab === tab}" class="v2-pillar-btn${i.tab === tab ? " active" : ""}" data-v2-go="${esc(i.tab)}">${esc(i.label)}</button>`)
+    .map((i) => `<button type="button" role="tab" tabindex="${i.tab === tab ? "0" : "-1"}" aria-selected="${i.tab === tab}" class="v2-pillar-btn${i.tab === tab ? " active" : ""}" data-v2-go="${esc(i.tab)}">${esc(i.label)}</button>`)
     .join("");
-  bar.querySelectorAll("[data-v2-go]").forEach((btn) => {
+  const btns = Array.from(bar.querySelectorAll("[data-v2-go]"));
+  btns.forEach((btn, idx) => {
     btn.onclick = () => switchTab(btn.dataset.v2Go);
+    btn.onkeydown = (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") return;
+      e.preventDefault();
+      const next = e.key === "Home" ? 0 : e.key === "End" ? btns.length - 1 : (idx + (e.key === "ArrowRight" ? 1 : -1) + btns.length) % btns.length;
+      btns[next]?.focus();
+      btns[next]?.click();
+    };
   });
 }
 
 function applyUiMode(tab = state.activeTab || "overview") {
   const v2 = isUiV2();
+  const ov = getUiModeOverride();
+  let qp = null;
+  try { qp = new URLSearchParams(window.location.search).get("ui"); } catch {}
+  document.documentElement.classList.toggle("ui-v2", v2);
   document.body.classList.toggle("ui-v2", v2);
   document.querySelectorAll("[data-v2-label]").forEach((el) => {
     el.textContent = v2 ? el.dataset.v2Label : (el.dataset.classicLabel || el.textContent);
   });
+  document.querySelectorAll("[data-v2-title]").forEach((el) => {
+    const t = v2 ? el.dataset.v2Title : (el.dataset.classicTitle || el.getAttribute("title") || "");
+    el.setAttribute("title", t);
+    el.setAttribute("aria-label", t);
+  });
+  const toggleBtn = $("uiModeToggleBtn");
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-pressed", String(v2));
+    toggleBtn.setAttribute("title", v2 ? "Layout: Simplified v2 — click to switch to Classic" : "Layout: Classic — click to switch to Simplified v2");
+  }
+  const drawerBtn = $("drawerUiModeBtn");
+  if (drawerBtn) drawerBtn.setAttribute("aria-pressed", String(v2));
+  if ($("drawerUiModeLabel")) $("drawerUiModeLabel").textContent = v2 ? "Layout: Simplified v2 (switch to Classic)" : "Layout: Classic (switch to v2)";
   const badge = $("uiModeBadge");
   if (badge) {
     badge.textContent = v2 ? "v2" : "Classic";
     badge.className = `nav-meta badge text-[9.5px] ml-auto${v2 ? " badge-ok" : ""}`;
   }
+  const hasOverride = qp === "v2" || qp === "classic" || ov !== null;
   const lbl = $("setUiModeLabel");
-  if (lbl) lbl.textContent = v2 ? "Simplified v2 (5 pillars)" : "Classic (11 tabs)";
-  $("setUiModeClassicBtn")?.classList.toggle("active", !v2);
-  $("setUiModeV2Btn")?.classList.toggle("active", v2);
+  if (lbl) {
+    const modeName = v2 ? "Simplified v2 (5 pillars)" : "Classic (12 views)";
+    const srcNote = qp === "v2" || qp === "classic" ? " · URL preview" : ov ? " · Local override" : " · Following server flag";
+    lbl.textContent = `${modeName}${srcNote}`;
+  }
+  $("v2OverrideHint")?.classList.toggle("hidden", !hasOverride);
+  $("setUiModeFollowBtn")?.classList.toggle("active", !hasOverride);
+  $("setUiModeFollowBtn")?.setAttribute("aria-pressed", String(!hasOverride));
+  $("setUiModeClassicBtn")?.classList.toggle("active", ov === "classic" || qp === "classic");
+  $("setUiModeClassicBtn")?.setAttribute("aria-pressed", String(ov === "classic" || qp === "classic"));
+  $("setUiModeV2Btn")?.classList.toggle("active", ov === "v2" || qp === "v2");
+  $("setUiModeV2Btn")?.setAttribute("aria-pressed", String(ov === "v2" || qp === "v2"));
   const grp = v2 ? V2_PILLAR_GROUPS.find((g) => g.items.some((i) => i.tab === tab)) : null;
   const activeNavTab = grp ? grp.parent : tab;
   document.querySelectorAll("[data-tab]").forEach((el) => {
@@ -751,17 +795,23 @@ function applyUiMode(tab = state.activeTab || "overview") {
 }
 
 function setUiModeOverride(mode) {
-  try {
-    if (mode === "v2" || mode === "classic") localStorage.setItem("venue_ui_mode", mode);
-    else localStorage.removeItem("venue_ui_mode");
-  } catch {}
+  if (demoMode) {
+    demoUiModeOverride = mode === "v2" || mode === "classic" ? mode : null;
+  } else {
+    try {
+      if (mode === "v2" || mode === "classic") localStorage.setItem("venue_ui_mode", mode);
+      else localStorage.removeItem("venue_ui_mode");
+    } catch {}
+  }
   try {
     const url = new URL(window.location.href);
     url.searchParams.delete("ui");
     window.history?.replaceState?.(null, "", url.pathname + url.search + url.hash);
   } catch {}
   applyUiMode(state.activeTab || "overview");
-  showToast(mode === "v2" ? "Switched to Simplified Layout (IA v2)." : "Switched back to Classic Layout.", "info");
+  if (mode === "v2") showToast(`Switched to Simplified Layout (IA v2)${demoMode ? " for this demo" : ""}.`, "info");
+  else if (mode === "classic") showToast(`Switched back to Classic Layout${demoMode ? " for this demo" : ""}.`, "info");
+  else showToast(`Following server ui_v2_ia flag (${isUiV2() ? "Simplified v2" : "Classic"}).`, "info");
 }
 
 function switchTab(tab, pushUrl = true) {
@@ -814,9 +864,9 @@ function detectFuelBrand(station) {
   if (!s) return "Unknown";
   if (/indian\s*oil|iocl|\bxp\s*95\b|\bxp\s*100\b/.test(s)) return "IndianOil";
   if (/\bhp\b|hpcl|hindustan|\bpower\s*95\b/.test(s)) return "HPCL";
+  if (/jio[\s-]*bp|reliance/.test(s)) return "Jio-bp";
   if (/\bbp\b|bpcl|bharat\s*petro|\bspeed\b/.test(s)) return "BPCL";
   if (/shell/.test(s)) return "Shell";
-  if (/jio[\s-]*bp|reliance/.test(s)) return "Jio-bp";
   if (/nayara|essar/.test(s)) return "Nayara";
   return "Other";
 }
@@ -7220,6 +7270,8 @@ function wireEvents() {
     }
   });
   $("uiModeToggleBtn")?.addEventListener("click", () => setUiModeOverride(isUiV2() ? "classic" : "v2"));
+  $("drawerUiModeBtn")?.addEventListener("click", () => setUiModeOverride(isUiV2() ? "classic" : "v2"));
+  $("setUiModeFollowBtn")?.addEventListener("click", () => setUiModeOverride(null));
   $("setUiModeClassicBtn")?.addEventListener("click", () => setUiModeOverride("classic"));
   $("setUiModeV2Btn")?.addEventListener("click", () => setUiModeOverride("v2"));
   $("settingsForm").onsubmit = async (e) => {

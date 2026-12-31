@@ -28,6 +28,11 @@
       var r = m === "system" ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : m;
       document.documentElement.setAttribute("data-theme", r);
       if (r === "dark") document.documentElement.classList.add("dark");
+      try {
+        var qp = new URLSearchParams(window.location.search).get("ui");
+        var ls = localStorage.getItem("venue_ui_mode");
+        if (qp === "v2" || (qp !== "classic" && ls === "v2")) document.documentElement.classList.add("ui-v2");
+      } catch (e) {}
     })();
   </script>
   <script defer src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
@@ -53,8 +58,9 @@
         </button>
       </div>
 
-      <div class="nav-section-label">Telemetry</div>
-      <button type="button" class="nav-item active" data-tab="overview" aria-current="page" title="Home">
+      <div class="nav-section-label" data-v2-sec-hide="1">Telemetry</div>
+      <div class="nav-section-label v2-only-sec">Core Pillars</div>
+      <button type="button" class="nav-item active" data-tab="overview" aria-current="page" title="Home" data-v2-title="Now" data-classic-title="Home">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
         <span class="nav-text" data-v2-label="Now" data-classic-label="Home">Home</span>
       </button>
@@ -67,13 +73,13 @@
         <span class="nav-text">Smart Insights</span>
       </button>
 
-      <div class="nav-section-label">Ownership</div>
-      <button type="button" class="nav-item" data-tab="fuel" data-v2-pillar="money" title="Fuel Log">
+      <div class="nav-section-label" data-v2-sec-hide="1">Ownership</div>
+      <button type="button" class="nav-item" data-tab="fuel" data-v2-pillar="money" title="Fuel Log" data-v2-title="Fuel &amp; Costs" data-classic-title="Fuel Log">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 22V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16"/><path d="M14 10h2a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0 2-2V9.5a2 2 0 0 0-.6-1.4L19 5.5"/><path d="M6 10h5"/><path d="M2 22h13"/></svg>
         <span class="nav-text" data-v2-label="Fuel &amp; Costs" data-classic-label="Fuel Log">Fuel Log</span>
         <span id="tabFuelCount" class="nav-count nav-meta hidden">0</span>
       </button>
-      <button type="button" class="nav-item" data-tab="journeys" title="Trip Log">
+      <button type="button" class="nav-item" data-tab="journeys" data-v2-pillar="drives" title="Trip Log" data-v2-title="Drives &amp; Timeline" data-classic-title="Trip Log">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M9 19h5.5a3.5 3.5 0 0 0 0-7h-5a3.5 3.5 0 0 1 0-7H15"/></svg>
         <span class="nav-text" data-v2-label="Drives" data-classic-label="Trip Log">Trip Log</span>
         <span id="tabJourneyCount" class="nav-count nav-meta hidden">0</span>
@@ -82,35 +88,36 @@
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
         <span class="nav-text">Costs</span>
       </button>
-      <button type="button" class="nav-item" data-tab="stations" title="Stations">
+      <button type="button" class="nav-item" data-tab="stations" title="Stations" data-v2-title="Around" data-classic-title="Stations">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3Z"/><path d="M9 3v15"/><path d="M15 6v15"/></svg>
         <span class="nav-text" data-v2-label="Around" data-classic-label="Stations">Stations</span>
       </button>
 
-      <div class="nav-section-label">Vehicle Care</div>
-      <button type="button" class="nav-item" data-tab="vault" data-v2-pillar="care" title="Glovebox & Tyres">
+      <div class="nav-section-label" data-v2-sec-hide="1">Vehicle Care</div>
+      <button type="button" class="nav-item" data-tab="vault" data-v2-pillar="care" title="Glovebox &amp; Tyres" data-v2-title="Care" data-classic-title="Glovebox &amp; Tyres">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
         <span class="nav-text" data-v2-label="Care" data-classic-label="Glovebox &amp; Tyres">Glovebox &amp; Tyres</span>
       </button>
-      <button type="button" class="nav-item" data-tab="health" data-v2-hide="1" title="Health & Reminders">
+      <button type="button" class="nav-item" data-tab="health" data-v2-hide="1" title="Health &amp; Reminders">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
         <span class="nav-text">Health &amp; Reminders</span>
       </button>
-      <button type="button" class="nav-item" data-tab="reports" title="Reports & Backups">
+      <div class="nav-section-label v2-only-sec">System</div>
+      <button type="button" class="nav-item" data-tab="reports" title="Reports &amp; Backups" data-v2-title="Reports" data-classic-title="Reports &amp; Backups">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-4"/><path d="M12 16V8"/><path d="M17 16v-6"/></svg>
         <span class="nav-text" data-v2-label="Reports" data-classic-label="Reports &amp; Backups">Reports &amp; Backups</span>
       </button>
-      <button type="button" class="nav-item" data-tab="features" data-v2-pillar="system" title="Feature Flags & Tools">
+      <button type="button" class="nav-item" data-tab="features" data-v2-pillar="system" title="Feature Flags &amp; Tools" data-v2-title="Flags &amp; Guide" data-classic-title="Feature Flags &amp; Tools">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
         <span class="nav-text" data-v2-label="Flags &amp; Guide" data-classic-label="Feature Flags">Feature Flags</span>
       </button>
-      <button type="button" class="nav-item" data-tab="guide" data-v2-hide="1" title="How It Works & Onboarding Guide">
+      <button type="button" class="nav-item" data-tab="guide" data-v2-hide="1" title="How It Works &amp; Onboarding Guide">
         <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <span class="nav-text">How It Works</span>
       </button>
 
       <div class="sidebar-footer-group mt-auto pt-3 border-t space-y-1">
-        <button id="uiModeToggleBtn" type="button" class="nav-item" title="Switch between Classic and Simplified Layout (IA v2)">
+        <button id="uiModeToggleBtn" type="button" class="nav-item" aria-pressed="false" title="Switch between Classic and Simplified Layout (IA v2)">
           <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           <span class="nav-text">Layout</span>
           <span id="uiModeBadge" class="nav-meta badge text-[9.5px] ml-auto">Classic</span>
@@ -243,6 +250,9 @@
           <button id="disablePrivacyQuickBtn" type="button" class="btn btn-sm">Show</button>
         </div>
 
+        <!-- Contextual Pillar Sub-Navigation (shown only in Simplified Layout v2, above alerts/strips) -->
+        <div id="v2PillarBar" class="hidden v2-pillar-bar no-print" role="tablist" aria-label="Section views"></div>
+
         <!-- Persistent Warning / Status Banner -->
         <div id="statusBanner" role="status" aria-live="polite" class="hidden status-banner">
           <span id="statusBannerText"></span>
@@ -258,9 +268,6 @@
 
         <!-- Compact Smart Strip: Valet Guard / Parking Pillar / 12V Forecast -->
         <div id="homeSmartStrip" class="hidden space-y-2 no-print"></div>
-
-        <!-- Contextual Pillar Sub-Navigation (shown only in Simplified Layout v2) -->
-        <div id="v2PillarBar" class="hidden v2-pillar-bar no-print" role="tablist" aria-label="Section views"></div>
 
         <!-- ==================== TAB: HOME (BENTO AUTOMOTIVE COCKPIT) ==================== -->
         <section id="tab-overview" aria-label="Home overview" class="space-y-4">
@@ -1862,14 +1869,17 @@
           <div id="featSub-flags" class="space-y-3">
             <div class="card-subtle p-3 space-y-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="micro-label">Quick Presets</span>
-                <span class="text-[10.5px] text-muted">One click configures optional flags · keeps layout choice unchanged</span>
+                <div class="flex items-center gap-2">
+                  <span class="micro-label">Quick Presets</span>
+                  <span id="activePresetBadge" class="badge text-[9.5px]">Custom</span>
+                </div>
+                <span class="text-[10.5px] text-muted">Leaves layout, Remote Controls, Phone GPS &amp; Online Maps manual for safety/privacy</span>
               </div>
               <div class="flag-preset-row">
-                <button type="button" class="btn btn-sm" data-flag-preset="essential">Essential</button>
-                <button type="button" class="btn btn-sm" data-flag-preset="road_tripper">Road-Tripper</button>
-                <button type="button" class="btn btn-sm" data-flag-preset="india_pro">India Pro</button>
-                <button type="button" class="btn btn-sm" data-flag-preset="power_user">Power User</button>
+                <button type="button" class="btn btn-sm flag-preset-btn" aria-pressed="false" data-flag-preset="essential">Essential</button>
+                <button type="button" class="btn btn-sm flag-preset-btn" aria-pressed="false" data-flag-preset="road_tripper">Road-Tripper</button>
+                <button type="button" class="btn btn-sm flag-preset-btn" aria-pressed="false" data-flag-preset="india_pro">India Pro</button>
+                <button type="button" class="btn btn-sm flag-preset-btn" aria-pressed="false" data-flag-preset="power_user">Power User</button>
               </div>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2354,39 +2364,42 @@
             <span>Install</span>
           </button>
         </div>
-        <button type="button" class="drawer-tile" data-drawer-tab="smart">
+        <button type="button" class="drawer-tile" data-drawer-tab="smart" data-v2-drawer-hide="1">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
           <span>Smart Insights</span>
         </button>
-        <button type="button" class="drawer-tile" data-drawer-tab="costs">
+        <button type="button" class="drawer-tile" data-drawer-tab="costs" data-v2-drawer-hide="1">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
           <span>Costs</span>
         </button>
         <button type="button" class="drawer-tile" data-drawer-tab="stations">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-          <span>Stations</span>
+          <span data-v2-label="Around" data-classic-label="Stations">Stations</span>
         </button>
-        <button type="button" class="drawer-tile" data-drawer-tab="vault">
+        <button type="button" class="drawer-tile" data-drawer-tab="vault" data-v2-drawer-hide="1">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           <span>Glovebox &amp; Tyres</span>
         </button>
-        <button type="button" class="drawer-tile" data-drawer-tab="health">
+        <button type="button" class="drawer-tile" data-drawer-tab="health" data-v2-drawer-hide="1">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
           <span>Health &amp; Reminders</span>
         </button>
         <button type="button" class="drawer-tile" data-drawer-tab="reports">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
-          <span>Reports &amp; Backups</span>
+          <span data-v2-label="Reports" data-classic-label="Reports &amp; Backups">Reports &amp; Backups</span>
         </button>
         <button type="button" class="drawer-tile col-span-2" data-drawer-tab="features">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
-          <span>Feature Flags &amp; Smart Tools</span>
+          <span data-v2-label="Flags &amp; Guide" data-classic-label="Feature Flags &amp; Smart Tools">Feature Flags &amp; Smart Tools</span>
         </button>
-        <button type="button" class="drawer-tile col-span-2" data-drawer-tab="guide">
+        <button type="button" class="drawer-tile col-span-2" data-drawer-tab="guide" data-v2-drawer-hide="1">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/></svg>
           <span>How It Works &amp; Onboarding Guide</span>
         </button>
         <div class="drawer-divider" aria-hidden="true"></div>
+        <button id="drawerUiModeBtn" type="button" class="btn col-span-2 justify-start" aria-pressed="false">
+          <span id="drawerUiModeLabel">Layout: Classic</span>
+        </button>
         <button id="drawerAutoBtn" type="button" class="btn col-span-2">Automatic sync</button>
         <button id="drawerWakeBtn" type="button" class="btn btn-wake justify-start col-span-2">Wake Car (12V Warning)</button>
         <button id="drawerSetupBtn" type="button" class="btn justify-start">Setup &amp; Demo</button>
@@ -2774,12 +2787,14 @@ BLUELINK_PIN=your_pin</pre>
           <div class="settings-section-hdr settings-first-hdr">Layout Mode (Classic ↔ Simplified v2)</div>
           <div class="card-subtle p-3 flex flex-wrap items-center justify-between gap-2">
             <div class="text-[11.5px] min-w-0">
-              <strong id="setUiModeLabel" class="text-primary">Classic (11 tabs)</strong>
+              <strong id="setUiModeLabel" class="text-primary">Classic (12 views)</strong>
+              <div id="v2OverrideHint" class="hidden v2-override-hint">Local override active on this browser — server flag is ignored until you choose Follow Flag.</div>
               <div class="text-muted text-[10.5px]">Switch anytime with zero data loss — or preview with <code>?ui=v2</code> / <code>?ui=classic</code>.</div>
             </div>
             <div class="seg-group shrink-0" role="group" aria-label="Layout mode">
-              <button id="setUiModeClassicBtn" type="button" class="subtab-btn active">Classic</button>
-              <button id="setUiModeV2Btn" type="button" class="subtab-btn">Simplified v2</button>
+              <button id="setUiModeFollowBtn" type="button" class="subtab-btn active" aria-pressed="true">Follow Flag</button>
+              <button id="setUiModeClassicBtn" type="button" class="subtab-btn" aria-pressed="false">Classic</button>
+              <button id="setUiModeV2Btn" type="button" class="subtab-btn" aria-pressed="false">Simplified v2</button>
             </div>
           </div>
           <div class="settings-section-hdr">Active Vehicle Accent</div>
