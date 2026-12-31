@@ -391,7 +391,7 @@ class FuelioStore:
                     "VALUES (?, 'fuelio_import', 'success', ?, 'fuelio_seed_done')",
                     (
                         _now_str(),
-                        f"Imported Fuelio backup: {res['refuels_imported']} fill-ups, {res['trips_imported']} trips, {res['costs_imported']} costs.",
+                        f"Imported vehicle history backup: {res['refuels_imported']} fill-ups, {res['trips_imported']} trips, {res['costs_imported']} costs.",
                     ),
                 )
         except Exception as exc:
@@ -450,7 +450,8 @@ class FuelioStore:
                     validate_purchase(log["liters_actual"], log["cost_inr"], log["price_per_l"])
                     if odo < 0 or not math.isfinite(odo):
                         raise ValueError("Invalid odometer.")
-                    if car[0] and (log["liters_actual"] or 0) > car[0]:
+                    # Allow up to 10% filler-neck margin above nominal tank capacity for real brim-fills.
+                    if car[0] and (log["liters_actual"] or 0) > car[0] * 1.10:
                         raise ValueError("Volume exceeds tank capacity.")
                     lat, lon = log["lat"], log["lon"]
                     if (lat is None) != (lon is None) or (lat is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180)):

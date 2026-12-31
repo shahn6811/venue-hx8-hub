@@ -20,7 +20,7 @@ import uuid
 from flask import g, Flask, Response, after_this_request, jsonify, redirect, render_template, request, send_file, send_from_directory, session
 from werkzeug.utils import secure_filename
 
-from bluelink_client import BluelinkClient
+from bluelink_client import BluelinkClient, RemotePinRejectedError
 from config import (
     APP_NAME,
     APP_VERSION,
@@ -28,7 +28,9 @@ from config import (
     FUELIO_SEED_CSV,
     HOST,
     LOGS_DIR,
+    MIN_WAKE_12V_PCT,
     PORT,
+    STALE_12V_MAX_HOURS,
     TELEMETRY_DB_FILE,
     TELEMETRY_LOG_FILE,
 )
@@ -124,11 +126,6 @@ _SENTRY_INITIALIZED = False
 def _ext_cache_get(key: str):
     try:
         with db_mgr._lock, db_mgr.connect() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS external_api_cache ("
-                "  cache_key TEXT PRIMARY KEY, expires_at REAL NOT NULL, payload_json TEXT NOT NULL"
-                ")"
-            )
             row = conn.execute(
                 "SELECT expires_at, payload_json FROM external_api_cache WHERE cache_key = ?",
                 (key,),
@@ -146,11 +143,6 @@ def _ext_cache_set(key: str, expires_at: float, payload: Any) -> None:
         if len(raw) > 512_000:
             return
         with db_mgr._lock, db_mgr.connect() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS external_api_cache ("
-                "  cache_key TEXT PRIMARY KEY, expires_at REAL NOT NULL, payload_json TEXT NOT NULL"
-                ")"
-            )
             conn.execute(
                 "INSERT INTO external_api_cache (cache_key, expires_at, payload_json) VALUES (?, ?, ?) "
                 "ON CONFLICT(cache_key) DO UPDATE SET expires_at=excluded.expires_at, payload_json=excluded.payload_json",
@@ -197,14 +189,35 @@ def _get_integration_status() -> dict[str, bool]:
 
 
 def _scrub_sentry_event(event: dict[str, Any], _hint: Any = None) -> dict[str, Any]:
-    redact_keys = ("vin", "token", "passcode", "password", "authorization", "cookie", "x-fastag-key", "lat", "lon", "api_key", "apikey")
+    redact_keys = {
+        "vin", "vinid", "token", "accesstoken", "refreshtoken", "passcode", "password",
+        "pin", "authorization", "cookie", "set-cookie", "x-fastag-key", "fastag_key",
+        "lat", "lon", "latitude", "longitude", "api_key", "apikey", "secret", "deviceid",
+    }
+
+    def _scrub(obj: Any, depth: int = 0) -> Any:
+        if depth > 8:
+            return "[TRUNCATED]"
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                norm_k = str(k).lower()
+                if norm_k in redact_keys or norm_k.replace("_", "").replace("-", "") in redact_keys:
+                    out[k] = "[REDACTED]"
+                else:
+                    out[k] = _scrub(v, depth + 1)
+            return out
+        if isinstance(obj, list):
+            return [_scrub(item, depth + 1) for item in obj]
+        return obj
+
     req = event.get("request")
     if isinstance(req, dict):
         req.pop("query_string", None)
-        if isinstance(req.get("headers"), dict):
-            req["headers"] = {k: ("[REDACTED]" if k.lower() in redact_keys else v) for k, v in req["headers"].items()}
-        if isinstance(req.get("data"), dict):
-            req["data"] = {k: ("[REDACTED]" if k.lower() in redact_keys else v) for k, v in req["data"].items()}
+        event["request"] = _scrub(req)
+    for section in ("extra", "breadcrumbs", "contexts", "exception"):
+        if section in event and event[section] is not None:
+            event[section] = _scrub(event[section])
     return event
 
 
@@ -866,6 +879,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
 
 _REMOTE_COOLDOWN_S = 30
 _REMOTE_CONFIRM_REQUIRED = {"unlock", "start_engine", "lights_horn"}
+_REMOTE_12V_FLOOR_ACTIONS = {"start_engine"}
 _remote_lock = threading.Lock()
 
 
@@ -887,6 +901,7 @@ def _get_remote_status() -> Dict[str, Any]:
         "pin_configured": bool(poller.client.pin_configured()),
         "cooldown_s": _REMOTE_COOLDOWN_S,
         "cooldown_remaining_s": rem,
+        "battery_12v_safety": store.assess_12v_safety(),
         "recent": store.get_recent_events("remote_control", limit=6),
     }
 
@@ -1349,7 +1364,7 @@ def api_geocode():
 @app.post("/api/poll")
 def api_poll():
     body = request.get_json(silent=True)
-    modes = {"force", "refresh_maintenance", "scheduled"}
+    modes = {"force", "refresh_maintenance", "scheduled", "override_stale_12v"}
     if not isinstance(body, dict) or "force" not in body or set(body) - modes:
         return jsonify(error="Specify a valid poll mode."), 400
     for field in modes:
@@ -1358,14 +1373,22 @@ def api_poll():
     force = body.get("force", False)
     refresh_maint = body.get("refresh_maintenance", False)
     scheduled = body.get("scheduled", False)
+    override_stale_12v = body.get("override_stale_12v", False)
     if scheduled and force:
         return jsonify({"error": "Scheduled polls must use cached status."}), 400
+    if override_stale_12v and not force:
+        return jsonify({"error": "override_stale_12v applies only to manual Wake requests."}), 400
     if scheduled:
         try:
             prune_tracks(db_mgr)
         except Exception:
             logger.warning("Phone history cleanup deferred")
-    result = poller.poll_once(force=force, refresh_maintenance=refresh_maint, scheduled=scheduled)
+    result = poller.poll_once(
+        force=force,
+        refresh_maintenance=refresh_maint,
+        scheduled=scheduled,
+        override_stale_12v=override_stale_12v,
+    )
     if scheduled:
         # Never send personal dashboard fields to a scheduled job.
         ok = bool(result.get("ok"))
@@ -1380,7 +1403,14 @@ def api_poll():
         if persisted and persisted > (diag.get("fix_time") or ""):
             diag.update(fix_time=persisted, selected="previous")
         result = {**result, "gps_diag": diag}
-    code = 200 if result.get("ok") else (429 if result.get("cooldown_remaining_s") else 502)
+    if result.get("ok"):
+        code = 200
+    elif result.get("blocked_reason") in ("low_12v", "stale_12v"):
+        code = 409
+    elif result.get("blocked_reason") == "daily_budget" or result.get("cooldown_remaining_s"):
+        code = 429
+    else:
+        code = 502
     return jsonify({"result": result, "dashboard": dash_out}), code
 
 
@@ -2428,8 +2458,11 @@ def api_features_update():
         patch = body.get("flags") if isinstance(body.get("flags"), dict) else body
         if not isinstance(patch, dict):
             return jsonify({"error": "flags must be a JSON object."}), 400
+        unknown = sorted(k for k in patch if k not in current)
+        if unknown:
+            return jsonify({"error": f"Unknown feature flag(s): {', '.join(unknown)}"}), 400
         for k, v in patch.items():
-            if k in current and not isinstance(v, bool):
+            if not isinstance(v, bool):
                 return jsonify({"error": f"Flag '{k}' must be a JSON boolean."}), 400
     for k, v in patch.items():
         if k in current:
@@ -3278,9 +3311,9 @@ def api_remote_command():
     except (TypeError, ValueError):
         return jsonify({"error": "temp_c must be a valid number."}), 400
     dur_raw = body.get("duration_min") if body.get("duration_min") is not None else 5
-    if isinstance(dur_raw, bool) or not isinstance(dur_raw, (int, float)) or not math.isfinite(dur_raw):
+    if isinstance(dur_raw, bool) or not isinstance(dur_raw, int) or not (1 <= dur_raw <= 10):
         return jsonify({"error": "duration_min must be an integer between 1 and 10."}), 400
-    duration_min = max(1, min(10, int(round(dur_raw))))
+    duration_min = dur_raw
     defrost = bool(body.get("defrost"))
     rear_heat = bool(body.get("rear_heat"))
     pin_override = body.get("pin")
@@ -3291,15 +3324,47 @@ def api_remote_command():
     else:
         p_s = None
 
-    with _remote_lock:
-        status_now = _get_remote_status()
-        if status_now["cooldown_remaining_s"] > 0:
+    override_raw = body.get("override_stale_12v", False)
+    if not isinstance(override_raw, bool):
+        return jsonify({"error": "'override_stale_12v' must be a JSON boolean (true or false)."}), 400
+    if action in _REMOTE_12V_FLOOR_ACTIONS:
+        safety = store.assess_12v_safety()
+        if safety["state"] == "low":
             return jsonify({
-                "error": f"Remote cooldown active ({status_now['cooldown_remaining_s']}s left) to protect 12V battery and account.",
-                "cooldown_remaining_s": status_now["cooldown_remaining_s"],
+                "error": (
+                    f"Remote start blocked: 12V battery is at {safety['battery_12v_pct']}% "
+                    f"(hard floor {MIN_WAKE_12V_PCT}%). Lock and cached Refresh stay available."
+                ),
+                "blocked_reason": "low_12v",
+                "battery_12v_safety": safety,
+                "remote_status": _get_remote_status(),
+            }), 409
+        if safety["state"] in ("missing", "stale") and not override_raw:
+            detail = (
+                "missing"
+                if safety["state"] == "missing"
+                else f"stale (>{STALE_12V_MAX_HOURS}h old, last known {safety['battery_12v_pct']}%)"
+            )
+            return jsonify({
+                "error": (
+                    f"Remote start blocked: 12V reading is {detail}. "
+                    "Confirm override to proceed, or use Lock / cached Refresh."
+                ),
+                "blocked_reason": "stale_12v",
+                "needs_stale_12v_override": True,
+                "battery_12v_safety": safety,
+                "remote_status": _get_remote_status(),
+            }), 409
+
+    with _remote_lock:
+        reserved_stamp = store.reserve_remote_cooldown(_REMOTE_COOLDOWN_S)
+        if not reserved_stamp:
+            status_now = _get_remote_status()
+            rem = max(1, status_now["cooldown_remaining_s"])
+            return jsonify({
+                "error": f"Remote cooldown active ({rem}s left) to protect 12V battery and account.",
+                "cooldown_remaining_s": rem,
             }), 429
-        # Reserve cooldown before dispatching so concurrent requests cannot double-fire.
-        store.set_runtime_meta("last_remote_at", datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
 
     last_snap = store.get_dashboard_payload(limit_snapshots=1, light=True).get("latest") or {}
     try:
@@ -3315,9 +3380,13 @@ def api_remote_command():
         )
         store.record_event("remote_control", "info", res.get("summary") or f"{action} sent.")
         return jsonify({**res, "remote_status": _get_remote_status()})
+    except RemotePinRejectedError as exc:
+        # Provider already ran — KEEP cooldown active to block PIN brute-forcing and 12V churn.
+        store.record_event("remote_control", "warning", f"{action} rejected (PIN).")
+        return jsonify({"error": str(exc), "remote_status": _get_remote_status()}), 400
     except ValueError as exc:
-        # Clear reservation only on local/PIN validation rejection before provider executed action.
-        store.set_runtime_meta("last_remote_at", "")
+        # Release reservation ONLY on local pre-provider validation errors.
+        store.release_remote_cooldown(reserved_stamp)
         store.record_event("remote_control", "warning", f"{action} rejected: {exc}")
         return jsonify({"error": str(exc), "remote_status": _get_remote_status()}), 400
     except TimeoutError as exc:

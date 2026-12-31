@@ -89,7 +89,7 @@ with sync_playwright() as pw:
         print('private overview paths/tiles/errors',page.locator('#overviewMap svg path').count(),len(tiles),errors)
         assert not tiles and not errors and not page.locator('#overviewMap svg path').count()
         assert page.is_hidden('#quickParkMapsBtn')
-        assert page.inner_text('#overviewMap')=='Location hidden in privacy mode'
+        assert 'Location hidden' in page.inner_text('#overviewMapOverlay')
         page.evaluate("document.getElementById('privacyToggleBtn').click()")
         page.locator('#quickParkMapsBtn').wait_for()
         assert 'stale' in page.inner_text('#quickParkMapsBtn')

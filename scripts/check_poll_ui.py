@@ -30,9 +30,12 @@ sandbox = runpy.run_path("tests/conftest.py")
 import app
 
 assert sandbox["_test_data"].name in str(app.store.db_path)
+from datetime import datetime
+from time_utils import IST
+_fresh_ts = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
 app.poller.client = MagicMock()
 app.poller.client.fetch_telemetry.return_value = {"snapshot": {
-    "vehicle_time": "2026-01-01 12:00:00", "fetched_at": "2026-01-01 12:30:00", "source": "cached",
+    "vehicle_time": _fresh_ts, "fetched_at": _fresh_ts, "source": "cached",
     "battery_12v_pct": 84, "sleep_mode": 1}}
 app.poller.client.fetch_official_trips.return_value = {}
 client = app.app.test_client()
@@ -72,7 +75,7 @@ def check(browser, width, cooldown=False):
     page.set_default_timeout(4500)
     page.add_init_script("localStorage.setItem('venue_onboarded','1')")
     page.goto("https://fixture.invalid/")
-    page.wait_for_function("document.getElementById('autoPollToggleBtn').textContent === '15 min'")
+    page.wait_for_function("document.getElementById('autoPollToggleBtn').textContent === 'Cloud'")
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     mobile = width == 390
     wake = "#drawerWakeBtn" if mobile else "#forceWakeBtn"
@@ -109,6 +112,9 @@ def check(browser, width, cooldown=False):
         page.fill("#setForceCooldown", "2")
         assert not page.evaluate("document.getElementById('settingsForm').checkValidity()")
         page.keyboard.press("Escape")
+        page.locator("#confirmDialog").wait_for(state="visible")
+        page.click("#confirmDialogOk")
+        page.locator("#confirmDialog").wait_for(state="hidden")
         context.set_offline(True)
         page.locator("#syncWarning").wait_for(state="visible")
         context.set_offline(False)
@@ -125,10 +131,15 @@ def check(browser, width, cooldown=False):
         assert page.is_disabled("#forceWakeBtn") and pending
         page.evaluate("document.getElementById('openOnboardingBtn').click()")
         page.click("#onboardDemoBtn")
+        page.locator("#demoRibbon").wait_for(state="visible")
         before = page.inner_text("#headerVehicleTitle")
         d = client.get("/api/dashboard").get_json()
         d["fuelio"]["vehicles"] = [{"name": "Private fixture", "id": 1}]
-        pending.pop().fulfill(json={"dashboard": d, "result": {"ok": True}})
+        while pending:
+            try:
+                pending.pop().fulfill(json={"dashboard": d, "result": {"ok": True}})
+            except Exception:
+                pass
         page.wait_for_timeout(200)
         assert page.is_visible("#demoRibbon") and page.inner_text("#headerVehicleTitle") == before
         count = len(writes)

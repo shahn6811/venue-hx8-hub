@@ -19,7 +19,14 @@ import uuid
 from typing import Any, Dict, List, Optional
 import xml.sax.saxutils as saxutils
 
-from config import DEFAULT_SETTINGS, LEGACY_DESKTOP_JSON_FILE, LEGACY_JSONL_FILE
+from config import (
+    DAILY_WAKE_BUDGET,
+    DEFAULT_SETTINGS,
+    LEGACY_DESKTOP_JSON_FILE,
+    LEGACY_JSONL_FILE,
+    MIN_WAKE_12V_PCT,
+    STALE_12V_MAX_HOURS,
+)
 from db_manager import connect_sqlite, get_db_lock
 from scripts.recovery import digest_json
 
@@ -410,8 +417,51 @@ class TelemetryStore:
                 if col not in journey_cols:
                     conn.execute(f"ALTER TABLE journeys ADD COLUMN {col} {ddl}")
 
-    def reserve_wake(self, seconds: int, attempt=None) -> bool:
-        """Atomically reserve against DB time, including legacy last-force metadata."""
+    def assess_12v_safety(self, *, now_dt: Optional[datetime] = None) -> Dict[str, Any]:
+        """Classify latest 12V battery reading against the authoritative safety policy."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT battery_12v_pct, vehicle_time FROM telemetry_snapshots "
+                "ORDER BY vehicle_time DESC, id DESC LIMIT 1"
+            ).fetchone()
+        batt = None
+        vtime = None
+        if row is not None:
+            vtime = row["vehicle_time"]
+            raw_batt = row["battery_12v_pct"]
+            if raw_batt is not None:
+                try:
+                    val = float(raw_batt)
+                    if math.isfinite(val):
+                        batt = int(round(val)) if abs(val - round(val)) < 1e-6 else round(val, 1)
+                except (TypeError, ValueError):
+                    batt = None
+        now = now_dt or datetime.now(IST)
+        age_h: Optional[float] = None
+        if vtime:
+            dt = _parse_dt(str(vtime))
+            if dt is not None:
+                age_h = round((now - dt).total_seconds() / 3600.0, 2)
+        if batt is None:
+            state = "missing"
+        elif age_h is None or age_h > STALE_12V_MAX_HOURS or age_h < -0.5:
+            state = "stale"
+        elif float(batt) < MIN_WAKE_12V_PCT:
+            state = "low"
+        else:
+            state = "ok"
+        return {
+            "battery_12v_pct": batt,
+            "vehicle_time": vtime,
+            "age_hours": age_h,
+            "min_pct": MIN_WAKE_12V_PCT,
+            "max_stale_hours": STALE_12V_MAX_HOURS,
+            "daily_budget": DAILY_WAKE_BUDGET,
+            "state": state,
+        }
+
+    def reserve_wake(self, seconds: int, attempt=None, max_per_24h: int = DAILY_WAKE_BUDGET) -> bool:
+        """Atomically reserve against DB time, cooldown, recovery window, and 24h wake budget."""
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """INSERT INTO wake_attempts(id,reserved_at,protected_until)
@@ -426,8 +476,12 @@ class TelemetryStore:
                         AND value > datetime('now','+330 minutes'))
                    AND NOT EXISTS (
                      SELECT 1 FROM app_meta WHERE key='last_force_at'
-                       AND datetime(value,'+'||?||' seconds') > datetime('now','+330 minutes'))""",
-                (attempt or uuid.uuid4().hex, seconds, seconds, seconds),
+                       AND datetime(value,'+'||?||' seconds') > datetime('now','+330 minutes'))
+                   AND (
+                     SELECT count(*) FROM wake_attempts
+                     WHERE reserved_at >= datetime('now','+330 minutes','-24 hours')
+                   ) < ?""",
+                (attempt or uuid.uuid4().hex, seconds, seconds, seconds, int(max_per_24h)),
             )
             return cur.rowcount == 1
 
@@ -435,7 +489,7 @@ class TelemetryStore:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE wake_attempts SET outcome=? WHERE id=?", (outcome, attempt))
 
-    def wake_status(self, seconds):
+    def wake_status(self, seconds, max_per_24h: int = DAILY_WAKE_BUDGET):
         with self._lock, self._connect() as conn:
             row = conn.execute("""SELECT count(*) AS total,
                 count(CASE WHEN reserved_at >= datetime('now','+330 minutes','-24 hours') THEN 1 END) AS today,
@@ -445,7 +499,10 @@ class TelemetryStore:
                   SELECT strftime('%s',value)-strftime('%s','now','+330 minutes')
                   FROM app_meta WHERE key='recovery_until'),0)) AS remaining
                 FROM wake_attempts""", (seconds,)).fetchone()
-            return dict(row)
+            out = dict(row)
+            out["budget_24h"] = int(max_per_24h)
+            out["remaining_24h"] = max(0, int(max_per_24h) - int(out.get("today") or 0))
+            return out
 
     def poll_lease(self, owner, release=False):
         with self._lock, self._connect() as conn:
@@ -457,6 +514,32 @@ class TelemetryStore:
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value
                 WHERE substr(app_meta.value,1,19) <= datetime('now')""", (owner,))
             return cur.rowcount == 1
+
+    def reserve_remote_cooldown(self, seconds: int) -> Optional[str]:
+        """Atomically claim remote-command cooldown across concurrent workers."""
+        with self._lock, self._connect() as conn:
+            stamp = _now_ist_str()
+            cur = conn.execute(
+                """INSERT INTO app_meta(key, value)
+                   VALUES ('last_remote_at', ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                   WHERE app_meta.value IS NULL
+                      OR app_meta.value = ''
+                      OR trim(app_meta.value, '"') = ''
+                      OR datetime(trim(app_meta.value, '"'), '+' || ? || ' seconds') <= datetime('now', '+330 minutes')""",
+                (stamp, int(seconds)),
+            )
+            return stamp if cur.rowcount == 1 else None
+
+    def release_remote_cooldown(self, stamp: str) -> None:
+        """Release cooldown reservation only if it still belongs to this local-validation failure."""
+        if not stamp:
+            return
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE app_meta SET value = '' WHERE key = 'last_remote_at' AND value = ?",
+                (stamp,),
+            )
 
     _UPSERT_META = ("INSERT INTO app_meta (key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
@@ -931,9 +1014,11 @@ class TelemetryStore:
         dust = curr.get("fine_dust_pm")
         if dust is not None and dust >= int(settings["high_dust_alert"]):
             if not prev or (prev.get("fine_dust_pm") or 0) < int(settings["high_dust_alert"]):
+                dust_lvl = curr.get("fine_dust_level")
+                dust_lvl_txt = f" (level {dust_lvl})" if dust_lvl is not None else ""
                 self._log_event(
                     conn, vt, "high_fine_dust",
-                    f"Elevated cabin fine dust detected: {dust} (level {curr.get('fine_dust_level')}).",
+                    f"Elevated cabin fine dust detected: {dust}{dust_lvl_txt}.",
                     severity="warning",
                     dedupe_key=f"dust:{vt}",
                 )
@@ -2114,7 +2199,9 @@ class TelemetryStore:
                 alerts.append({"level": "danger", "title": "Parked Unlocked", "detail": "Door locks reported unlocked at the last parked reading."})
             dust = latest.get("fine_dust_pm")
             if dust is not None and dust >= int(settings["high_dust_alert"]):
-                alerts.append({"level": "warning", "title": "High Cabin Fine Dust", "detail": f"PM reading {dust} (level {latest.get('fine_dust_level')}). Consider closing windows / enabling air purifier."})
+                dust_lvl = latest.get("fine_dust_level")
+                dust_lvl_txt = f" (level {dust_lvl})" if dust_lvl is not None else ""
+                alerts.append({"level": "warning", "title": "High Cabin Fine Dust", "detail": f"PM reading {dust}{dust_lvl_txt}. Consider closing windows / enabling air purifier."})
 
         # Maintenance status
         odo = latest.get("odometer_km") if latest else 0.0

@@ -192,7 +192,7 @@
             <button id="refreshCachedBtn" aria-label="Refresh saved cloud data" type="button" class="refresh-main" title="Refresh cached cloud data (R)">
               <svg id="refreshCachedIcon" class="poll-ring" viewBox="0 0 20 20" aria-hidden="true">
                 <circle class="poll-ring-bg" cx="10" cy="10" r="7.5" />
-                <circle id="pollProgressRing" class="poll-ring-fg" cx="10" cy="10" r="7.5" stroke-dasharray="47.12" stroke-dashoffset="0" />
+                <circle id="pollProgressRing" class="poll-ring-fg" cx="10" cy="10" r="7.5" stroke-dasharray="47.12" stroke-dashoffset="47.12" />
               </svg>
               <span class="hide-sm">Refresh</span>
             </button>
@@ -386,12 +386,12 @@
                   <button type="button" class="mid-mode-btn" data-mid-mode="accum">Acc</button>
                 </div>
               </div>
-              <div class="hero-divider pt-3 border-t flex items-end justify-between gap-3">
-                <div>
+              <div class="hero-divider pt-3 border-t flex flex-wrap items-end justify-between gap-2">
+                <div class="min-w-0">
                   <div class="micro-label">True Tank Avg</div>
-                  <div id="kpiEcon" class="kpi-num text-[24px] text-accent mt-1">—</div>
+                  <div id="kpiEcon" class="kpi-num text-[24px] text-accent mt-1 whitespace-nowrap">—</div>
                 </div>
-                <div id="kpiEconSub" class="kpi-sub-sm text-muted text-right tabular-nums">—</div>
+                <div id="kpiEconSub" class="kpi-sub-sm text-muted text-right tabular-nums whitespace-nowrap">—</div>
               </div>
             </div>
 
@@ -2297,6 +2297,11 @@
         <div id="remoteConfirmBox" class="hidden remote-confirm-box space-y-2.5">
           <div class="font-semibold text-primary" id="remoteConfirmTitle">Confirm command</div>
           <p class="text-[11px] text-secondary" id="remoteConfirmDesc"></p>
+          <div id="remoteFloorBlockNote" class="hidden text-[11px] text-danger font-medium"></div>
+          <label id="remoteStaleOverrideWrap" class="hidden remote-check-opt text-[11px] text-warn">
+            <input id="remoteStaleOverrideChk" type="checkbox" />
+            <span>I understand the 12V reading is missing or &gt;24h old — proceed anyway</span>
+          </label>
           <div id="remotePinWrap" class="space-y-1">
             <label for="remotePinInput" class="text-[11px] text-muted block">Bluelink PIN (never stored or logged)</label>
             <input id="remotePinInput" type="password" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="4-digit PIN" class="app-input tabular-nums" />
@@ -2425,7 +2430,12 @@
       </div>
       <div class="p-5 space-y-4 text-xs text-secondary leading-relaxed">
         <p id="wakeInfo">Wake requests a fresh status from your vehicle. GPS may stay unchanged. Use Refresh to check saved cloud data without requesting a wake.</p>
-        <div id="wakeLastMeta" class="text-[11px] text-muted tabular-nums">—</div>
+        <div id="wakeSafetyNotice" class="hidden card-subtle p-2.5 text-[11px]"></div>
+        <label id="wakeStaleOverrideWrap" class="hidden flex items-start gap-2 text-[11px] text-warn cursor-pointer select-none">
+          <input id="wakeStaleOverrideChk" type="checkbox" class="mt-0.5 shrink-0" />
+          <span>I understand the 12V reading is missing or &gt;24h old and want to request a wake anyway.</span>
+        </label>
+        <div id="wakeLastMeta" class="text-[11px] text-muted tabular-nums whitespace-pre-line">—</div>
         <div class="flex justify-end gap-2">
           <button id="wakeConfirmCancelBtn" type="button" class="btn btn-sm">Cancel</button>
           <button id="wakeConfirmProceedBtn" type="button" class="btn btn-warn btn-sm">Wake vehicle</button>

@@ -3189,6 +3189,7 @@ body.sidebar-resizing .sidebar-resizer::after {
   .main-area { padding: 0 12px calc(98px + env(safe-area-inset-bottom)); }
   .cmd-bar { margin: 0 -12px 12px; padding: 8px 12px; min-height: 52px; }
   #toastContainer { right: 12px; left: 12px; bottom: calc(86px + env(safe-area-inset-bottom)); max-width: none; }
+  body.modal-open #toastContainer { top: max(12px, env(safe-area-inset-top)); bottom: auto; }
 }
 
 @media (max-width: 767px) {

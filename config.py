@@ -24,6 +24,11 @@ HOST = os.environ.get("TELEMETRY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TELEMETRY_PORT") or os.environ.get("PORT") or "5000")
 DEBUG = os.environ.get("TELEMETRY_DEBUG", "false").lower() in ("1", "true", "yes")
 
+# Authoritative 12V battery wake & remote-start safety policy (server-enforced).
+MIN_WAKE_12V_PCT = 65
+DAILY_WAKE_BUDGET = 6
+STALE_12V_MAX_HOURS = 24
+
 DEFAULT_SETTINGS = {
     "auto_poll_enabled": True,
     "driving_interval_s": 25,

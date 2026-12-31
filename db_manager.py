@@ -306,6 +306,12 @@ class DatabaseManager:
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (lat_key, lon_key)
                     );
+
+                    CREATE TABLE IF NOT EXISTS external_api_cache (
+                        cache_key TEXT PRIMARY KEY,
+                        expires_at REAL NOT NULL,
+                        payload_json TEXT NOT NULL
+                    );
                     """
         idx_statements = [
             ("telemetry_snapshots", "idx_snap_vtime", "CREATE INDEX IF NOT EXISTS idx_snap_vtime ON telemetry_snapshots(vehicle_time)"),

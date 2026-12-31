@@ -137,7 +137,14 @@ async function savePollingSettings(changes, message) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      if (generation === sessionGeneration) showToast(data.error || `Could not save settings (HTTP ${r.status}).`, "danger");
+      if (generation === sessionGeneration) {
+        if (r.status >= 500) {
+          showToast("Save unconfirmed. Checking the current settings.", "warning");
+          void fetchDashboard(true);
+        } else {
+          showToast(data.error || `Could not save settings (HTTP ${r.status}).`, "danger");
+        }
+      }
       return false;
     }
     if (generation !== sessionGeneration) return;
@@ -155,6 +162,54 @@ async function savePollingSettings(changes, message) {
     settingsPending = false;
     updateCountdowns();
   }
+}
+function getWakeSafety() {
+  const p = state.data?.poller || {};
+  const s = p.battery_12v_safety || state.data?.remote_status?.battery_12v_safety || {};
+  const minPct = Number(s.min_pct ?? 65);
+  const budget = Number(p.wake_budget_24h ?? s.daily_budget ?? 6);
+  const used = Number(p.wake_attempts_24h ?? 0);
+  const budgetRem = Math.max(0, Number(p.wake_budget_remaining ?? (budget - used)));
+  const safetyState = s.state || (state.data?.latest?.battery_12v_pct == null ? "missing" : "ok");
+  const pct = s.battery_12v_pct ?? state.data?.latest?.battery_12v_pct ?? null;
+  const maxStaleH = Number(s.max_stale_hours ?? 24);
+  return {
+    state: safetyState,
+    pct,
+    minPct,
+    maxStaleH,
+    budget,
+    used,
+    budgetRem,
+    lowBlocked: safetyState === "low",
+    needsOverride: safetyState === "missing" || safetyState === "stale",
+    budgetExhausted: budgetRem <= 0,
+  };
+}
+function wakeConfirmBlocked() {
+  const ws = getWakeSafety();
+  if (wakeBlocked() || ws.lowBlocked || ws.budgetExhausted) return true;
+  if (ws.needsOverride && !$("wakeStaleOverrideChk")?.checked) return true;
+  return false;
+}
+function syncWakeProceedState() {
+  const btn = $("wakeConfirmProceedBtn");
+  if (btn) btn.disabled = wakeConfirmBlocked();
+}
+function syncRemoteSendState() {
+  const btn = $("remoteSendBtn");
+  if (!btn || !pendingRemoteAction) return;
+  const ws = getWakeSafety();
+  const floorAct = pendingRemoteAction === "start_engine";
+  const floorBlocked = floorAct && ws.lowBlocked;
+  const needsOvr = floorAct && !floorBlocked && ws.needsOverride;
+  $("remoteFloorBlockNote")?.classList.toggle("hidden", !floorBlocked);
+  if (floorBlocked && $("remoteFloorBlockNote")) {
+    $("remoteFloorBlockNote").textContent = `Blocked: 12V battery is ${ws.pct}% (hard floor ${ws.minPct}%). Lock and cached Refresh stay available.`;
+  }
+  $("remoteStaleOverrideWrap")?.classList.toggle("hidden", !needsOvr);
+  const ovrMissing = needsOvr && !$("remoteStaleOverrideChk")?.checked;
+  btn.disabled = (state.remoteCooldown || 0) > 0 || floorBlocked || ovrMissing;
 }
 function wakeBlocked() {
   return !connectedVehicle() || demoMode || !navigator.onLine || Boolean(pollRequest) ||
@@ -215,9 +270,14 @@ function renderRemoteModalState() {
   }
   const warnEl = $("remoteLowBattWarn");
   if (warnEl) {
-    const low = latest.battery_12v_pct != null && latest.battery_12v_pct <= 75;
-    warnEl.classList.toggle("hidden", !low);
-    if (low) warnEl.textContent = `12V battery is at ${latest.battery_12v_pct}%. Remote commands wake the car modem and draw additional 12V charge.`;
+    const ws = getWakeSafety();
+    const lowWarn = ws.lowBlocked || (ws.pct != null && ws.pct <= 75);
+    warnEl.classList.toggle("hidden", !lowWarn);
+    if (lowWarn) {
+      warnEl.textContent = ws.lowBlocked
+        ? `12V battery is at ${ws.pct}% (below ${ws.minPct}% hard floor). Start Engine is blocked to protect the battery; Lock and cached Refresh stay available.`
+        : `12V battery is at ${ws.pct}%. Remote commands wake the car modem and draw additional 12V charge (Start Engine blocks below ${ws.minPct}%).`;
+    }
   }
   const cdEl = $("remoteCooldownNote");
   if (cdEl) cdEl.textContent = state.remoteCooldown > 0 ? `Cooldown: ${state.remoteCooldown}s` : "";
@@ -233,6 +293,9 @@ function renderRemoteModalState() {
 function clearRemoteConfirm() {
   pendingRemoteAction = null;
   if ($("remotePinInput")) $("remotePinInput").value = "";
+  if ($("remoteStaleOverrideChk")) $("remoteStaleOverrideChk").checked = false;
+  $("remoteFloorBlockNote")?.classList.add("hidden");
+  $("remoteStaleOverrideWrap")?.classList.add("hidden");
   $("remoteConfirmBox")?.classList.add("hidden");
 }
 
@@ -294,11 +357,14 @@ function wireRemoteEvents() {
     const needPinInput = !demoMode && info.pin && !rs.pin_configured;
     $("remotePinWrap")?.classList.toggle("hidden", !needPinInput);
     if ($("remotePinInput")) $("remotePinInput").value = "";
-    $("remoteSendBtn").disabled = (state.remoteCooldown || 0) > 0;
+    if ($("remoteStaleOverrideChk")) $("remoteStaleOverrideChk").checked = false;
     $("remoteConfirmBox")?.classList.remove("hidden");
+    syncRemoteSendState();
     if (needPinInput) $("remotePinInput")?.focus();
-    else $("remoteSendBtn")?.focus();
+    else if (!$("remoteSendBtn")?.disabled) $("remoteSendBtn")?.focus();
+    else $("remoteCancelBtn")?.focus();
   }));
+  $("remoteStaleOverrideChk")?.addEventListener("change", syncRemoteSendState);
   $("remoteCancelBtn")?.addEventListener("click", clearRemoteConfirm);
   $("remoteSendBtn")?.addEventListener("click", async () => {
     const act = pendingRemoteAction;
@@ -327,6 +393,7 @@ function wireRemoteEvents() {
       rear_heat: Boolean($("remoteRearHeatChk")?.checked),
     };
     if (pinVal) payload.pin = pinVal;
+    if (act === "start_engine" && $("remoteStaleOverrideChk")?.checked) payload.override_stale_12v = true;
     try {
       const r = await fetch("/api/remote/command", {
         method: "POST",
@@ -348,7 +415,7 @@ function wireRemoteEvents() {
     } catch {
       showToast("Network error — check vehicle status before retrying.", "danger");
     } finally {
-      btn.disabled = (state.remoteCooldown || 0) > 0;
+      syncRemoteSendState();
     }
   });
 }
@@ -1140,21 +1207,26 @@ function updateCountdowns() {
     state.remoteCooldown = Math.max(0, state.remoteCooldown - 1);
     const rcEl = $("remoteCooldownNote");
     if (rcEl) rcEl.textContent = state.remoteCooldown > 0 ? `Cooldown: ${state.remoteCooldown}s` : "";
-    if ($("remoteSendBtn") && pendingRemoteAction) $("remoteSendBtn").disabled = state.remoteCooldown > 0;
+    if (pendingRemoteAction) syncRemoteSendState();
   }
+  const ws = getWakeSafety();
   const wakeReason = demoMode ? "Exit Demo Mode to wake your real vehicle."
     : !connectedVehicle() ? "Primary Bluelink vehicle only."
     : !navigator.onLine ? "Reconnect to wake vehicle."
     : state.forceCooldown > 0 ? `12V safety cooldown: ${state.forceCooldown}s remaining.`
     : wakeUncertain ? "Last wake result was uncertain — click Refresh first."
-    : "Wake vehicle modem for live pull (uses 12V battery).";
-  for (const id of ["forceWakeBtn", "drawerWakeBtn", "wakeConfirmProceedBtn"]) {
+    : ws.lowBlocked ? `12V battery ${ws.pct}% is below ${ws.minPct}% floor — click for details.`
+    : ws.budgetExhausted ? `Daily wake budget reached (${ws.budget}/24h) — click for details.`
+    : `Wake vehicle modem for live pull (${ws.budgetRem}/${ws.budget} wakes left in 24h).`;
+  for (const id of ["forceWakeBtn", "drawerWakeBtn"]) {
     const b = $(id);
     if (b) {
       b.disabled = wakeBlocked();
       b.title = wakeReason;
     }
   }
+  syncWakeProceedState();
+  if ($("wakeConfirmProceedBtn")) $("wakeConfirmProceedBtn").title = wakeReason;
   $("forceWakeText").textContent = label;
   $("drawerWakeBtn").textContent = label + " · Uses 12V";
   for (const id of ["refreshCachedBtn", "refreshMaintenanceBtn"])
@@ -1771,7 +1843,8 @@ function renderOverview() {
   $("radarBudgetCard")?.classList.toggle("is-warn", bTarget > 0 && bRawPct >= 80 && bRawPct <= 100);
 
   const maintList = (an.maintenance || []).filter((m) => m.remaining_km != null).sort((a, b) => Number(a.remaining_km) - Number(b.remaining_km));
-  const nextRem = (f.reminders || []).filter((r) => r.remaining_days != null || r.remaining_km != null)
+  // Exclude Glovebox document rows (source === "document") so expiring docs live only in Soonest Doc Expiry.
+  const nextRem = (f.reminders || []).filter((r) => r.source !== "document" && (r.remaining_days != null || r.remaining_km != null))
     .sort((a, b) => (a.remaining_days ?? 99999) - (b.remaining_days ?? 99999))[0];
   let svcDanger = false, svcWarn = false;
   if (maintList.length) {
@@ -5022,17 +5095,41 @@ function requestWakeConfirm(refreshMaint = false) {
   wakeOrigin = document.activeElement;
   pendingWakeRefreshMaint = refreshMaint;
   const d = state.data;
+  const ws = getWakeSafety();
   const battery = d.latest?.battery_12v_pct;
   const attempts = d.poller?.wake_attempts_24h;
   const primary = d.fuelio.vehicles[0];
   $("wakeLastMeta").textContent = [
     "Connected vehicle   " + (primary?.name || primary?.model || "Bluelink"),
-    `12V battery   ${battery == null ? "Unknown" : battery + "%"}`,
+    `12V battery   ${battery == null ? "Unknown" : battery + "%"} (hard floor ${ws.minPct}%)`,
     `Vehicle reading   ${relativeAge(d.latest?.vehicle_time)}`,
     `Last attempt   ${d.poller?.last_attempt ? relativeAge(d.poller.last_attempt) : "None recorded"}`,
-    `Recorded attempts in 24h   ${attempts ?? "Unknown"}`,
+    `Daily budget   ${ws.budgetRem} / ${ws.budget} left (${attempts ?? 0} used in 24h)`,
     `Cooldown   ${d.settings.force_cooldown_s} seconds`,
   ].join("\n");
+  const notice = $("wakeSafetyNotice");
+  if (notice) {
+    if (ws.lowBlocked) {
+      notice.textContent = `Wake blocked: 12V battery is at ${ws.pct}% (below the ${ws.minPct}% hard floor). Drive or charge the battery first; cached Refresh stays available.`;
+      notice.className = "card-subtle p-2.5 text-[11px] text-danger font-medium";
+    } else if (ws.budgetExhausted) {
+      notice.textContent = `Daily wake budget reached (${ws.budget}/24h) to protect the 12V battery. Cached Refresh stays available.`;
+      notice.className = "card-subtle p-2.5 text-[11px] text-warn font-medium";
+    } else if (ws.needsOverride) {
+      notice.textContent = ws.state === "missing"
+        ? "12V battery reading is missing. Check the override box below to wake anyway, or use cached Refresh."
+        : `12V battery reading is stale (>${ws.maxStaleH}h old${ws.pct != null ? `, last known ${ws.pct}%` : ""}). Check the override box below to wake anyway.`;
+      notice.className = "card-subtle p-2.5 text-[11px] text-warn";
+    } else {
+      notice.className = "hidden card-subtle p-2.5 text-[11px]";
+      notice.textContent = "";
+    }
+  }
+  const ovrWrap = $("wakeStaleOverrideWrap");
+  const ovrChk = $("wakeStaleOverrideChk");
+  if (ovrChk) ovrChk.checked = false;
+  if (ovrWrap) ovrWrap.classList.toggle("hidden", ws.lowBlocked || ws.budgetExhausted || !ws.needsOverride);
+  syncWakeProceedState();
   void closeOverlay("moreDrawer", { force: true, silent: true });
   openOverlay("wakeConfirmModal", {
     origin: wakeOrigin,
@@ -5120,7 +5217,7 @@ function openSettingsModal(opts = {}) {
   openOverlay("settingsModal", { focusEl: $("closeSettingsBtn"), dirtyForms: ["settingsForm"] });
 }
 
-async function triggerPoll(force = false, refreshMaint = false) {
+async function triggerPoll(force = false, refreshMaint = false, overrideStale12v = false) {
   if (demoMode || pollRequest || !connectedVehicle()) return;
   const generation = sessionGeneration;
   const controller = new AbortController();
@@ -5131,8 +5228,10 @@ async function triggerPoll(force = false, refreshMaint = false) {
   const btn = force ? $("forceWakeBtn") : $("refreshCachedBtn");
   if (btn) btn.disabled = true;
   if (!force) $("refreshCachedIcon")?.classList.add("spin");
+  const bodyObj = { force, refresh_maintenance: refreshMaint };
+  if (force && overrideStale12v) bodyObj.override_stale_12v = true;
   try {
-    const r = await fetch("/api/poll", { signal: controller.signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force, refresh_maintenance: refreshMaint }) });
+    const r = await fetch("/api/poll", { signal: controller.signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bodyObj) });
     if (r.status === 401 && !demoMode) {
       forgetPack();
       window.location.href = "/login";
@@ -5140,7 +5239,9 @@ async function triggerPoll(force = false, refreshMaint = false) {
     }
     const j = await r.json().catch(() => ({}));
     if (generation !== sessionGeneration || demoMode) return;
-    if (force && !j.result?.ok) wakeUncertain = true;
+    // Server-side pre-provider policy blocks (12V floor, stale override, budget, cooldown) never call the car.
+    const preProviderBlock = Boolean(j.result?.blocked_reason || j.result?.cooldown_remaining_s);
+    if (force && !j.result?.ok && !preProviderBlock) wakeUncertain = true;
     if (j.result?.ok && j.dashboard) wakeUncertain = false;
     if (j.dashboard) applyDashboard(j.dashboard);
     if (j.result?.skipped) {
@@ -5484,11 +5585,13 @@ function wireEvents() {
   });
 
   // Wake confirmation modal
+  $("wakeStaleOverrideChk")?.addEventListener("change", syncWakeProceedState);
   $("wakeConfirmCancelBtn").addEventListener("click", closeWake);
   $("wakeConfirmProceedBtn").addEventListener("click", () => {
-    if (wakeBlocked() || $("wakeConfirmModal").classList.contains("hidden")) return;
+    if (wakeConfirmBlocked() || $("wakeConfirmModal").classList.contains("hidden")) return;
+    const ovr = Boolean($("wakeStaleOverrideChk")?.checked);
     closeWake();
-    triggerPoll(true, pendingWakeRefreshMaint);
+    triggerPoll(true, pendingWakeRefreshMaint, ovr);
   });
 
   document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => switchTab(b.dataset.tab));
