@@ -192,7 +192,7 @@
             <button id="refreshCachedBtn" aria-label="Refresh saved cloud data" type="button" class="refresh-main" title="Refresh cached cloud data (R)">
               <svg id="refreshCachedIcon" class="poll-ring" viewBox="0 0 20 20" aria-hidden="true">
                 <circle class="poll-ring-bg" cx="10" cy="10" r="7.5" />
-                <circle id="pollProgressRing" class="poll-ring-fg" cx="10" cy="10" r="7.5" stroke-dasharray="47.12" stroke-dashoffset="0" />
+                <circle id="pollProgressRing" class="poll-ring-fg" cx="10" cy="10" r="7.5" stroke-dasharray="47.12" stroke-dashoffset="47.12" />
               </svg>
               <span class="hide-sm">Refresh</span>
             </button>
@@ -386,12 +386,12 @@
                   <button type="button" class="mid-mode-btn" data-mid-mode="accum">Acc</button>
                 </div>
               </div>
-              <div class="hero-divider pt-3 border-t flex items-end justify-between gap-3">
-                <div>
+              <div class="hero-divider pt-3 border-t flex flex-wrap items-end justify-between gap-2">
+                <div class="min-w-0">
                   <div class="micro-label">True Tank Avg</div>
-                  <div id="kpiEcon" class="kpi-num text-[24px] text-accent mt-1">—</div>
+                  <div id="kpiEcon" class="kpi-num text-[24px] text-accent mt-1 whitespace-nowrap">—</div>
                 </div>
-                <div id="kpiEconSub" class="kpi-sub-sm text-muted text-right tabular-nums">—</div>
+                <div id="kpiEconSub" class="kpi-sub-sm text-muted text-right tabular-nums whitespace-nowrap">—</div>
               </div>
             </div>
 

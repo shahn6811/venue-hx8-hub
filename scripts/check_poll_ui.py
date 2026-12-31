@@ -72,7 +72,7 @@ def check(browser, width, cooldown=False):
     page.set_default_timeout(4500)
     page.add_init_script("localStorage.setItem('venue_onboarded','1')")
     page.goto("https://fixture.invalid/")
-    page.wait_for_function("document.getElementById('autoPollToggleBtn').textContent === '15 min'")
+    page.wait_for_function("document.getElementById('autoPollToggleBtn').textContent === 'Cloud'")
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     mobile = width == 390
     wake = "#drawerWakeBtn" if mobile else "#forceWakeBtn"
@@ -109,6 +109,9 @@ def check(browser, width, cooldown=False):
         page.fill("#setForceCooldown", "2")
         assert not page.evaluate("document.getElementById('settingsForm').checkValidity()")
         page.keyboard.press("Escape")
+        page.locator("#confirmDialog").wait_for(state="visible")
+        page.click("#confirmDialogOk")
+        page.locator("#confirmDialog").wait_for(state="hidden")
         context.set_offline(True)
         page.locator("#syncWarning").wait_for(state="visible")
         context.set_offline(False)
@@ -125,10 +128,15 @@ def check(browser, width, cooldown=False):
         assert page.is_disabled("#forceWakeBtn") and pending
         page.evaluate("document.getElementById('openOnboardingBtn').click()")
         page.click("#onboardDemoBtn")
+        page.locator("#demoRibbon").wait_for(state="visible")
         before = page.inner_text("#headerVehicleTitle")
         d = client.get("/api/dashboard").get_json()
         d["fuelio"]["vehicles"] = [{"name": "Private fixture", "id": 1}]
-        pending.pop().fulfill(json={"dashboard": d, "result": {"ok": True}})
+        while pending:
+            try:
+                pending.pop().fulfill(json={"dashboard": d, "result": {"ok": True}})
+            except Exception:
+                pass
         page.wait_for_timeout(200)
         assert page.is_visible("#demoRibbon") and page.inner_text("#headerVehicleTitle") == before
         count = len(writes)

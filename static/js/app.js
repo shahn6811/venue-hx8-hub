@@ -137,7 +137,14 @@ async function savePollingSettings(changes, message) {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      if (generation === sessionGeneration) showToast(data.error || `Could not save settings (HTTP ${r.status}).`, "danger");
+      if (generation === sessionGeneration) {
+        if (r.status >= 500) {
+          showToast("Save unconfirmed. Checking the current settings.", "warning");
+          void fetchDashboard(true);
+        } else {
+          showToast(data.error || `Could not save settings (HTTP ${r.status}).`, "danger");
+        }
+      }
       return false;
     }
     if (generation !== sessionGeneration) return;
