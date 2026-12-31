@@ -458,6 +458,32 @@ class TelemetryStore:
                 WHERE substr(app_meta.value,1,19) <= datetime('now')""", (owner,))
             return cur.rowcount == 1
 
+    def reserve_remote_cooldown(self, seconds: int) -> Optional[str]:
+        """Atomically claim remote-command cooldown across concurrent workers."""
+        with self._lock, self._connect() as conn:
+            stamp = _now_ist_str()
+            cur = conn.execute(
+                """INSERT INTO app_meta(key, value)
+                   VALUES ('last_remote_at', ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                   WHERE app_meta.value IS NULL
+                      OR app_meta.value = ''
+                      OR trim(app_meta.value, '"') = ''
+                      OR datetime(trim(app_meta.value, '"'), '+' || ? || ' seconds') <= datetime('now', '+330 minutes')""",
+                (stamp, int(seconds)),
+            )
+            return stamp if cur.rowcount == 1 else None
+
+    def release_remote_cooldown(self, stamp: str) -> None:
+        """Release cooldown reservation only if it still belongs to this local-validation failure."""
+        if not stamp:
+            return
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE app_meta SET value = '' WHERE key = 'last_remote_at' AND value = ?",
+                (stamp,),
+            )
+
     _UPSERT_META = ("INSERT INTO app_meta (key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
 
@@ -931,9 +957,11 @@ class TelemetryStore:
         dust = curr.get("fine_dust_pm")
         if dust is not None and dust >= int(settings["high_dust_alert"]):
             if not prev or (prev.get("fine_dust_pm") or 0) < int(settings["high_dust_alert"]):
+                dust_lvl = curr.get("fine_dust_level")
+                dust_lvl_txt = f" (level {dust_lvl})" if dust_lvl is not None else ""
                 self._log_event(
                     conn, vt, "high_fine_dust",
-                    f"Elevated cabin fine dust detected: {dust} (level {curr.get('fine_dust_level')}).",
+                    f"Elevated cabin fine dust detected: {dust}{dust_lvl_txt}.",
                     severity="warning",
                     dedupe_key=f"dust:{vt}",
                 )
@@ -2114,7 +2142,9 @@ class TelemetryStore:
                 alerts.append({"level": "danger", "title": "Parked Unlocked", "detail": "Door locks reported unlocked at the last parked reading."})
             dust = latest.get("fine_dust_pm")
             if dust is not None and dust >= int(settings["high_dust_alert"]):
-                alerts.append({"level": "warning", "title": "High Cabin Fine Dust", "detail": f"PM reading {dust} (level {latest.get('fine_dust_level')}). Consider closing windows / enabling air purifier."})
+                dust_lvl = latest.get("fine_dust_level")
+                dust_lvl_txt = f" (level {dust_lvl})" if dust_lvl is not None else ""
+                alerts.append({"level": "warning", "title": "High Cabin Fine Dust", "detail": f"PM reading {dust}{dust_lvl_txt}. Consider closing windows / enabling air purifier."})
 
         # Maintenance status
         odo = latest.get("odometer_km") if latest else 0.0

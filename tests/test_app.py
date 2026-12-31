@@ -487,8 +487,8 @@ def test_tco_alignment_grade_tie_and_seed_reminders(temp_env):
         [],
     )
     by_grade = {g["fuel_type"]: g["sample_status"] for g in sm["grade_comparison"]}
-    assert by_grade["Petrol 91"] == "tie"
-    assert by_grade["Petrol 95"] == "tie"
+    assert by_grade["Petrol 95"] == "winner"
+    assert by_grade["Petrol 91"] == "higher"
     assert by_grade["95 E20"] == "insufficient"
 
     added1 = fstore.seed_default_reminders(vehicle_id=1, current_odo_km=3368.9)

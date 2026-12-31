@@ -30,7 +30,7 @@ logger = logging.getLogger("venue_hub")
 
 
 def _read_secret(name: str) -> str:
-    if winreg is not None:
+    if winreg is not None and os.environ.get("VENUE_DISABLE_WINREG") != "1":
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
                 val, _ = winreg.QueryValueEx(key, name)

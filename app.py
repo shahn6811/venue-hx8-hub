@@ -20,7 +20,7 @@ import uuid
 from flask import g, Flask, Response, after_this_request, jsonify, redirect, render_template, request, send_file, send_from_directory, session
 from werkzeug.utils import secure_filename
 
-from bluelink_client import BluelinkClient
+from bluelink_client import BluelinkClient, RemotePinRejectedError
 from config import (
     APP_NAME,
     APP_VERSION,
@@ -197,14 +197,35 @@ def _get_integration_status() -> dict[str, bool]:
 
 
 def _scrub_sentry_event(event: dict[str, Any], _hint: Any = None) -> dict[str, Any]:
-    redact_keys = ("vin", "token", "passcode", "password", "authorization", "cookie", "x-fastag-key", "lat", "lon", "api_key", "apikey")
+    redact_keys = {
+        "vin", "vinid", "token", "accesstoken", "refreshtoken", "passcode", "password",
+        "pin", "authorization", "cookie", "set-cookie", "x-fastag-key", "fastag_key",
+        "lat", "lon", "latitude", "longitude", "api_key", "apikey", "secret", "deviceid",
+    }
+
+    def _scrub(obj: Any, depth: int = 0) -> Any:
+        if depth > 8:
+            return "[TRUNCATED]"
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                norm_k = str(k).lower()
+                if norm_k in redact_keys or norm_k.replace("_", "").replace("-", "") in redact_keys:
+                    out[k] = "[REDACTED]"
+                else:
+                    out[k] = _scrub(v, depth + 1)
+            return out
+        if isinstance(obj, list):
+            return [_scrub(item, depth + 1) for item in obj]
+        return obj
+
     req = event.get("request")
     if isinstance(req, dict):
         req.pop("query_string", None)
-        if isinstance(req.get("headers"), dict):
-            req["headers"] = {k: ("[REDACTED]" if k.lower() in redact_keys else v) for k, v in req["headers"].items()}
-        if isinstance(req.get("data"), dict):
-            req["data"] = {k: ("[REDACTED]" if k.lower() in redact_keys else v) for k, v in req["data"].items()}
+        event["request"] = _scrub(req)
+    for section in ("extra", "breadcrumbs", "contexts", "exception"):
+        if section in event and event[section] is not None:
+            event[section] = _scrub(event[section])
     return event
 
 
@@ -2428,8 +2449,11 @@ def api_features_update():
         patch = body.get("flags") if isinstance(body.get("flags"), dict) else body
         if not isinstance(patch, dict):
             return jsonify({"error": "flags must be a JSON object."}), 400
+        unknown = sorted(k for k in patch if k not in current)
+        if unknown:
+            return jsonify({"error": f"Unknown feature flag(s): {', '.join(unknown)}"}), 400
         for k, v in patch.items():
-            if k in current and not isinstance(v, bool):
+            if not isinstance(v, bool):
                 return jsonify({"error": f"Flag '{k}' must be a JSON boolean."}), 400
     for k, v in patch.items():
         if k in current:
@@ -3278,9 +3302,9 @@ def api_remote_command():
     except (TypeError, ValueError):
         return jsonify({"error": "temp_c must be a valid number."}), 400
     dur_raw = body.get("duration_min") if body.get("duration_min") is not None else 5
-    if isinstance(dur_raw, bool) or not isinstance(dur_raw, (int, float)) or not math.isfinite(dur_raw):
+    if isinstance(dur_raw, bool) or not isinstance(dur_raw, int) or not (1 <= dur_raw <= 10):
         return jsonify({"error": "duration_min must be an integer between 1 and 10."}), 400
-    duration_min = max(1, min(10, int(round(dur_raw))))
+    duration_min = dur_raw
     defrost = bool(body.get("defrost"))
     rear_heat = bool(body.get("rear_heat"))
     pin_override = body.get("pin")
@@ -3292,14 +3316,14 @@ def api_remote_command():
         p_s = None
 
     with _remote_lock:
-        status_now = _get_remote_status()
-        if status_now["cooldown_remaining_s"] > 0:
+        reserved_stamp = store.reserve_remote_cooldown(_REMOTE_COOLDOWN_S)
+        if not reserved_stamp:
+            status_now = _get_remote_status()
+            rem = max(1, status_now["cooldown_remaining_s"])
             return jsonify({
-                "error": f"Remote cooldown active ({status_now['cooldown_remaining_s']}s left) to protect 12V battery and account.",
-                "cooldown_remaining_s": status_now["cooldown_remaining_s"],
+                "error": f"Remote cooldown active ({rem}s left) to protect 12V battery and account.",
+                "cooldown_remaining_s": rem,
             }), 429
-        # Reserve cooldown before dispatching so concurrent requests cannot double-fire.
-        store.set_runtime_meta("last_remote_at", datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
 
     last_snap = store.get_dashboard_payload(limit_snapshots=1, light=True).get("latest") or {}
     try:
@@ -3315,9 +3339,13 @@ def api_remote_command():
         )
         store.record_event("remote_control", "info", res.get("summary") or f"{action} sent.")
         return jsonify({**res, "remote_status": _get_remote_status()})
+    except RemotePinRejectedError as exc:
+        # Provider already ran — KEEP cooldown active to block PIN brute-forcing and 12V churn.
+        store.record_event("remote_control", "warning", f"{action} rejected (PIN).")
+        return jsonify({"error": str(exc), "remote_status": _get_remote_status()}), 400
     except ValueError as exc:
-        # Clear reservation only on local/PIN validation rejection before provider executed action.
-        store.set_runtime_meta("last_remote_at", "")
+        # Release reservation ONLY on local pre-provider validation errors.
+        store.release_remote_cooldown(reserved_stamp)
         store.record_event("remote_control", "warning", f"{action} rejected: {exc}")
         return jsonify({"error": str(exc), "remote_status": _get_remote_status()}), 400
     except TimeoutError as exc:

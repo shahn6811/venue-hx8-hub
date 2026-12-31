@@ -37,9 +37,13 @@ _SENSITIVE_KEYS = {
 }
 
 
+class RemotePinRejectedError(RuntimeError):
+    """Raised when Hyundai Bluelink rejects a PIN after the provider request executed."""
+
+
 def _read_env_or_user_reg(name: str, default: str = "") -> str:
     """Prefer Windows User registry (always fresh) over process env fallback."""
-    if winreg is not None:
+    if winreg is not None and os.environ.get("VENUE_DISABLE_WINREG") != "1":
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
                 val, _ = winreg.QueryValueEx(key, name)
@@ -459,6 +463,8 @@ class BluelinkClient:
             )
 
     def _ensure_vm(self) -> VehicleManager:
+        if os.environ.get("VENUE_DISABLE_LIVE_VEHICLE") == "1":
+            raise RuntimeError("Live vehicle connections are disabled in this environment.")
         region_name, brand_name, username, password, pin = self._load_credentials()
         pw_digest = hashlib.sha256(password.encode("utf-8")).hexdigest()
         fp = (region_name, brand_name, username, pw_digest)
@@ -909,7 +915,7 @@ class BluelinkClient:
                     self._save_circuit_state(streak, time.time() + 300)
                 msg = str(exc)
                 if "pin" in msg.lower():
-                    raise ValueError("PIN verification failed. Double-check your Bluelink PIN.") from exc
+                    raise RemotePinRejectedError("PIN verification failed. Double-check your Bluelink PIN.") from exc
                 raise RuntimeError("Hyundai Bluelink rejected the remote command.") from exc
             except (ConnectionError, OSError, TimeoutError) as exc:
                 self._vm = None
