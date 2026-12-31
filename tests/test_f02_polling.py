@@ -24,9 +24,11 @@ def test_f02_api_poll_rejects_string_false_and_non_booleans():
 
 def test_f02_persistent_force_cooldown_survives_cold_start(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry.db")
+    now_s = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    store.record_snapshot({"vehicle_time": now_s, "fetched_at": now_s, "source": "cached", "battery_12v_pct": 85})
     mock_client = MagicMock()
     # Simulate a previous wake performed by a DIFFERENT serverless container 10s ago
-    store.set_runtime_meta("last_force_at", datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"))
+    store.set_runtime_meta("last_force_at", now_s)
 
     # Fresh AdaptivePoller has _last_force_mono == 0.0 (cold start!)
     fresh_poller = AdaptivePoller(mock_client, store)
@@ -66,8 +68,12 @@ def test_no_scheduled_wake_at_either_boundary(tmp_path):
 def test_wake_race_and_lost_response(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
+    db_path = tmp_path / 'race.db'
+    seed = TelemetryStore(db_path)
+    now_s = datetime.now(IST).strftime('%Y-%m-%d %H:%M:%S')
+    seed.record_snapshot({'vehicle_time': now_s, 'fetched_at': now_s, 'source': 'cached', 'battery_12v_pct': 85})
     clients = [MagicMock(), MagicMock()]
-    workers = [AdaptivePoller(c, TelemetryStore(tmp_path/'race.db')) for c in clients]
+    workers = [AdaptivePoller(c, TelemetryStore(db_path)) for c in clients]
     barrier = Barrier(2)
     def run(worker):
         worker.client.fetch_telemetry.side_effect = TimeoutError('synthetic timeout')

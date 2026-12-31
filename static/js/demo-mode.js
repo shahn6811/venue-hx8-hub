@@ -128,7 +128,7 @@ export function buildDemoDashboard() {
     trash_count: 0,
     backups: { integrity: "ok", schema_version: 3, db_size_bytes: 245760, daily_count: 7, weekly_count: 4 },
     settings: { auto_poll_enabled: true, driving_interval_s: 25, idle_interval_s: 180, sleep_interval_s: 600, force_cooldown_s: 120, tank_capacity_l: 45, journey_gap_min: 15, refuel_jump_pct: 12, low_12v_alert_pct: 65, high_dust_alert: 100, monthly_budget_inr: 12000, reimburse_rate_per_km: 12, merge_stop_gap_min: 6, track_business_mileage: false, notify_quiet_hours: true },
-    poller: { activity: "parked", state: "idle", interval_s: 180, next_poll_in_s: 95, force_cooldown_remaining_s: 0, last_error: "" },
+    poller: { activity: "parked", state: "idle", interval_s: 180, next_poll_in_s: 95, force_cooldown_remaining_s: 0, wake_attempts_24h: 0, wake_budget_24h: 6, wake_budget_remaining: 6, battery_12v_safety: { state: "ok", battery_12v_pct: 84, min_pct: 65, max_stale_hours: 24, daily_budget: 6 }, last_error: "" },
     analytics: {
       total_snapshots: 428,
       fuel_remaining_l_est: 30.6,

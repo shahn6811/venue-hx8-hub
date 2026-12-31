@@ -29,6 +29,12 @@ def test_remote_endpoint_flag_validation_confirmation_and_cooldown(monkeypatch):
     assert c.post("/api/remote/command", json={"action": "lock", "pin": "12"}).status_code == 400
     assert c.post("/api/remote/command", json={"action": "start_engine", "confirmed": True, "ac_mode": "turbo"}).status_code == 400
 
+    # Seed a fresh >=65% 12V reading so start_engine passes the safety floor check
+    from datetime import datetime
+    from time_utils import IST
+    now_s = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+    hub_app.store.record_snapshot({"vehicle_time": now_s, "fetched_at": now_s, "source": "cached", "battery_12v_pct": 85})
+
     # Reset persisted cooldown
     hub_app.store.set_runtime_meta("last_remote_at", "")
     called = []

@@ -28,7 +28,9 @@ from config import (
     FUELIO_SEED_CSV,
     HOST,
     LOGS_DIR,
+    MIN_WAKE_12V_PCT,
     PORT,
+    STALE_12V_MAX_HOURS,
     TELEMETRY_DB_FILE,
     TELEMETRY_LOG_FILE,
 )
@@ -124,11 +126,6 @@ _SENTRY_INITIALIZED = False
 def _ext_cache_get(key: str):
     try:
         with db_mgr._lock, db_mgr.connect() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS external_api_cache ("
-                "  cache_key TEXT PRIMARY KEY, expires_at REAL NOT NULL, payload_json TEXT NOT NULL"
-                ")"
-            )
             row = conn.execute(
                 "SELECT expires_at, payload_json FROM external_api_cache WHERE cache_key = ?",
                 (key,),
@@ -146,11 +143,6 @@ def _ext_cache_set(key: str, expires_at: float, payload: Any) -> None:
         if len(raw) > 512_000:
             return
         with db_mgr._lock, db_mgr.connect() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS external_api_cache ("
-                "  cache_key TEXT PRIMARY KEY, expires_at REAL NOT NULL, payload_json TEXT NOT NULL"
-                ")"
-            )
             conn.execute(
                 "INSERT INTO external_api_cache (cache_key, expires_at, payload_json) VALUES (?, ?, ?) "
                 "ON CONFLICT(cache_key) DO UPDATE SET expires_at=excluded.expires_at, payload_json=excluded.payload_json",
@@ -887,6 +879,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
 
 _REMOTE_COOLDOWN_S = 30
 _REMOTE_CONFIRM_REQUIRED = {"unlock", "start_engine", "lights_horn"}
+_REMOTE_12V_FLOOR_ACTIONS = {"start_engine"}
 _remote_lock = threading.Lock()
 
 
@@ -908,6 +901,7 @@ def _get_remote_status() -> Dict[str, Any]:
         "pin_configured": bool(poller.client.pin_configured()),
         "cooldown_s": _REMOTE_COOLDOWN_S,
         "cooldown_remaining_s": rem,
+        "battery_12v_safety": store.assess_12v_safety(),
         "recent": store.get_recent_events("remote_control", limit=6),
     }
 
@@ -1370,7 +1364,7 @@ def api_geocode():
 @app.post("/api/poll")
 def api_poll():
     body = request.get_json(silent=True)
-    modes = {"force", "refresh_maintenance", "scheduled"}
+    modes = {"force", "refresh_maintenance", "scheduled", "override_stale_12v"}
     if not isinstance(body, dict) or "force" not in body or set(body) - modes:
         return jsonify(error="Specify a valid poll mode."), 400
     for field in modes:
@@ -1379,14 +1373,22 @@ def api_poll():
     force = body.get("force", False)
     refresh_maint = body.get("refresh_maintenance", False)
     scheduled = body.get("scheduled", False)
+    override_stale_12v = body.get("override_stale_12v", False)
     if scheduled and force:
         return jsonify({"error": "Scheduled polls must use cached status."}), 400
+    if override_stale_12v and not force:
+        return jsonify({"error": "override_stale_12v applies only to manual Wake requests."}), 400
     if scheduled:
         try:
             prune_tracks(db_mgr)
         except Exception:
             logger.warning("Phone history cleanup deferred")
-    result = poller.poll_once(force=force, refresh_maintenance=refresh_maint, scheduled=scheduled)
+    result = poller.poll_once(
+        force=force,
+        refresh_maintenance=refresh_maint,
+        scheduled=scheduled,
+        override_stale_12v=override_stale_12v,
+    )
     if scheduled:
         # Never send personal dashboard fields to a scheduled job.
         ok = bool(result.get("ok"))
@@ -1401,7 +1403,14 @@ def api_poll():
         if persisted and persisted > (diag.get("fix_time") or ""):
             diag.update(fix_time=persisted, selected="previous")
         result = {**result, "gps_diag": diag}
-    code = 200 if result.get("ok") else (429 if result.get("cooldown_remaining_s") else 502)
+    if result.get("ok"):
+        code = 200
+    elif result.get("blocked_reason") in ("low_12v", "stale_12v"):
+        code = 409
+    elif result.get("blocked_reason") == "daily_budget" or result.get("cooldown_remaining_s"):
+        code = 429
+    else:
+        code = 502
     return jsonify({"result": result, "dashboard": dash_out}), code
 
 
@@ -3314,6 +3323,38 @@ def api_remote_command():
             return jsonify({"error": "Bluelink PIN must be 4 to 6 digits."}), 400
     else:
         p_s = None
+
+    override_raw = body.get("override_stale_12v", False)
+    if not isinstance(override_raw, bool):
+        return jsonify({"error": "'override_stale_12v' must be a JSON boolean (true or false)."}), 400
+    if action in _REMOTE_12V_FLOOR_ACTIONS:
+        safety = store.assess_12v_safety()
+        if safety["state"] == "low":
+            return jsonify({
+                "error": (
+                    f"Remote start blocked: 12V battery is at {safety['battery_12v_pct']}% "
+                    f"(hard floor {MIN_WAKE_12V_PCT}%). Lock and cached Refresh stay available."
+                ),
+                "blocked_reason": "low_12v",
+                "battery_12v_safety": safety,
+                "remote_status": _get_remote_status(),
+            }), 409
+        if safety["state"] in ("missing", "stale") and not override_raw:
+            detail = (
+                "missing"
+                if safety["state"] == "missing"
+                else f"stale (>{STALE_12V_MAX_HOURS}h old, last known {safety['battery_12v_pct']}%)"
+            )
+            return jsonify({
+                "error": (
+                    f"Remote start blocked: 12V reading is {detail}. "
+                    "Confirm override to proceed, or use Lock / cached Refresh."
+                ),
+                "blocked_reason": "stale_12v",
+                "needs_stale_12v_override": True,
+                "battery_12v_safety": safety,
+                "remote_status": _get_remote_status(),
+            }), 409
 
     with _remote_lock:
         reserved_stamp = store.reserve_remote_cooldown(_REMOTE_COOLDOWN_S)

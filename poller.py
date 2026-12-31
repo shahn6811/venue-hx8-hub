@@ -17,6 +17,7 @@ import time
 from typing import Any, Dict, Optional
 
 from bluelink_client import BluelinkClient
+from config import DAILY_WAKE_BUDGET, MIN_WAKE_12V_PCT, STALE_12V_MAX_HOURS
 from telemetry_store import TelemetryStore, classify_activity, safe_poll_error, CLOUD_FAILURE, WAKE_UNKNOWN
 
 from time_utils import IST
@@ -97,8 +98,18 @@ class AdaptivePoller:
                 logger.warning("Failed parsing last_force_at cooldown meta: %s", type(exc).__name__)
         return rem
 
-    def poll_once(self, force: bool = False, refresh_maintenance: bool = False, scheduled: bool = False) -> Dict[str, Any]:
-        if any(type(v) is not bool for v in (force, scheduled, refresh_maintenance)) or (scheduled and force):
+    def poll_once(
+        self,
+        force: bool = False,
+        refresh_maintenance: bool = False,
+        scheduled: bool = False,
+        override_stale_12v: bool = False,
+    ) -> Dict[str, Any]:
+        if (
+            any(type(v) is not bool for v in (force, scheduled, refresh_maintenance, override_stale_12v))
+            or (scheduled and force)
+            or (override_stale_12v and not force)
+        ):
             return {"ok": False, "error": "Invalid poll mode. Scheduled polls must use cached status."}
         started = time.monotonic()
         settings = self.store.get_settings()
@@ -110,8 +121,48 @@ class AdaptivePoller:
                 "reason": "Auto-poll is paused in settings.",
             }
         if force:
+            safety = self.store.assess_12v_safety()
+            if safety["state"] == "low":
+                return {
+                    "ok": False,
+                    "blocked_reason": "low_12v",
+                    "battery_12v_safety": safety,
+                    "error": (
+                        f"Wake blocked: 12V battery is at {safety['battery_12v_pct']}% "
+                        f"(hard floor {MIN_WAKE_12V_PCT}%). Start the car or charge the 12V battery first; "
+                        "cached Refresh stays available."
+                    ),
+                }
+            if safety["state"] in ("missing", "stale") and not override_stale_12v:
+                detail = (
+                    "missing"
+                    if safety["state"] == "missing"
+                    else f"stale (>{STALE_12V_MAX_HOURS}h old, last known {safety['battery_12v_pct']}%)"
+                )
+                return {
+                    "ok": False,
+                    "blocked_reason": "stale_12v",
+                    "needs_stale_12v_override": True,
+                    "battery_12v_safety": safety,
+                    "error": (
+                        f"Wake blocked: 12V reading is {detail}. "
+                        "Confirm override to wake anyway, or use cached Refresh."
+                    ),
+                }
             cooldown = int(settings["force_cooldown_s"])
-            remaining = self._force_cooldown_remaining_s(cooldown)
+            audit = self.store.wake_status(cooldown)
+            if audit["today"] >= DAILY_WAKE_BUDGET:
+                return {
+                    "ok": False,
+                    "blocked_reason": "daily_budget",
+                    "wake_budget_remaining": 0,
+                    "cooldown_remaining_s": max(0, audit["remaining"] or 0),
+                    "error": (
+                        f"Daily wake budget reached ({DAILY_WAKE_BUDGET}/24h) to protect the 12V battery. "
+                        "Cached Refresh stays available."
+                    ),
+                }
+            remaining = self._force_cooldown_remaining_s(cooldown, audit)
             if remaining > 0:
                 return {
                     "ok": False,
@@ -129,9 +180,21 @@ class AdaptivePoller:
             if not leased:
                 return {"ok": False, "error": "Another sync is in progress."}
             if force:
-                if not self.store.reserve_wake(cooldown, owner):
+                if not self.store.reserve_wake(cooldown, owner, max_per_24h=DAILY_WAKE_BUDGET):
+                    audit_after = self.store.wake_status(cooldown)
+                    if audit_after["today"] >= DAILY_WAKE_BUDGET:
+                        return {
+                            "ok": False,
+                            "blocked_reason": "daily_budget",
+                            "wake_budget_remaining": 0,
+                            "cooldown_remaining_s": max(0, audit_after["remaining"] or 0),
+                            "error": (
+                                f"Daily wake budget reached ({DAILY_WAKE_BUDGET}/24h) to protect the 12V battery. "
+                                "Cached Refresh stays available."
+                            ),
+                        }
                     return {"ok": False, "error": "Wake reservation unavailable.",
-                            "cooldown_remaining_s": self._force_cooldown_remaining_s(cooldown) or cooldown}
+                            "cooldown_remaining_s": self._force_cooldown_remaining_s(cooldown, audit_after) or cooldown}
                 # Keep the reservation even on a timeout or an ambiguous acknowledgement.
                 self._last_force_mono = time.monotonic()
             self._state = "polling_force" if force else "polling"
@@ -236,6 +299,9 @@ class AdaptivePoller:
         return {
             "wake_attempts_24h": audit["today"],
             "wake_attempts_total": audit["total"],
+            "wake_budget_24h": audit["budget_24h"],
+            "wake_budget_remaining": audit["remaining_24h"],
+            "battery_12v_safety": self.store.assess_12v_safety(),
             "last_attempt": audit["last_attempt"],
             "scheduler": scheduler,
             "scheduled_at": self.store.get_runtime_meta("last_scheduled_sync"),

@@ -30,9 +30,12 @@ sandbox = runpy.run_path("tests/conftest.py")
 import app
 
 assert sandbox["_test_data"].name in str(app.store.db_path)
+from datetime import datetime
+from time_utils import IST
+_fresh_ts = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
 app.poller.client = MagicMock()
 app.poller.client.fetch_telemetry.return_value = {"snapshot": {
-    "vehicle_time": "2026-01-01 12:00:00", "fetched_at": "2026-01-01 12:30:00", "source": "cached",
+    "vehicle_time": _fresh_ts, "fetched_at": _fresh_ts, "source": "cached",
     "battery_12v_pct": 84, "sleep_mode": 1}}
 app.poller.client.fetch_official_trips.return_value = {}
 client = app.app.test_client()
