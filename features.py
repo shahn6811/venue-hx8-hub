@@ -231,6 +231,14 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
         "default": False,
         "applies_to": "Web",
     },
+    {
+        "key": "ui_v2_ia",
+        "label": "Simplified Layout (IA v2)",
+        "group": "System",
+        "description": "Streamlined 5-pillar navigation (Now, Drives, Fuel & Costs, Care, Around) + 4 feature-flag presets + instant Classic/v2 switcher. All data stays identical; toggle off anytime to return to Classic.",
+        "default": False,
+        "applies_to": "Both",
+    },
 ]
 
 DEFAULT_FEATURE_FLAGS: Dict[str, bool] = {item["key"]: bool(item["default"]) for item in FEATURE_REGISTRY}

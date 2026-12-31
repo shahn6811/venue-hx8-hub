@@ -692,6 +692,22 @@ function buildIndiaGuideTopics(data) {
       formula: "POST /api/remote/command · CSRF + auth + 30s cooldown + ephemeral PIN",
       note: "PINs entered in the confirm box are never saved to localStorage, database, or logs. Demo Mode is completely simulated.",
     },
+    {
+      flag: "ui_v2_ia",
+      cat: "System",
+      title: "Simplified Layout (IA v2)",
+      summary: "Streamlines 11 peer tabs into 5 intent pillars (Now, Drives, Fuel & Costs, Care, Around) plus 4 Feature-Flag Presets.",
+      badge: "LAYOUT",
+      badgeCls: "badge-info",
+      live: "Switch live anytime via Sidebar Layout Pill, Settings → Account, or ?ui=v2 / ?ui=classic URL param.",
+      how: [
+        "Groups related screens behind contextual sub-nav pills (Now | Timeline, Fuel | Costs | Analysis, Glovebox & Tyres | Health & Reminders, Flags | Guide) without duplicating any data or forms.",
+        "Adds 4 one-click Feature-Flag Presets (Essential, Road-Tripper, India Pro, Power User) above the full toggle grid.",
+        "Classic remains the safe default whenever the flag is OFF or overridden with ?ui=classic.",
+      ],
+      formula: "URL (?ui=v2|classic) → localStorage (venue_ui_mode) → server flag (ui_v2_ia)",
+      note: "Zero data migration or lost bookmarks — toggle back to Classic in 1 click anytime.",
+    },
   ];
   return all.filter((item) => flags[item.flag] === true);
 }

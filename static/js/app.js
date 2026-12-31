@@ -684,15 +684,90 @@ function syncDetailCategoryButtons(catName) {
   $("tripTagPrivateBtn")?.classList.toggle("active", !isWork);
 }
 
-function switchTab(tab, pushUrl = true) {
-  if (tab !== "journeys") stopPlayback();
-  state.activeTab = tab;
+const V2_PILLAR_GROUPS = [
+  { id: "now", parent: "overview", items: [{ tab: "overview", label: "Now" }, { tab: "timeline", label: "Activity Timeline" }] },
+  { id: "money", parent: "fuel", items: [{ tab: "fuel", label: "Fuel Log" }, { tab: "costs", label: "Costs & FASTag", flag: "costs_tab" }, { tab: "smart", label: "Analysis", flag: "smart_insights" }] },
+  { id: "care", parent: "vault", items: [{ tab: "vault", label: "Glovebox & Tyres" }, { tab: "health", label: "Health & Reminders" }] },
+  { id: "system", parent: "features", items: [{ tab: "features", label: "Feature Flags & Tools" }, { tab: "guide", label: "How It Works" }] },
+];
+
+function isUiV2() {
+  try {
+    const qp = new URLSearchParams(window.location.search).get("ui");
+    if (qp === "v2") return true;
+    if (qp === "classic") return false;
+  } catch {}
+  try {
+    const ls = localStorage.getItem("venue_ui_mode");
+    if (ls === "v2") return true;
+    if (ls === "classic") return false;
+  } catch {}
+  return state.data?.feature_flags?.ui_v2_ia === true;
+}
+
+function renderV2PillarBar(tab) {
+  const bar = $("v2PillarBar");
+  if (!bar) return;
+  const v2 = isUiV2();
+  if (!v2) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
+  const flags = state.data?.feature_flags || {};
+  const grp = V2_PILLAR_GROUPS.find((g) => g.items.some((i) => i.tab === tab));
+  if (!grp) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
+  const vis = grp.items.filter((i) => !i.flag || flags[i.flag] !== false);
+  if (vis.length < 2) { bar.classList.add("hidden"); bar.innerHTML = ""; return; }
+  bar.classList.remove("hidden");
+  bar.innerHTML = vis
+    .map((i) => `<button type="button" role="tab" aria-selected="${i.tab === tab}" class="v2-pillar-btn${i.tab === tab ? " active" : ""}" data-v2-go="${esc(i.tab)}">${esc(i.label)}</button>`)
+    .join("");
+  bar.querySelectorAll("[data-v2-go]").forEach((btn) => {
+    btn.onclick = () => switchTab(btn.dataset.v2Go);
+  });
+}
+
+function applyUiMode(tab = state.activeTab || "overview") {
+  const v2 = isUiV2();
+  document.body.classList.toggle("ui-v2", v2);
+  document.querySelectorAll("[data-v2-label]").forEach((el) => {
+    el.textContent = v2 ? el.dataset.v2Label : (el.dataset.classicLabel || el.textContent);
+  });
+  const badge = $("uiModeBadge");
+  if (badge) {
+    badge.textContent = v2 ? "v2" : "Classic";
+    badge.className = `nav-meta badge text-[9.5px] ml-auto${v2 ? " badge-ok" : ""}`;
+  }
+  const lbl = $("setUiModeLabel");
+  if (lbl) lbl.textContent = v2 ? "Simplified v2 (5 pillars)" : "Classic (11 tabs)";
+  $("setUiModeClassicBtn")?.classList.toggle("active", !v2);
+  $("setUiModeV2Btn")?.classList.toggle("active", v2);
+  const grp = v2 ? V2_PILLAR_GROUPS.find((g) => g.items.some((i) => i.tab === tab)) : null;
+  const activeNavTab = grp ? grp.parent : tab;
   document.querySelectorAll("[data-tab]").forEach((el) => {
-    const active = el.dataset.tab === tab;
+    const active = el.dataset.tab === activeNavTab;
     el.classList.toggle("active", active);
     if (active) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
   });
+  renderV2PillarBar(tab);
+}
+
+function setUiModeOverride(mode) {
+  try {
+    if (mode === "v2" || mode === "classic") localStorage.setItem("venue_ui_mode", mode);
+    else localStorage.removeItem("venue_ui_mode");
+  } catch {}
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("ui");
+    window.history?.replaceState?.(null, "", url.pathname + url.search + url.hash);
+  } catch {}
+  applyUiMode(state.activeTab || "overview");
+  showToast(mode === "v2" ? "Switched to Simplified Layout (IA v2)." : "Switched back to Classic Layout.", "info");
+}
+
+function switchTab(tab, pushUrl = true) {
+  if (tab !== "journeys") stopPlayback();
+  state.activeTab = tab;
+  applyUiMode(tab);
   ["overview", "timeline", "smart", "fuel", "costs", "stations", "journeys", "vault", "health", "reports", "features", "guide"].forEach((t) => {
     $(`tab-${t}`)?.classList.toggle("hidden", t !== tab);
   });
@@ -4806,7 +4881,7 @@ function renderDashboard(payload) {
   document.querySelectorAll('a[href="/phone-gps"]').forEach(link => {
     link.hidden = demoMode || isPrivacyMode() || payload.feature_flags?.hybrid_gps !== true;
   });
-  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); maybeNotifyBrowserSecurity(payload); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports(); renderFeaturesPanel(payload, applyDashboard, showToast); renderIndiaFeatures(payload, currentTripDetail);
+  renderHeader(); renderDraftRefuelsBanner(); renderAlerts(); maybeNotifyBrowserSecurity(payload); renderOverview(); renderFuel(); renderCosts(); renderStations(); renderTrips(); renderVault(); renderHealth(); renderReports(); renderFeaturesPanel(payload, applyDashboard, showToast); renderIndiaFeatures(payload, currentTripDetail); applyUiMode(state.activeTab || "overview");
   if (state.activeTab === "guide") renderGuidePage(payload);
   if (state.activeTab === "smart") renderSmart();
   if (state.activeTab === "timeline") refreshTimeline();
@@ -7144,6 +7219,9 @@ function wireEvents() {
       if (btn) btn.disabled = false;
     }
   });
+  $("uiModeToggleBtn")?.addEventListener("click", () => setUiModeOverride(isUiV2() ? "classic" : "v2"));
+  $("setUiModeClassicBtn")?.addEventListener("click", () => setUiModeOverride("classic"));
+  $("setUiModeV2Btn")?.addEventListener("click", () => setUiModeOverride("v2"));
   $("settingsForm").onsubmit = async (e) => {
     e.preventDefault();
     if (demoMode) return showToast("Exit demo to change settings.", "info");
@@ -7214,6 +7292,7 @@ function wireEvents() {
 
 // Boot
 initTheme();
+applyUiMode(state.activeTab || "overview");
 updateCountdowns();
 onThemeChange(() => { if (state.data) { renderOverview(); if (state.activeTab === "smart") renderSmart(); if (state.activeTab === "costs") renderCosts(); if (state.activeTab === "fuel" && state.activeFuelSub === "charts") renderFuelCharts(); } });
 wireEvents();

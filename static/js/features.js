@@ -372,12 +372,81 @@ export function renderSmartExtras(data) {
   }
 }
 
+const FLAG_PRESETS = {
+  essential: {
+    smart_insights: true, battery_forecast: true, city_highway_split: true, parking_note: true,
+    receipt_parser: true, fastag_webhook: true, costs_tab: true, stations_tab: true,
+    emergency_card: true, valet_guard: true, service_brief: true, report_center: true,
+    trip_planner: false, trip_split: false, route_planner: false,
+    geo_resilience: false, air_quality_compare: false, enhanced_routing: false, receipt_ocr: false,
+    hybrid_gps: false, expo_push_alerts: false, bluelink_remote_controls: false,
+    toll_trip_match: false, e20_breakeven: false, bunk_trust_tags: false, india_doc_presets: false,
+    service_checklist: false, wash_care_counter: false, seasonal_coach: false, highway_corridors: false,
+    asc_bill_auditor: false, fastag_wallet: false, pump_blackbox: false, resale_dossier: false,
+    trip_postcard: false, arai_cab_gauge: false, driving_streaks: false, breakdown_mode: false,
+  },
+  road_tripper: {
+    trip_planner: true, trip_split: true, route_planner: true, highway_corridors: true,
+    trip_postcard: true, external_location: true,
+  },
+  india_pro: {
+    trip_planner: true, trip_split: true, route_planner: true, highway_corridors: true,
+    trip_postcard: true, external_location: true,
+    toll_trip_match: true, e20_breakeven: true, bunk_trust_tags: true, india_doc_presets: true,
+    service_checklist: true, wash_care_counter: true, seasonal_coach: true, asc_bill_auditor: true,
+    fastag_wallet: true, pump_blackbox: true, resale_dossier: true, arai_cab_gauge: true,
+    driving_streaks: true, breakdown_mode: true,
+  },
+  power_user: {
+    trip_planner: true, trip_split: true, route_planner: true, highway_corridors: true,
+    trip_postcard: true, external_location: true,
+    toll_trip_match: true, e20_breakeven: true, bunk_trust_tags: true, india_doc_presets: true,
+    service_checklist: true, wash_care_counter: true, seasonal_coach: true, asc_bill_auditor: true,
+    fastag_wallet: true, pump_blackbox: true, resale_dossier: true, arai_cab_gauge: true,
+    driving_streaks: true, breakdown_mode: true,
+    geo_resilience: true, air_quality_compare: true, enhanced_routing: true,
+    receipt_ocr: true, hybrid_gps: true, expo_push_alerts: true, bluelink_remote_controls: true,
+  },
+};
+
 export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
   if (!data) return;
   const flags = data.feature_flags || {};
   applyFeatureFlags(flags);
   renderHomeSmartStrip(data);
   renderSmartExtras(data);
+
+  document.querySelectorAll("[data-flag-preset]").forEach((btn) => {
+    btn.onclick = async () => {
+      const name = btn.dataset.flagPreset;
+      const preset = FLAG_PRESETS[name];
+      if (!preset) return;
+      if (state.data?.demo_mode) {
+        return showToast("Exit Demo Mode to apply live feature presets.", "info");
+      }
+      const next = name === "essential" ? { ...preset } : { ...FLAG_PRESETS.essential, ...preset };
+      btn.disabled = true;
+      try {
+        const r = await fetch("/api/features", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ flags: next }),
+        });
+        if (r.status === 401 && !state.data?.demo_mode) { window.location.href = "/login"; return; }
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.dashboard) {
+          onApplyDashboard(j.dashboard);
+          showToast(`Applied ${btn.textContent} preset (keeps layout choice unchanged).`, "success");
+        } else {
+          showToast(j.error || `Could not apply preset (HTTP ${r.status}).`, "danger");
+        }
+      } catch {
+        showToast("Network error while applying preset.", "danger");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  });
 
   // Feature Flags toggle grid
   const reg = data.feature_registry || [];
