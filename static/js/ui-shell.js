@@ -21,7 +21,7 @@ export function isFormDirty(formId) {
   const form = $(formId);
   if (!form || !form.elements) return false;
   return Array.from(form.elements).some((el) => {
-    if (!el || el.disabled || el.type === "hidden" || el.type === "submit" || el.type === "button") return false;
+    if (!el || el.disabled || el.dataset?.ignoreDirty === "1" || el.type === "hidden" || el.type === "submit" || el.type === "button") return false;
     if (el.type === "file") return (el.files?.length || 0) > 0;
     if (el.type === "checkbox" || el.type === "radio") return el.checked !== el.defaultChecked;
     if (el.tagName === "SELECT") {

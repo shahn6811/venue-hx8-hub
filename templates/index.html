@@ -2719,7 +2719,32 @@ BLUELINK_PIN=your_pin</pre>
           <div><label for="setBudget" class="text-muted block mb-1">Monthly Budget ₹ (0–500k)</label><input id="setBudget" type="number" min="0" max="500000" step="100" class="app-input tabular-nums" /><div class="budget-preset-row"><button type="button" data-budget-preset="5000" class="btn btn-sm">₹5k</button><button type="button" data-budget-preset="8000" class="btn btn-sm">₹8k</button><button type="button" data-budget-preset="12000" class="btn btn-sm">₹12k</button></div></div>
           <div><label for="setWorkRate" class="text-muted block mb-1">Work Rate ₹/km (0–200)</label><input id="setWorkRate" type="number" min="0" max="200" step="0.5" class="app-input tabular-nums" /></div>
           <div class="col-span-2 settings-toggle-row"><label for="setTrackWork" class="flex items-center gap-2 cursor-pointer text-primary"><input id="setTrackWork" type="checkbox" /><span>Track business mileage</span></label><button id="unitToggleBtn" type="button" class="btn btn-sm tabular-nums">Units: km</button></div>
-          <div class="col-span-2 settings-toggle-row"><label for="setQuietHours" class="flex items-center gap-2 cursor-pointer text-primary"><input id="setQuietHours" type="checkbox" checked /><span>Alert quiet hours (22:00–07:00)</span></label><button id="testNotifyBtn" type="button" class="btn btn-sm">Send Test Alert</button></div>
+          <div class="col-span-2 settings-toggle-row"><label for="setQuietHours" class="flex items-center gap-2 cursor-pointer text-primary"><input id="setQuietHours" type="checkbox" checked /><span>Alert quiet hours (22:00–07:00)</span></label></div>
+          <div class="col-span-2 card-subtle p-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="micro-label">Alert &amp; Notification Tester</span>
+              <div id="notifyChannelBadges" class="flex flex-wrap items-center gap-1.5 text-[10px]"></div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="testAlertTypeSel" class="sr-only">Alert type</label>
+              <select id="testAlertTypeSel" data-ignore-dirty="1" class="app-input text-xs flex-1 min-w-[180px]">
+                <option value="test">Basic Connectivity Test (default)</option>
+                <option value="unlocked_away">Security: Unlocked / Open (critical)</option>
+                <option value="window_open">Security: Window / Boot Open (critical)</option>
+                <option value="valet_geofence">Valet Geofence Exit (critical)</option>
+                <option value="low_12v">12V Battery Low (warning)</option>
+                <option value="tpms_low">Tyre Pressure Low (warning)</option>
+                <option value="high_dust">Cabin PM2.5 High (warning)</option>
+                <option value="low_range">Refuel Soon (info)</option>
+                <option value="draft_refuel">Confirm Detected Fill-Up (info)</option>
+                <option value="reminder">Service / PUC Reminder (warning)</option>
+              </select>
+              <button id="previewNotifyBtn" type="button" class="btn btn-sm">Preview</button>
+              <button id="testNotifyBtn" type="button" class="btn btn-sm btn-primary">Send Test Alert</button>
+              <button id="enableBrowserNotifyBtn" type="button" class="btn btn-sm" title="Show instant desktop/PWA alert popups when parked car is unlocked or open">Browser Alerts</button>
+            </div>
+            <div id="notifyTestResult" class="hidden text-[11px] leading-snug text-muted" aria-live="polite"></div>
+          </div>
         </div>
         <div class="col-span-2 hidden space-y-3" data-settings-pane="account">
           <div class="settings-section-hdr settings-first-hdr">Active Vehicle Accent</div>

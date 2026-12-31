@@ -49,6 +49,10 @@ from fuelio_store import FuelioStore
 from logger_setup import setup_logger
 from notifier import (
     CarAlertEvaluator,
+    _in_quiet_hours,
+    build_test_alert,
+    channel_status as notifier_channels,
+    get_alert_types,
     is_configured as notifier_configured,
     is_valid_expo_token,
     send_notification,
@@ -262,6 +266,7 @@ def _evaluate_proactive_alerts() -> None:
         low_12v_pct=int(s.get("low_12v_alert_pct") or 75),
         quiet_hours=bool(s.get("notify_quiet_hours", True)),
         expo_tokens=expo_tokens,
+        high_dust_alert=int(s.get("high_dust_alert") or 100),
     )
 
 
@@ -792,6 +797,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     payload["obd"] = vault.get_obd_summary(limit=30)
     payload["backups"] = db_mgr.get_backup_summary()
     payload["trash_count"] = db_mgr.count_trash()
+    expo_tokens = _get_expo_push_tokens()
     payload["app_meta"] = {
         "offline_scope": _offline_scope(),
         "name": APP_NAME,
@@ -800,7 +806,9 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         "passcode_enabled": bool(os.environ.get("VENUE_PASSCODE", "").strip()),
         "secret_key_configured": bool(os.environ.get("FLASK_SECRET_KEY", "").strip()),
         "single_bluelink_vehicle": True,
-        "notifier_configured": bool(notifier_configured()),
+        "notifier_configured": bool(notifier_configured(expo_tokens)),
+        "notifier_channels": notifier_channels(expo_tokens),
+        "alert_types": get_alert_types(),
         "backup_copy_configured": bool(os.environ.get("BACKUP_COPY_DIR", "").strip()),
     }
 
@@ -1231,7 +1239,8 @@ def api_health():
         "storage": "turso" if is_turso_enabled() else "sqlite",
         "uptime_s": round(time.time() - STARTED_AT, 1),
         "weak_secret_key": bool(passcode and not _flask_secret_env),
-        "notifier_configured": bool(notifier_configured()),
+        "notifier_configured": bool(notifier_configured(_get_expo_push_tokens())),
+        "notifier_channels": notifier_channels(_get_expo_push_tokens()),
         "backup_copy_configured": bool(os.environ.get("BACKUP_COPY_DIR", "").strip()),
         "database": db_mgr.get_backup_summary(),
         "poller": {
@@ -2009,10 +2018,45 @@ def api_reminders_seed_defaults():
 
 @app.post("/api/notifications/test")
 def api_notifications_test():
+    body = _json_dict()
+    alert_type = str((body or {}).get("alert_type") or "test").strip().lower()
+    preview = bool((body or {}).get("preview"))
+    tpl = build_test_alert(alert_type)
+    if not tpl:
+        return jsonify({"ok": False, "error": f"Unknown alert_type '{alert_type}'."}), 400
     expo_tokens = _get_expo_push_tokens()
-    if not notifier_configured(expo_tokens):
-        return jsonify({"ok": False, "error": "Set NOTIFY_WEBHOOK_URL, TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID, or register an Expo Push token (enable Native Expo Push Relay) first."}), 400
-    res = send_notification("Venue HX8 Hub — Test Alert", "Proactive notifications are wired and working (0 extra car wakes).", priority="default", expo_tokens=expo_tokens)
+    channels = notifier_channels(expo_tokens)
+    settings = store.get_settings()
+    quiet_now = bool(settings.get("notify_quiet_hours", True)) and _in_quiet_hours(datetime.now(IST))
+    suppressed = tpl["priority"] != "critical" and quiet_now
+    configured = notifier_configured(expo_tokens)
+    if preview:
+        return jsonify({
+            "ok": True,
+            "preview": True,
+            "alert_type": tpl["key"],
+            "label": tpl["label"],
+            "title": tpl["title"],
+            "body": tpl["body"],
+            "priority": tpl["priority"],
+            "quiet_hours_active": quiet_now,
+            "suppressed_by_quiet_hours": suppressed,
+            "channels": channels,
+            "configured": configured,
+        })
+    if not configured:
+        return jsonify({"ok": False, "error": "Set NOTIFY_WEBHOOK_URL, TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID, or register an Expo Push token (enable Native Expo Push Relay) first.", "channels": channels}), 400
+    res = send_notification(tpl["title"], tpl["body"], priority=tpl["priority"], expo_tokens=expo_tokens)
+    res.update({
+        "alert_type": tpl["key"],
+        "label": tpl["label"],
+        "title": tpl["title"],
+        "body": tpl["body"],
+        "priority": tpl["priority"],
+        "quiet_hours_active": quiet_now,
+        "suppressed_by_quiet_hours": suppressed,
+        "channels": channels,
+    })
     return jsonify(res), (200 if res["ok"] else 502)
 
 
