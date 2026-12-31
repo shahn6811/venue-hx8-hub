@@ -4898,11 +4898,29 @@ function openSettingsModal(opts = {}) {
     else if (el.defaultValue != null && "value" in el) el.defaultValue = el.value;
   });
   const meta = state.data?.app_meta || {};
+  const ch = meta.notifier_channels || {};
+  const activeChannels = [
+    ch.telegram ? "Telegram" : null,
+    ch.webhook ? `Webhook (${ch.webhook_kind || "generic"})` : null,
+    ch.expo_push ? "Expo Push" : null,
+  ].filter(Boolean);
   const ns = $("setNotifyStatus");
   if (ns) {
-    ns.textContent = meta.notifier_configured ? "Push alerts: Active" : "Push alerts: Off (env unset)";
+    ns.textContent = meta.notifier_configured
+      ? `Push alerts: ${activeChannels.length ? activeChannels.join(", ") : "Active"}`
+      : "Push alerts: Off (env unset)";
     ns.className = `badge ${meta.notifier_configured ? "badge-ok" : ""}`;
   }
+  const ncb = $("notifyChannelBadges");
+  if (ncb) {
+    ncb.innerHTML = [
+      `<span class="badge ${ch.telegram ? "badge-ok" : ""}">Telegram: ${ch.telegram ? "On" : "Off"}</span>`,
+      `<span class="badge ${ch.webhook ? "badge-ok" : ""}">${esc(ch.webhook ? `Webhook (${ch.webhook_kind || "generic"})` : "Webhook")}: ${ch.webhook ? "On" : "Off"}</span>`,
+      `<span class="badge ${ch.expo_push ? "badge-ok" : ""}">Expo Push: ${ch.expo_push ? "On" : "Off"}</span>`,
+    ].join("");
+  }
+  const ntr = $("notifyTestResult");
+  if (ntr) { ntr.classList.add("hidden"); ntr.textContent = ""; }
   const bs = $("setBackupCopyStatus");
   if (bs) {
     bs.textContent = meta.backup_copy_configured ? "Off-machine backup: Active" : "Off-machine backup: Off (env unset)";
@@ -6971,16 +6989,76 @@ function wireEvents() {
     updateSettingsDirty();
     showToast("Defaults loaded — click Save Settings to apply.", "info");
   });
-  $("testNotifyBtn")?.addEventListener("click", async () => {
-    if (demoMode) return showToast("Exit demo to send alerts.", "info");
-    const btn = $("testNotifyBtn");
+  $("previewNotifyBtn")?.addEventListener("click", async () => {
+    const alertType = $("testAlertTypeSel")?.value || "test";
+    const out = $("notifyTestResult");
+    const btn = $("previewNotifyBtn");
+    if (demoMode) {
+      const label = $("testAlertTypeSel")?.selectedOptions?.[0]?.textContent || alertType;
+      const prio = /critical/i.test(label) ? "critical" : /warning/i.test(label) ? "warning" : /info/i.test(label) ? "info" : "default";
+      if (out) {
+        out.classList.remove("hidden");
+        out.className = "text-[11px] leading-snug text-muted";
+        out.innerHTML = `<strong class="text-primary">${esc(label)}</strong> <span class="badge ${prio === "critical" ? "badge-danger" : prio === "warning" ? "badge-warn" : ""}">${esc(prio)}</span><br>Simulated preview in Demo Mode — exit demo to send a live notification.`;
+      }
+      return;
+    }
     if (btn?.disabled) return;
     if (btn) btn.disabled = true;
     try {
-      const r = await fetch("/api/notifications/test", { method: "POST" });
+      const r = await fetch("/api/notifications/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alert_type: alertType, preview: true }),
+      });
       if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
       const j = await r.json().catch(() => ({}));
-      showToast(r.ok ? "Test alert dispatched!" : (j.error || "Alert not configured."), r.ok ? "success" : "warning");
+      if (out) {
+        out.classList.remove("hidden");
+        out.className = "text-[11px] leading-snug text-muted";
+        if (r.ok && j.title) {
+          const qNote = j.suppressed_by_quiet_hours
+            ? "Auto-rule muted right now (quiet hours 22:00–07:00 IST)."
+            : j.priority === "critical"
+              ? "Critical priority — bypasses quiet hours."
+              : "Would send immediately right now.";
+          out.innerHTML = `<strong class="text-primary">${esc(j.title)}</strong> <span class="badge ${j.priority === "critical" ? "badge-danger" : j.priority === "warning" ? "badge-warn" : ""}">${esc(j.priority || "default")}</span><br>${esc(j.body || "")}<br><span class="${j.suppressed_by_quiet_hours ? "text-warn" : "text-ok"}">${esc(qNote)}</span>`;
+        } else {
+          out.textContent = j.error || "Unable to preview alert.";
+        }
+      }
+    } catch {
+      if (out) { out.classList.remove("hidden"); out.textContent = "Network error while previewing alert."; }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+  $("testNotifyBtn")?.addEventListener("click", async () => {
+    if (demoMode) return showToast("Exit demo to send live alerts. Use Preview to inspect alert types.", "info");
+    const btn = $("testNotifyBtn");
+    const out = $("notifyTestResult");
+    const alertType = $("testAlertTypeSel")?.value || "test";
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/notifications/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alert_type: alertType, preview: false }),
+      });
+      if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+      const j = await r.json().catch(() => ({}));
+      const via = Array.isArray(j.sent_via) && j.sent_via.length ? j.sent_via.join(", ") : "";
+      const errs = Array.isArray(j.errors) && j.errors.length ? j.errors.join("; ") : "";
+      const msg = r.ok
+        ? `Sent via ${via || "configured channel"}${errs ? ` (partial errors: ${errs})` : ""}.`
+        : `${j.error || "Alert delivery failed."}${errs ? ` (${errs})` : ""}`;
+      if (out) {
+        out.classList.remove("hidden");
+        out.className = `text-[11px] leading-snug ${r.ok && !errs ? "text-ok" : "text-warn"}`;
+        out.textContent = msg;
+      }
+      showToast(msg, r.ok && !errs ? "success" : "warning");
     } catch {
       showToast("Network error while sending test alert.", "danger");
     } finally {
