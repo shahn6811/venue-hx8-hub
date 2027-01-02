@@ -310,3 +310,89 @@ def test_model_picker_endpoint_selection_and_validation(monkeypatch):
     st, body = ai.run_chat_json("hi", [], dash, {}, preferred_model="gemini-helium", sse_fn=prefer_then_429)
     assert st == 200 and body["response"] == "Fallback ok."
     assert seen[0] == "gemini-helium" and len(seen) >= 2
+
+
+def test_multi_provider_groq_openrouter_free_guard_and_sse_tools(monkeypatch):
+    import io
+    import pytest
+
+    ai.reset_model_cache()
+    ai.reset_rate_limits()
+    dash = _sample_dashboard()
+
+    # 1. OpenRouter strictly requires :free suffix (prevents accidental paid usage)
+    assert ai.sanitize_model_id("groq:llama-3.3-70b-versatile") == "groq:llama-3.3-70b-versatile"
+    assert ai.sanitize_model_id("openrouter:meta-llama/llama-3.3-70b-instruct:free") == "openrouter:meta-llama/llama-3.3-70b-instruct:free"
+    with pytest.raises(ValueError):
+        ai.sanitize_model_id("openrouter:openai/gpt-4o")
+    with pytest.raises(ValueError):
+        ai.sanitize_model_id("groq:whisper-large-v3")
+
+    # 2. Key redaction covers Groq (gsk_...) and OpenRouter (sk-or-...)
+    err_payload = json.dumps({"error": {"message": "Bad key gsk_supersecret12345 sk-or-v1-secret98765"}}).encode("utf-8")
+    err = urllib.error.HTTPError("https://invalid", 401, "Unauthorized", {}, io.BytesIO(err_payload))
+    detail = ai._read_http_error_detail(err)
+    assert "gsk_supersecret12345" not in detail and "sk-or-v1-secret98765" not in detail
+
+    # 3. OpenAI-compatible SSE chunk assembly (streamed text + chunked tool_calls)
+    sse_lines = [
+        b'data: {"choices":[{"delta":{"content":"Checking "}}]}\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"plan_trip_","arguments":"{\\"distance_"}}]}}]}\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"range","arguments":"km\\":120}"}}]}}]}\n',
+        b'data: [DONE]\n',
+    ]
+
+    class _FakeSSE:
+        def __enter__(self):
+            return iter(sse_lines)
+        def __exit__(self, *a):
+            return False
+
+    captured = {}
+
+    def fake_urlopen(req, timeout=35.0):
+        captured["url"] = req.full_url
+        captured["ua"] = req.get_header("User-agent")
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _FakeSSE()
+
+    monkeypatch.setattr(ai.urllib.request, "urlopen", fake_urlopen)
+    chunks = list(ai._stream_openai_compat_sse(
+        "groq",
+        "groq:llama-3.3-70b-versatile",
+        "gsk_test",
+        {"contents": [{"role": "user", "parts": [{"text": "120 km?"}]}]},
+    ))
+    assert captured["url"] == "https://api.groq.com/openai/v1/chat/completions"
+    assert captured["ua"] == "VenueHX8Hub/1.0"
+    assert captured["body"]["model"] == "llama-3.3-70b-versatile"
+    assert captured["body"]["tools"][0]["function"]["parameters"]["type"] == "object"
+    assert chunks[0]["candidates"][0]["content"]["parts"][0]["text"] == "Checking "
+    fc = chunks[1]["candidates"][0]["content"]["parts"][0]["functionCall"]
+    assert fc == {"name": "plan_trip_range", "args": {"distance_km": 120}}
+
+    # 4. Cross-provider fallback chain: Gemini 429 -> Groq 429 -> OpenRouter :free 200
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gem")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    listed = ai.list_available_models(
+        discover_details_fn=lambda k: [{"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite"}],
+        discover_groq_fn=lambda k: [{"id": "groq:llama-3.3-70b-versatile", "label": "Groq · Llama 3.3 70B", "provider": "groq"}],
+        discover_openrouter_fn=lambda k: [{"id": "openrouter:meta-llama/llama-3.3-70b-instruct:free", "label": "OpenRouter · Llama 3.3 70B (free)", "provider": "openrouter"}],
+    )
+    provs = {m["provider"] for m in listed["models"]}
+    assert provs == {"gemini", "groq", "openrouter"}
+
+    seen_chain = []
+
+    def cross_fallback(model, key, body):
+        seen_chain.append(model)
+        if not model.startswith("openrouter:"):
+            raise urllib.error.HTTPError("https://invalid", 429, "Rate limit", {}, None)
+        yield {"candidates": [{"content": {"parts": [{"text": "OpenRouter saved the day."}]}}]}
+
+    st, res = ai.run_chat_json("hello", [], dash, {}, sse_fn=cross_fallback)
+    assert st == 200 and res["response"] == "OpenRouter saved the day."
+    assert res["model"].startswith("openrouter:")
+    assert any(m.startswith("gemini-") for m in seen_chain)
+    assert any(m.startswith("groq:") for m in seen_chain)

@@ -25,7 +25,9 @@ from ai_assistant import (
     ai_configured,
     check_ai_rate_limit,
     compute_proactive_insights,
+    default_model_id,
     list_available_models,
+    provider_status,
     run_chat_json,
     sanitize_model_id,
     stream_chat_events,
@@ -193,6 +195,8 @@ def _get_integration_status() -> dict[str, bool]:
         "ors": bool(os.environ.get("ORS_API_KEY", "").strip()),
         "gemini_ocr": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
         "gemini_ai": ai_configured(),
+        "groq_ai": bool(os.environ.get("GROQ_API_KEY", "").strip()),
+        "openrouter_ai": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
         "ocr_space": bool(os.environ.get("OCR_SPACE_API_KEY", "").strip()),
         "expo_push": True,
         "expo_push_tokens": len(_get_expo_push_tokens()) > 0,
@@ -3612,7 +3616,8 @@ def api_ai_insights():
     return jsonify({
         "ok": True,
         "configured": ai_configured(),
-        "model": active_model_list()[0],
+        "providers": provider_status(),
+        "model": default_model_id(),
         "insights": compute_proactive_insights(dash),
     })
 
@@ -3653,7 +3658,7 @@ def api_ai_chat():
 
     if not ai_configured():
         return jsonify({
-            "error": "Set GEMINI_API_KEY on the server to enable AI Copilot.",
+            "error": "Set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY on the server to enable AI Copilot.",
             "code": "unconfigured",
         }), 503
 
