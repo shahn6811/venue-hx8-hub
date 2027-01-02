@@ -3419,11 +3419,29 @@ def api_location_locate():
             }
             return jsonify({"result": result_out, "locate_status": _get_locate_status(), "dashboard": _build_dashboard()}), 200
 
-        store.record_event("gps_locate", "warning", f"Live GPS locate failed ({outcome}, HTTP {http_status or 'n/a'}).")
+        raw_exc = str(res.get("exc_type") or "")
+        exc_type = (
+            raw_exc
+            if raw_exc and len(raw_exc) <= 40 and raw_exc.isascii()
+            and (raw_exc[0].isalpha() or raw_exc[0] == "_")
+            and all(ch.isalnum() or ch == "_" for ch in raw_exc)
+            else ""
+        )
+        detail = f"{outcome}: {exc_type}" if exc_type else outcome
+        store.record_event("gps_locate", "warning", f"Live GPS locate failed ({detail}, HTTP {http_status or 'n/a'}).")
         code = 504 if outcome == "timeout" else (429 if outcome == "rate_limited" else 502)
+        fail_result = {
+            "ok": False,
+            "outcome": outcome,
+            "http_status": http_status,
+            "res_code": res_code,
+            "tz_detected": tz_det,
+        }
+        if exc_type:
+            fail_result["exc_type"] = exc_type
         return jsonify({
             "error": res.get("error") or "Live GPS locate failed.",
-            "result": {"ok": False, "outcome": outcome, "http_status": http_status, "res_code": res_code, "tz_detected": tz_det},
+            "result": fail_result,
             "locate_status": _get_locate_status(),
             "dashboard": _build_dashboard(),
         }), code

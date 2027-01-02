@@ -13,9 +13,12 @@ import hashlib
 import logging
 import math
 import os
+import re
 import threading
 import time
 from typing import Any, Dict, List, Optional
+
+import requests
 
 try:
     import winreg  # type: ignore[import-not-found]
@@ -35,6 +38,15 @@ _SENSITIVE_KEYS = {
     "vin", "vinid", "token", "accesstoken", "refreshtoken",
     "password", "pin", "authorization", "cookie", "key", "deviceid",
 }
+
+
+_EXC_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,39}$")
+
+
+def _safe_exc_name(exc: BaseException) -> str:
+    """Return a sanitized exception class name only (never message, URL, or payload)."""
+    name = type(exc).__name__
+    return name if _EXC_NAME_RE.match(name) else "Error"
 
 
 class RemotePinRejectedError(RuntimeError):
@@ -978,7 +990,7 @@ class BluelinkClient:
     def probe_live_location(self) -> Dict[str, Any]:
         """Single zero-retry experimental GET /vehicles/{id}/location call for Hyundai India."""
         with self._lock:
-            self._deadline = time.monotonic() + 30
+            self._deadline = time.monotonic() + 45
             self._check_circuit_breaker()
             vm = self._ensure_vm()
             try:
@@ -999,15 +1011,23 @@ class BluelinkClient:
                 resp = api.session.get(
                     url,
                     headers=api._get_authenticated_headers(vm.token, ccs2),
-                    timeout=self._timeout(25),
+                    timeout=self._timeout(30),
                 )
-            except TimeoutError:
+            except (TimeoutError, requests.exceptions.Timeout) as exc:
+                self._vm = None
+                exc_name = _safe_exc_name(exc)
+                logger.warning("Live GPS locate timeout (%s)", exc_name)
                 return {"ok": False, "outcome": "timeout", "http_status": None, "res_code": "", "tz_detected": "",
-                        "error": "Live GPS locate timed out — NOT auto-retrying."}
+                        "exc_type": exc_name,
+                        "error": f"Live GPS locate timed out ({exc_name}) — NOT auto-retrying."}
             except Exception as exc:
-                logger.warning("Live GPS locate transport error (%s)", type(exc).__name__)
+                if isinstance(exc, (requests.exceptions.ConnectionError, OSError)):
+                    self._vm = None
+                exc_name = _safe_exc_name(exc)
+                logger.warning("Live GPS locate transport error (%s)", exc_name)
                 return {"ok": False, "outcome": "transport_error", "http_status": None, "res_code": "", "tz_detected": "",
-                        "error": "Live GPS locate failed — NOT auto-retrying."}
+                        "exc_type": exc_name,
+                        "error": f"Live GPS locate failed ({exc_name}) — NOT auto-retrying."}
 
             status = int(getattr(resp, "status_code", 0) or 0)
             try:
