@@ -2,6 +2,7 @@ import { $, esc } from "./core.js";
 import { closeOverlay, openOverlay } from "./ui-shell.js";
 
 const THREADS_KEY = "venue_ai_threads_v1";
+const MODEL_KEY = "venue_ai_model_v1";
 const MAX_THREADS = 20;
 const MAX_MSGS_PER_THREAD = 24;
 
@@ -49,7 +50,66 @@ let streamCtrl = null;
 let showHistory = false;
 let insightsLoadedAt = 0;
 let cachedInsights = [];
+let modelsLoaded = false;
+let selectedModel = "";
 let isExpanded = false;
+
+function loadSelectedModel() {
+  try {
+    selectedModel = String(localStorage.getItem(MODEL_KEY) || "").trim();
+  } catch {
+    selectedModel = "";
+  }
+}
+
+function saveSelectedModel(val) {
+  selectedModel = String(val || "").trim();
+  try {
+    if (selectedModel) localStorage.setItem(MODEL_KEY, selectedModel);
+    else localStorage.removeItem(MODEL_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  const hint = $("aiModelHint");
+  if (hint) hint.textContent = selectedModel ? "Fallback if 429/404" : "Auto fallback";
+}
+
+function populateModelSelect(items, defaultModel) {
+  const sel = $("aiModelSelect");
+  if (!sel) return;
+  const autoLabel = defaultModel ? `Auto (${defaultModel})` : "Auto (Default)";
+  const opts = [`<option value="">${esc(autoLabel)}</option>`];
+  const seen = new Set();
+  for (const m of (items || [])) {
+    const id = String(m?.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const lbl = String(m?.label || id).trim();
+    const show = lbl.toLowerCase() === id.toLowerCase() ? id : `${lbl} (${id})`;
+    opts.push(`<option value="${esc(id)}">${esc(show)}</option>`);
+  }
+  if (selectedModel && !seen.has(selectedModel)) {
+    opts.push(`<option value="${esc(selectedModel)}">${esc(selectedModel)}</option>`);
+  }
+  sel.innerHTML = opts.join("");
+  sel.value = selectedModel;
+  const hint = $("aiModelHint");
+  if (hint) hint.textContent = selectedModel ? "Fallback if 429/404" : "Auto fallback";
+}
+
+async function fetchModels() {
+  if (modelsLoaded || !ctxDeps || ctxDeps.isDemo()) return;
+  try {
+    const resp = await fetch("/api/ai/models", { cache: "no-store" });
+    if (!resp.ok) return;
+    const j = await resp.json();
+    if (!j || !Array.isArray(j.models)) return;
+    modelsLoaded = true;
+    populateModelSelect(j.models, j.default_model || "");
+  } catch {
+    // offline — leave Auto option intact
+  }
+}
 
 function loadThreads() {
   try {
@@ -405,6 +465,7 @@ async function sendMessage(rawPrompt) {
         message: text,
         history: historyForServer,
         ui_context: ctxDeps.getContext(),
+        model: selectedModel || undefined,
         stream: true,
       }),
       signal: ctrl.signal,
@@ -516,6 +577,7 @@ export function openAiDrawer() {
   renderHistory();
   openOverlay("aiDrawerBackdrop", { origin: $("openAiDrawerBtn"), focusEl: $("aiInput") });
   void fetchInsights(false);
+  void fetchModels();
 }
 
 export function closeAiDrawer() {
@@ -530,7 +592,13 @@ export function clearAiHistoryForPrivacy() {
 export function initAiAssistant(deps) {
   ctxDeps = deps;
   loadThreads();
+  loadSelectedModel();
   activeThreadId = threads[0]?.id || null;
+  populateModelSelect([], "");
+
+  $("aiModelSelect")?.addEventListener("change", (e) => {
+    saveSelectedModel(e.target?.value || "");
+  });
 
   $("openAiDrawerBtn")?.addEventListener("click", openAiDrawer);
   $("closeAiDrawerBtn")?.addEventListener("click", closeAiDrawer);
