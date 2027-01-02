@@ -19,18 +19,32 @@ import urllib.request
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 _GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+_GROQ_BASE = "https://api.groq.com/openai/v1"
+_OPENROUTER_BASE = "https://openrouter.ai/api/v1"
+_HTTP_UA = "VenueHX8Hub/1.0"
 _DEFAULT_MODEL = "gemini-3.5-flash-lite"
 _FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest")
+_GROQ_FALLBACK_MODELS = ("groq:llama-3.3-70b-versatile", "groq:openai/gpt-oss-120b")
+_OPENROUTER_FALLBACK_MODELS = (
+    "openrouter:meta-llama/llama-3.3-70b-instruct:free",
+    "openrouter:google/gemma-3-27b-it:free",
+)
 _MAX_TOOL_ROUNDS = 4
 _MAX_HISTORY_TURNS = 10
 _MAX_MSG_CHARS = 2000
 
 _DISCOVER_LOCK = threading.Lock()
 _DISCOVER_CACHE: Dict[str, Any] = {"ts": 0.0, "models": []}
+_GROQ_CACHE: Dict[str, Any] = {"ts": 0.0, "models": []}
+_OR_CACHE: Dict[str, Any] = {"ts": 0.0, "models": []}
 _DISCOVER_TTL_S = 3600.0
 _EXCLUDED_MODEL_TOKENS = (
     "-tts", "-image", "-audio", "-live", "-embedding", "-omni",
     "-transcribe", "-vision", "aqa", "imagen", "veo", "learnlm",
+)
+_EXCLUDED_OPENAI_TOKENS = (
+    "whisper", "-tts", "tts-", "guard", "orpheus", "safeguard",
+    "playai", "embed", "-audio", "-image", "compound",
 )
 
 _RATE_LOCK = threading.Lock()
@@ -213,20 +227,78 @@ _TOOL_LABELS = {
 }
 
 
+def provider_status() -> Dict[str, bool]:
+    """Boolean readiness flags for all supported zero-card AI providers."""
+    return {
+        "gemini": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        "groq": bool(os.environ.get("GROQ_API_KEY", "").strip()),
+        "openrouter": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
+    }
+
+
+def _provider_key(provider: str) -> str:
+    env_map = {
+        "gemini": "GEMINI_API_KEY",
+        "groq": "GROQ_API_KEY",
+        "openrouter": "OPENROUTER_API_KEY",
+    }
+    return os.environ.get(env_map.get(provider, ""), "").strip()
+
+
+def _model_provider(model_id: str) -> str:
+    if model_id.startswith("groq:"):
+        return "groq"
+    if model_id.startswith("openrouter:"):
+        return "openrouter"
+    return "gemini"
+
+
+def _strip_provider_prefix(model_id: str) -> str:
+    if model_id.startswith("groq:"):
+        return model_id[5:]
+    if model_id.startswith("openrouter:"):
+        return model_id[11:]
+    return model_id
+
+
 def ai_configured() -> bool:
-    return bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    return any(provider_status().values())
+
+
+def default_model_id() -> str:
+    """Return the first active model ID without making any network calls."""
+    chain = _provider_model_chain()
+    return chain[0] if chain else active_model_list()[0]
 
 
 def sanitize_model_id(raw: Any) -> str:
-    """Validate an optional user-selected Gemini model ID. Raises ValueError if malformed."""
+    """Validate an optional user-selected model ID across Gemini, Groq, and OpenRouter (:free only)."""
     if raw is None:
         return ""
     s = str(raw).strip()
     if not s:
         return ""
+    if s.startswith("groq:"):
+        sub = s[5:].strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:/-]{3,80}", sub) or ".." in sub:
+            raise ValueError("Invalid Groq model ID.")
+        low = sub.lower()
+        if any(tok in low for tok in _EXCLUDED_OPENAI_TOKENS):
+            raise ValueError("Selected Groq model does not support text chat.")
+        return f"groq:{sub}"
+    if s.startswith("openrouter:"):
+        sub = s[11:].strip()
+        if not re.fullmatch(r"[A-Za-z0-9._:/-]{3,100}", sub) or ".." in sub:
+            raise ValueError("Invalid OpenRouter model ID.")
+        if not sub.endswith(":free"):
+            raise ValueError("Only OpenRouter :free models are allowed.")
+        low = sub.lower()
+        if any(tok in low for tok in _EXCLUDED_OPENAI_TOKENS):
+            raise ValueError("Selected OpenRouter model does not support text chat.")
+        return f"openrouter:{sub}"
     s = s.split("/", 1)[-1] if s.startswith("models/") else s
     if not re.fullmatch(r"gemini-[A-Za-z0-9._-]{2,60}", s):
-        raise ValueError("Invalid Gemini model ID.")
+        raise ValueError("Invalid AI model ID.")
     low = s.lower()
     if any(tok in low for tok in _EXCLUDED_MODEL_TOKENS):
         raise ValueError("Selected model does not support text chat.")
@@ -234,18 +306,29 @@ def sanitize_model_id(raw: Any) -> str:
 
 
 def _pretty_model_label(model_id: str, display_name: str = "") -> str:
+    prov = _model_provider(model_id)
+    sub = _strip_provider_prefix(model_id)
     dn = str(display_name or "").strip()
     if dn and len(dn) <= 48:
-        return dn
-    return " ".join(part.capitalize() if not part.isdigit() else part for part in model_id.replace("-", " ").split())
+        base = dn
+    else:
+        clean = sub.split("/", 1)[-1].removesuffix(":free")
+        base = " ".join(part.capitalize() if not part.isdigit() else part for part in clean.replace("-", " ").split())
+    if prov == "groq":
+        return f"Groq · {base}" if not base.startswith("Groq") else base
+    if prov == "openrouter":
+        lbl = base if base.endswith("(free)") else f"{base} (free)"
+        return f"OpenRouter · {lbl}" if not lbl.startswith("OpenRouter") else lbl
+    return base
 
 
 def active_model_list(preferred_model: Optional[str] = None) -> List[str]:
+    """Gemini-only model fallback list (used by OCR and Gemini callers)."""
     out: List[str] = []
     if preferred_model:
         try:
             pref = sanitize_model_id(preferred_model)
-            if pref:
+            if pref and _model_provider(pref) == "gemini":
                 out.append(pref)
         except ValueError:
             pass
@@ -255,6 +338,52 @@ def active_model_list(preferred_model: Optional[str] = None) -> List[str]:
     for m in _FALLBACK_MODELS:
         if m not in out:
             out.append(m)
+    return out
+
+
+def _provider_model_chain(
+    preferred_model: Optional[str] = None,
+    *,
+    force_all: bool = False,
+) -> List[str]:
+    """Build ordered fallback chain across all configured zero-card providers."""
+    st = provider_status()
+    out: List[str] = []
+    if preferred_model:
+        try:
+            pref = sanitize_model_id(preferred_model)
+            if pref and (force_all or st.get(_model_provider(pref))):
+                out.append(pref)
+        except ValueError:
+            pass
+    if st["gemini"] or force_all:
+        for m in active_model_list():
+            if m not in out:
+                out.append(m)
+    if st["groq"]:
+        custom_g = os.environ.get("GROQ_AI_MODEL", "").strip()
+        if custom_g:
+            try:
+                cg = sanitize_model_id(custom_g if custom_g.startswith("groq:") else f"groq:{custom_g}")
+                if cg not in out:
+                    out.append(cg)
+            except ValueError:
+                pass
+        for m in _GROQ_FALLBACK_MODELS:
+            if m not in out:
+                out.append(m)
+    if st["openrouter"]:
+        custom_o = os.environ.get("OPENROUTER_AI_MODEL", "").strip()
+        if custom_o:
+            try:
+                co = sanitize_model_id(custom_o if custom_o.startswith("openrouter:") else f"openrouter:{custom_o}")
+                if co not in out:
+                    out.append(co)
+            except ValueError:
+                pass
+        for m in _OPENROUTER_FALLBACK_MODELS:
+            if m not in out:
+                out.append(m)
     return out
 
 
@@ -279,8 +408,9 @@ def reset_rate_limits() -> None:
 
 def reset_model_cache() -> None:
     with _DISCOVER_LOCK:
-        _DISCOVER_CACHE["ts"] = 0.0
-        _DISCOVER_CACHE["models"] = []
+        for cache in (_DISCOVER_CACHE, _GROQ_CACHE, _OR_CACHE):
+            cache["ts"] = 0.0
+            cache["models"] = []
 
 
 def _model_rank(name: str) -> Tuple[int, int, int, int, int]:
@@ -345,46 +475,159 @@ def discover_gemini_models(api_key: str, timeout_s: float = 10.0) -> List[str]:
     return [x["id"] for x in discover_gemini_model_details(api_key, timeout_s=timeout_s)]
 
 
+def discover_groq_model_details(api_key: str, timeout_s: float = 10.0) -> List[Dict[str, str]]:
+    """Query Groq's OpenAI-compatible /models endpoint once per hour."""
+    key = (api_key or "").strip()
+    if not key:
+        return []
+    now = time.monotonic()
+    with _DISCOVER_LOCK:
+        cached = _GROQ_CACHE.get("models") or []
+        if cached and now - float(_GROQ_CACHE["ts"]) < _DISCOVER_TTL_S:
+            return [dict(x) for x in cached]
+    try:
+        req = urllib.request.Request(
+            f"{_GROQ_BASE}/models",
+            headers={"Authorization": f"Bearer {key}", "User-Agent": _HTTP_UA},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            data = json.loads(resp.read(512 * 1024).decode("utf-8", errors="ignore"))
+    except Exception:
+        return []
+    out: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    for item in (data.get("data") if isinstance(data, dict) else []) or []:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid or mid in seen or item.get("active") is False:
+            continue
+        try:
+            clean = sanitize_model_id(f"groq:{mid}")
+        except ValueError:
+            continue
+        seen.add(mid)
+        out.append({"id": clean, "label": _pretty_model_label(clean), "provider": "groq"})
+    out.sort(key=lambda d: (0 if "70b" in d["id"] or "120b" in d["id"] else 1, d["id"]))
+    top = out[:8]
+    if top:
+        with _DISCOVER_LOCK:
+            _GROQ_CACHE["ts"] = now
+            _GROQ_CACHE["models"] = [dict(x) for x in top]
+    return top
+
+
+def discover_openrouter_model_details(api_key: str = "", timeout_s: float = 10.0) -> List[Dict[str, str]]:
+    """Query OpenRouter's /models endpoint strictly filtering to :free text models."""
+    now = time.monotonic()
+    with _DISCOVER_LOCK:
+        cached = _OR_CACHE.get("models") or []
+        if cached and now - float(_OR_CACHE["ts"]) < _DISCOVER_TTL_S:
+            return [dict(x) for x in cached]
+    headers = {"User-Agent": _HTTP_UA}
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    try:
+        req = urllib.request.Request(f"{_OPENROUTER_BASE}/models", headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            data = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="ignore"))
+    except Exception:
+        return []
+    ranked: List[Tuple[int, str, str]] = []
+    seen: set[str] = set()
+    for item in (data.get("data") if isinstance(data, dict) else []) or []:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid.endswith(":free") or mid in seen:
+            continue
+        try:
+            clean = sanitize_model_id(f"openrouter:{mid}")
+        except ValueError:
+            continue
+        sp = item.get("supported_parameters") or []
+        has_tools = 0 if (isinstance(sp, list) and "tools" in sp) else 1
+        name = str(item.get("name") or "").strip()
+        seen.add(mid)
+        ranked.append((has_tools, clean, _pretty_model_label(clean, name)))
+    ranked.sort(key=lambda t: (t[0], t[1]))
+    top = [{"id": cid, "label": lbl, "provider": "openrouter"} for _, cid, lbl in ranked[:8]]
+    if top:
+        with _DISCOVER_LOCK:
+            _OR_CACHE["ts"] = now
+            _OR_CACHE["models"] = [dict(x) for x in top]
+    return top
+
+
 def list_available_models(
     discover_details_fn: Optional[Callable[[str], List[Dict[str, str]]]] = None,
+    discover_groq_fn: Optional[Callable[[str], List[Dict[str, str]]]] = None,
+    discover_openrouter_fn: Optional[Callable[[str], List[Dict[str, str]]]] = None,
 ) -> Dict[str, Any]:
-    """Return selectable chat models for the UI dropdown, merging defaults + live ListModels."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    """Return selectable chat models across all configured zero-card providers."""
+    st = provider_status()
     env_model = os.environ.get("GEMINI_AI_MODEL", "").strip()
-    defaults = active_model_list()
-    details: List[Dict[str, str]] = []
-    if api_key or discover_details_fn is not None:
-        fn = discover_details_fn or discover_gemini_model_details
-        details = fn(api_key) or []
     merged: List[Dict[str, str]] = []
     seen: set[str] = set()
-    by_id = {d["id"]: d.get("label") or _pretty_model_label(d["id"]) for d in details if isinstance(d, dict) and d.get("id")}
-    # Always include active defaults first, followed by live discovered models.
-    for mid in defaults:
-        if mid not in seen:
-            seen.add(mid)
-            merged.append({"id": mid, "label": by_id.get(mid, _pretty_model_label(mid))})
-    for d in details:
-        mid = str(d.get("id") or "") if isinstance(d, dict) else ""
+
+    def _add(mid: str, label: str = "", prov: str = "") -> None:
         if not mid or mid in seen:
-            continue
+            return
         try:
             clean = sanitize_model_id(mid)
         except ValueError:
-            continue
+            return
         seen.add(clean)
-        merged.append({"id": clean, "label": by_id.get(clean, _pretty_model_label(clean))})
+        p = prov or _model_provider(clean)
+        merged.append({"id": clean, "label": label or _pretty_model_label(clean), "provider": p})
+
+    if st["gemini"] or discover_details_fn is not None:
+        g_fn = discover_details_fn or discover_gemini_model_details
+        g_details = g_fn(_provider_key("gemini")) or []
+        g_by_id = {d["id"]: d.get("label") or _pretty_model_label(d["id"]) for d in g_details if isinstance(d, dict) and d.get("id")}
+        for mid in active_model_list():
+            _add(mid, g_by_id.get(mid, _pretty_model_label(mid)), "gemini")
+        for d in g_details:
+            if isinstance(d, dict) and d.get("id"):
+                _add(str(d["id"]), g_by_id.get(str(d["id"]), ""), "gemini")
+    elif not any(st.values()):
+        # No keys configured yet — still show Gemini defaults for preview UI
+        for mid in active_model_list():
+            _add(mid, _pretty_model_label(mid), "gemini")
+
+    if st["groq"] or discover_groq_fn is not None:
+        gr_fn = discover_groq_fn or discover_groq_model_details
+        gr_details = gr_fn(_provider_key("groq")) or []
+        for d in gr_details:
+            if isinstance(d, dict) and d.get("id"):
+                _add(str(d["id"]), str(d.get("label") or ""), "groq")
+        for mid in _GROQ_FALLBACK_MODELS:
+            _add(mid, _pretty_model_label(mid), "groq")
+
+    if st["openrouter"] or discover_openrouter_fn is not None:
+        or_fn = discover_openrouter_fn or discover_openrouter_model_details
+        or_details = or_fn(_provider_key("openrouter")) or []
+        for d in or_details:
+            if isinstance(d, dict) and d.get("id"):
+                _add(str(d["id"]), str(d.get("label") or ""), "openrouter")
+        if not or_details:
+            for mid in _OPENROUTER_FALLBACK_MODELS:
+                _add(mid, _pretty_model_label(mid), "openrouter")
+
+    chain = _provider_model_chain()
     return {
         "ok": True,
-        "configured": bool(api_key),
-        "default_model": defaults[0],
+        "configured": any(st.values()),
+        "providers": st,
+        "default_model": chain[0] if chain else active_model_list()[0],
         "env_model": env_model or None,
-        "models": merged[:14],
+        "models": merged[:24],
     }
 
 
 def _read_http_error_detail(exc: urllib.error.HTTPError) -> str:
-    """Safely extract a short, redacted Google API error message from an HTTPError."""
+    """Safely extract a short, redacted provider error message from an HTTPError."""
     try:
         raw = exc.read(1024)
         if not raw:
@@ -401,6 +644,9 @@ def _read_http_error_detail(exc: urllib.error.HTTPError) -> str:
     except Exception:
         return ""
     txt = re.sub(r"AIza[A-Za-z0-9_-]{10,}", "[redacted]", txt)
+    txt = re.sub(r"gsk_[A-Za-z0-9_-]{8,}", "[redacted]", txt)
+    txt = re.sub(r"sk-or-[A-Za-z0-9_-]{8,}", "[redacted]", txt)
+    txt = re.sub(r"(?i)bearer\s+[A-Za-z0-9._-]+", "Bearer [redacted]", txt)
     txt = re.sub(r"(?i)(?:key|token)=[^&\s\"']+", "[redacted]", txt)
     txt = re.sub(r"\s+", " ", txt).strip()
     return txt[:140]
@@ -970,6 +1216,159 @@ def _stream_gemini_sse(
                 continue
 
 
+def _openai_schema(schema: Any) -> Any:
+    if isinstance(schema, dict):
+        out: Dict[str, Any] = {}
+        for k, v in schema.items():
+            if k == "type" and isinstance(v, str):
+                out[k] = v.lower()
+            else:
+                out[k] = _openai_schema(v)
+        return out
+    if isinstance(schema, list):
+        return [_openai_schema(x) for x in schema]
+    return schema
+
+
+def _openai_tools() -> List[Dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": d["name"],
+                "description": d.get("description", ""),
+                "parameters": _openai_schema(d.get("parameters") or {"type": "OBJECT", "properties": {}}),
+            },
+        }
+        for d in _TOOL_DECLARATIONS
+    ]
+
+
+def _contents_to_openai_messages(contents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    messages: List[Dict[str, Any]] = [{"role": "system", "content": _SYSTEM_INSTRUCTION}]
+    call_seq = 0
+    pending_ids: List[str] = []
+    for item in contents:
+        role = item.get("role")
+        parts = item.get("parts") or []
+        if role == "model":
+            text_buf: List[str] = []
+            tcalls: List[Dict[str, Any]] = []
+            pending_ids = []
+            for p in parts:
+                if "text" in p and p["text"]:
+                    text_buf.append(str(p["text"]))
+                elif "functionCall" in p and isinstance(p["functionCall"], dict):
+                    fc = p["functionCall"]
+                    call_seq += 1
+                    cid = f"call_{call_seq}"
+                    pending_ids.append(cid)
+                    tcalls.append({
+                        "id": cid,
+                        "type": "function",
+                        "function": {
+                            "name": str(fc.get("name") or ""),
+                            "arguments": json.dumps(fc.get("args") or {}),
+                        },
+                    })
+            msg: Dict[str, Any] = {"role": "assistant", "content": "".join(text_buf) or None}
+            if tcalls:
+                msg["tool_calls"] = tcalls
+            messages.append(msg)
+        else:
+            fn_resps = [p["functionResponse"] for p in parts if "functionResponse" in p and isinstance(p["functionResponse"], dict)]
+            if fn_resps:
+                for idx, fr in enumerate(fn_resps):
+                    cid = pending_ids[idx] if idx < len(pending_ids) else f"call_{call_seq + idx + 1}"
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": cid,
+                        "content": json.dumps(fr.get("response") or {}, ensure_ascii=False),
+                    })
+                pending_ids = []
+            else:
+                txt = "".join(str(p.get("text") or "") for p in parts if "text" in p)
+                if txt:
+                    messages.append({"role": "user", "content": txt})
+    return messages
+
+
+def _stream_openai_compat_sse(
+    provider: str,
+    model_id: str,
+    api_key: str,
+    gemini_body: Dict[str, Any],
+    timeout_s: float = 35.0,
+) -> Generator[Dict[str, Any], None, None]:
+    """Stream Groq or OpenRouter OpenAI-compatible SSE normalized into Gemini chunk format."""
+    base = _GROQ_BASE if provider == "groq" else _OPENROUTER_BASE
+    url = f"{base}/chat/completions"
+    payload = {
+        "model": _strip_provider_prefix(model_id),
+        "messages": _contents_to_openai_messages(gemini_body.get("contents") or []),
+        "tools": _openai_tools(),
+        "temperature": 0.3,
+        "max_tokens": 1024,
+        "stream": True,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": _HTTP_UA,
+    }
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "https://venue-hx8-hub.vercel.app"
+        headers["X-Title"] = "Venue HX8 Hub"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    tool_buf: Dict[int, Dict[str, str]] = {}
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="ignore").strip()
+            if not line.startswith("data:"):
+                continue
+            chunk_str = line[5:].strip()
+            if not chunk_str or chunk_str == "[DONE]":
+                break
+            try:
+                chunk = json.loads(chunk_str)
+            except ValueError:
+                continue
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            if isinstance(delta.get("content"), str) and delta["content"]:
+                yield {"candidates": [{"content": {"parts": [{"text": delta["content"]}]}}]}
+            for tc in delta.get("tool_calls") or []:
+                idx = int(tc.get("index") or 0)
+                slot = tool_buf.setdefault(idx, {"name": "", "args": ""})
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] += str(fn["name"])
+                if fn.get("arguments"):
+                    slot["args"] += str(fn["arguments"])
+    if tool_buf:
+        fc_parts: List[Dict[str, Any]] = []
+        for idx in sorted(tool_buf):
+            slot = tool_buf[idx]
+            if not slot["name"]:
+                continue
+            try:
+                parsed_args = json.loads(slot["args"]) if slot["args"].strip() else {}
+            except ValueError:
+                parsed_args = {}
+            if not isinstance(parsed_args, dict):
+                parsed_args = {}
+            fc_parts.append({"functionCall": {"name": slot["name"], "args": parsed_args}})
+        if fc_parts:
+            yield {"candidates": [{"content": {"parts": fc_parts}}]}
+
+
 def stream_chat_events(
     message: str,
     history: List[Dict[str, Any]],
@@ -980,22 +1379,27 @@ def stream_chat_events(
     sse_fn: Optional[Callable[[str, str, Dict[str, Any]], Generator[Dict[str, Any], None, None]]] = None,
     discover_fn: Optional[Callable[[str], List[str]]] = None,
 ) -> Generator[Tuple[str, Dict[str, Any]], None, None]:
-    """Yield (event_name, payload_dict) tuples for SSE or JSON collection."""
+    """Yield (event_name, payload_dict) tuples for SSE or JSON collection across configured providers."""
     t0 = time.monotonic()
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key and sse_fn is None:
-        yield "error", {"code": "unconfigured", "status": 503, "error": "Set GEMINI_API_KEY on the server to enable AI Copilot."}
+    st = provider_status()
+    if not any(st.values()) and sse_fn is None:
+        yield "error", {
+            "code": "unconfigured",
+            "status": 503,
+            "error": "Set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY on the server to enable AI Copilot.",
+        }
         return
 
     privacy = bool((ui_context or {}).get("privacy_mode", False))
     live_ctx = build_live_context(dashboard, ui_context)
     contents = _build_contents(message, history, live_ctx)
-    transport = sse_fn or _stream_gemini_sse
     discover = discover_fn or (discover_gemini_models if sse_fn is None else None)
-    models = list(active_model_list(preferred_model))
+    models = _provider_model_chain(preferred_model, force_all=(sse_fn is not None and not any(st.values())))
+    if not models:
+        models = list(active_model_list(preferred_model))
     model_idx = 0
     tried_discovery = False
-    saw_404 = False
+    saw_gemini_404 = False
     tools_used: List[str] = []
     actions: List[Dict[str, Any]] = []
     full_text_parts: List[str] = []
@@ -1014,8 +1418,16 @@ def stream_chat_events(
 
         while model_idx < len(models):
             cur_model = models[model_idx]
+            cur_prov = _model_provider(cur_model)
+            cur_key = _provider_key(cur_prov)
             try:
-                for chunk in transport(cur_model, api_key, body):
+                if sse_fn is not None:
+                    gen = sse_fn(cur_model, cur_key, body)
+                elif cur_prov == "gemini":
+                    gen = _stream_gemini_sse(cur_model, cur_key, body)
+                else:
+                    gen = _stream_openai_compat_sse(cur_prov, cur_model, cur_key, body)
+                for chunk in gen:
                     cands = chunk.get("candidates") or []
                     if not cands:
                         continue
@@ -1031,27 +1443,29 @@ def stream_chat_events(
                             yield "delta", {"text": part["text"]}
                 break
             except urllib.error.HTTPError as exc:
-                if exc.code == 404:
-                    saw_404 = True
-                if exc.code in (404, 429, 503) and not streamed_any_text:
+                detail = _read_http_error_detail(exc)
+                if cur_prov == "gemini" and exc.code == 404:
+                    saw_gemini_404 = True
+                tool_reject = exc.code == 400 and "tool" in detail.lower()
+                if (exc.code in (404, 429, 503) or tool_reject) and not streamed_any_text:
                     if model_idx + 1 < len(models):
                         model_idx += 1
                         retry_next_model = True
                         continue
-                    if saw_404 and not tried_discovery and discover is not None:
+                    if saw_gemini_404 and not tried_discovery and discover is not None and st.get("gemini"):
                         tried_discovery = True
-                        extra = [m for m in discover(api_key) if m not in models]
+                        extra = [m for m in discover(_provider_key("gemini")) if m not in models]
                         if extra:
                             models.extend(extra)
                             model_idx += 1
                             retry_next_model = True
                             continue
-                detail = _read_http_error_detail(exc)
+                prov_label = {"gemini": "Gemini", "groq": "Groq", "openrouter": "OpenRouter"}.get(cur_prov, "AI")
                 code = "rate_limited" if exc.code == 429 else "upstream_error"
                 msg = (
-                    "Gemini free-tier rate limit reached — wait a minute and retry."
+                    f"{prov_label} free-tier rate limit reached — wait a minute or pick another model."
                     if exc.code == 429
-                    else (f"Gemini API returned HTTP {exc.code}: {detail}" if detail else f"Gemini API returned HTTP {exc.code}.")
+                    else (f"{prov_label} API returned HTTP {exc.code}: {detail}" if detail else f"{prov_label} API returned HTTP {exc.code}.")
                 )
                 yield "error", {"code": code, "status": 429 if exc.code == 429 else 502, "error": msg}
                 return
