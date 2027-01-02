@@ -396,3 +396,32 @@ def test_multi_provider_groq_openrouter_free_guard_and_sse_tools(monkeypatch):
     assert res["model"].startswith("openrouter:")
     assert any(m.startswith("gemini-") for m in seen_chain)
     assert any(m.startswith("groq:") for m in seen_chain)
+
+
+def test_discover_ranks_helium_and_hydrogen_above_preview_flash(monkeypatch):
+    ai.reset_model_cache()
+    models_payload = {
+        "models": [
+            {"name": f"models/gemini-2.5-flash-preview-0{i}", "displayName": f"Flash P{i}", "supportedGenerationMethods": ["generateContent"]}
+            for i in range(1, 10)
+        ] + [
+            {"name": f"models/gemini-3.{i}-flash", "displayName": f"Gemini 3.{i} Flash", "supportedGenerationMethods": ["generateContent"]}
+            for i in range(1, 6)
+        ] + [
+            {"name": "models/gemini-helium", "displayName": "Gemini Helium", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, _n=-1):
+            return json.dumps(models_payload).encode("utf-8")
+
+    monkeypatch.setattr(ai.urllib.request, "urlopen", lambda req, timeout=10.0: _FakeResp())
+    found = [d["id"] for d in ai.discover_gemini_model_details("test-gem-key")]
+    assert "gemini-helium" in found and "gemini-4-hydrogen" in found
+    assert set(found[:2]) == {"gemini-helium", "gemini-4-hydrogen"}
