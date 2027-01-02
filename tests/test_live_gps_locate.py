@@ -221,3 +221,21 @@ def test_probe_live_location_requests_timeout_and_sanitized_exc_type(monkeypatch
     assert "exc_type" not in r2.get_json()["result"]
     ev2 = store2.get_recent_events("gps_locate", limit=1)
     assert ev2 and "Bad Type!" not in ev2[0]["message"]
+
+    # SDK ApiImplSession converts requests.Timeout -> RequestTimeoutError (subclass of APIError, NOT TimeoutError).
+    from hyundai_kia_connect_api.exceptions import RequestTimeoutError
+    c_sdk, api_sdk = _make_client(RequestTimeoutError("Read timed out url=https://secret.example"))
+    res_sdk = c_sdk.probe_live_location()
+    assert res_sdk["ok"] is False and res_sdk["outcome"] == "timeout"
+    assert res_sdk["exc_type"] == "RequestTimeoutError"
+    assert "secret.example" not in res_sdk["error"]
+    assert c_sdk._vm is None and api_sdk.session.get.call_count == 1
+
+    store3, poller3, client3 = _setup_app(monkeypatch, tmp_path / "sdkto.db", enabled=True, batt=85, age_h=0.1)
+    poller3.client.probe_live_location.return_value = res_sdk
+    r3 = client3.post("/api/location/locate", json={"confirmed": True})
+    assert r3.status_code == 504
+    assert r3.get_json()["result"]["exc_type"] == "RequestTimeoutError"
+    assert store3.locate_status()["circuit_remaining_s"] > 0
+    ev3 = store3.get_recent_events("gps_locate", limit=1)
+    assert ev3 and "timeout: RequestTimeoutError" in ev3[0]["message"]

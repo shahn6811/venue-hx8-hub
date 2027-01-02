@@ -26,7 +26,7 @@ except ImportError:
     winreg = None
 
 from hyundai_kia_connect_api import ClimateRequestOptions, VehicleManager, const
-from hyundai_kia_connect_api.exceptions import APIError, AuthenticationError
+from hyundai_kia_connect_api.exceptions import APIError, AuthenticationError, RequestTimeoutError
 
 # Silence noisy library logs that dump raw payloads (including VIN / coordinates).
 logging.getLogger("hyundai_kia_connect_api").setLevel(logging.CRITICAL)
@@ -47,6 +47,23 @@ def _safe_exc_name(exc: BaseException) -> str:
     """Return a sanitized exception class name only (never message, URL, or payload)."""
     name = type(exc).__name__
     return name if _EXC_NAME_RE.match(name) else "Error"
+
+
+_RES_CODE_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")
+
+
+def _safe_res_code(exc: BaseException) -> str:
+    m = _RES_CODE_RE.search(str(exc))
+    return m.group(1) if m else ""
+
+
+class RemoteCommandRejectedError(RuntimeError):
+    """Raised when Hyundai Bluelink rejects a remote command, carrying sanitized metadata only."""
+
+    def __init__(self, message: str, *, exc_type: str = "APIError", res_code: str = "") -> None:
+        super().__init__(message)
+        self.exc_type = exc_type if _EXC_NAME_RE.match(exc_type) else "APIError"
+        self.res_code = res_code if (res_code.isascii() and res_code.isdigit() and 3 <= len(res_code) <= 6) else ""
 
 
 class RemotePinRejectedError(RuntimeError):
@@ -970,6 +987,12 @@ class BluelinkClient:
             except AuthenticationError as exc:
                 self._record_auth_failure()
                 raise RuntimeError("Bluelink authentication failed — command rejected.") from exc
+            except RequestTimeoutError as exc:
+                self._vm = None
+                exc_name = _safe_exc_name(exc)
+                raise TimeoutError(
+                    f"Remote command outcome unknown ({exc_name}). Check vehicle status before retrying."
+                ) from exc
             except APIError as exc:
                 if "429" in str(exc) or "rate" in str(exc).lower():
                     streak, _ = self._load_circuit_state()
@@ -977,7 +1000,14 @@ class BluelinkClient:
                 msg = str(exc)
                 if "pin" in msg.lower():
                     raise RemotePinRejectedError("PIN verification failed. Double-check your Bluelink PIN.") from exc
-                raise RuntimeError("Hyundai Bluelink rejected the remote command.") from exc
+                exc_name = _safe_exc_name(exc)
+                res_code = _safe_res_code(exc)
+                suffix = f" ({exc_name}, code {res_code})" if res_code else f" ({exc_name})"
+                raise RemoteCommandRejectedError(
+                    f"Hyundai Bluelink rejected the remote command{suffix}.",
+                    exc_type=exc_name,
+                    res_code=res_code,
+                ) from exc
             except (ConnectionError, OSError, TimeoutError) as exc:
                 self._vm = None
                 raise TimeoutError("Remote command outcome unknown (connection dropped). Check vehicle status before retrying.") from exc
@@ -1013,13 +1043,13 @@ class BluelinkClient:
                     headers=api._get_authenticated_headers(vm.token, ccs2),
                     timeout=self._timeout(30),
                 )
-            except (TimeoutError, requests.exceptions.Timeout) as exc:
+            except (TimeoutError, requests.exceptions.Timeout, RequestTimeoutError) as exc:
                 self._vm = None
                 exc_name = _safe_exc_name(exc)
                 logger.warning("Live GPS locate timeout (%s)", exc_name)
                 return {"ok": False, "outcome": "timeout", "http_status": None, "res_code": "", "tz_detected": "",
                         "exc_type": exc_name,
-                        "error": f"Live GPS locate timed out ({exc_name}) — NOT auto-retrying."}
+                        "error": f"Hyundai India GET /location timed out ({exc_name}) — paused 15m, NOT auto-retrying."}
             except Exception as exc:
                 if isinstance(exc, (requests.exceptions.ConnectionError, OSError)):
                     self._vm = None

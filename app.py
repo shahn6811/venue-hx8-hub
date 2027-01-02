@@ -3402,7 +3402,7 @@ def api_location_locate():
             store.set_locate_circuit(86400)
         elif outcome == "rate_limited":
             store.set_locate_circuit(1800)
-        elif outcome == "rejected":
+        elif outcome in ("rejected", "timeout"):
             store.set_locate_circuit(900)
 
         if res.get("ok") and res.get("fix"):
@@ -3559,8 +3559,20 @@ def api_remote_command():
         store.record_event("remote_control", "warning", f"{action} outcome unknown (timeout).")
         return jsonify({"error": str(exc), "outcome": "unknown", "remote_status": _get_remote_status()}), 504
     except Exception as exc:
-        store.record_event("remote_control", "warning", f"{action} failed ({type(exc).__name__}).")
-        return jsonify({"error": "Hyundai Bluelink could not complete the command.", "remote_status": _get_remote_status()}), 502
+        raw_et = str(getattr(exc, "exc_type", "") or type(exc).__name__)
+        et = (
+            raw_et
+            if raw_et and len(raw_et) <= 40 and raw_et.isascii()
+            and (raw_et[0].isalpha() or raw_et[0] == "_")
+            and all(ch.isalnum() or ch == "_" for ch in raw_et)
+            else type(exc).__name__
+        )
+        raw_rc = str(getattr(exc, "res_code", "") or "")
+        rc = raw_rc if (raw_rc.isascii() and raw_rc.isdigit() and 3 <= len(raw_rc) <= 6) else ""
+        detail = f"{et}, resCode={rc}" if rc else et
+        store.record_event("remote_control", "warning", f"{action} failed ({detail}).")
+        msg = str(exc) if rc or et != type(exc).__name__ else "Hyundai Bluelink could not complete the command."
+        return jsonify({"error": msg, "remote_status": _get_remote_status()}), 502
 
 
 if __name__ == "__main__":
