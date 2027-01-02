@@ -262,3 +262,51 @@ def test_model_404_discovers_live_models_and_redacts_error_detail(monkeypatch):
     assert st_err == 502
     assert "HTTP 404" in err_body["error"] and "Model not found" in err_body["error"]
     assert "LEAK999" not in err_body["error"] and "AIzaSySecretToken99999" not in err_body["error"]
+
+
+def test_model_picker_endpoint_selection_and_validation(monkeypatch):
+    import pytest
+    ai.reset_model_cache()
+    ai.reset_rate_limits()
+    dash = _sample_dashboard()
+    c = hub_app.app.test_client()
+
+    # Flag OFF -> 403
+    monkeypatch.setattr(hub_app, "get_feature_flags", lambda *_: {"ai_assistant": False})
+    assert c.get("/api/ai/models").status_code == 403
+
+    # Flag ON -> returns defaults + live discovered models (incl. gemini-helium / gemini-4-hydrogen)
+    monkeypatch.setattr(hub_app, "get_feature_flags", lambda *_: {"ai_assistant": True})
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-synthetic")
+    monkeypatch.setattr(
+        ai,
+        "discover_gemini_model_details",
+        lambda key: [
+            {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite"},
+            {"id": "gemini-helium", "label": "Gemini Helium"},
+            {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen"},
+        ],
+    )
+    r = c.get("/api/ai/models")
+    assert r.status_code == 200
+    ids = [m["id"] for m in r.get_json()["models"]]
+    assert "gemini-3.5-flash-lite" in ids and "gemini-helium" in ids and "gemini-4-hydrogen" in ids
+
+    # Malformed or excluded non-chat model rejected with 400 / ValueError
+    assert c.post("/api/ai/chat", json={"message": "hi", "model": "../../evil"}).status_code == 400
+    assert c.post("/api/ai/chat", json={"message": "hi", "model": "gemini-3.8-flash-tts"}).status_code == 400
+    with pytest.raises(ValueError):
+        ai.sanitize_model_id("gemini-3.8-flash-image")
+
+    # Preferred model tried first, then falls back cleanly on 429
+    seen = []
+
+    def prefer_then_429(model, key, body):
+        seen.append(model)
+        if model == "gemini-helium":
+            raise urllib.error.HTTPError("https://invalid", 429, "Too Many Requests", {}, None)
+        yield {"candidates": [{"content": {"parts": [{"text": "Fallback ok."}]}}]}
+
+    st, body = ai.run_chat_json("hi", [], dash, {}, preferred_model="gemini-helium", sse_fn=prefer_then_429)
+    assert st == 200 and body["response"] == "Fallback ok."
+    assert seen[0] == "gemini-helium" and len(seen) >= 2

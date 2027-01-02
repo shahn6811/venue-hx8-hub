@@ -217,10 +217,40 @@ def ai_configured() -> bool:
     return bool(os.environ.get("GEMINI_API_KEY", "").strip())
 
 
-def active_model_list() -> List[str]:
-    custom = os.environ.get("GEMINI_AI_MODEL", "").strip()
+def sanitize_model_id(raw: Any) -> str:
+    """Validate an optional user-selected Gemini model ID. Raises ValueError if malformed."""
+    if raw is None:
+        return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    s = s.split("/", 1)[-1] if s.startswith("models/") else s
+    if not re.fullmatch(r"gemini-[A-Za-z0-9._-]{2,60}", s):
+        raise ValueError("Invalid Gemini model ID.")
+    low = s.lower()
+    if any(tok in low for tok in _EXCLUDED_MODEL_TOKENS):
+        raise ValueError("Selected model does not support text chat.")
+    return s
+
+
+def _pretty_model_label(model_id: str, display_name: str = "") -> str:
+    dn = str(display_name or "").strip()
+    if dn and len(dn) <= 48:
+        return dn
+    return " ".join(part.capitalize() if not part.isdigit() else part for part in model_id.replace("-", " ").split())
+
+
+def active_model_list(preferred_model: Optional[str] = None) -> List[str]:
     out: List[str] = []
-    if custom and re.fullmatch(r"[A-Za-z0-9._-]{3,64}", custom):
+    if preferred_model:
+        try:
+            pref = sanitize_model_id(preferred_model)
+            if pref:
+                out.append(pref)
+        except ValueError:
+            pass
+    custom = os.environ.get("GEMINI_AI_MODEL", "").strip()
+    if custom and re.fullmatch(r"[A-Za-z0-9._-]{3,64}", custom) and custom not in out:
         out.append(custom)
     for m in _FALLBACK_MODELS:
         if m not in out:
@@ -263,15 +293,16 @@ def _model_rank(name: str) -> Tuple[int, int, int, int, int]:
     return (is_flash, is_stable, major, minor, is_lite)
 
 
-def discover_gemini_models(api_key: str, timeout_s: float = 10.0) -> List[str]:
-    """Query Google's ListModels endpoint once per hour when static IDs return 404."""
+def discover_gemini_model_details(api_key: str, timeout_s: float = 10.0) -> List[Dict[str, str]]:
+    """Query Google's ListModels endpoint once per hour for text-chat Gemini models."""
     key = (api_key or "").strip()
     if not key:
         return []
     now = time.monotonic()
     with _DISCOVER_LOCK:
-        if _DISCOVER_CACHE["models"] and now - float(_DISCOVER_CACHE["ts"]) < _DISCOVER_TTL_S:
-            return list(_DISCOVER_CACHE["models"])
+        cached = _DISCOVER_CACHE.get("models") or []
+        if cached and now - float(_DISCOVER_CACHE["ts"]) < _DISCOVER_TTL_S:
+            return [dict(x) if isinstance(x, dict) else {"id": str(x), "label": _pretty_model_label(str(x))} for x in cached]
     try:
         req = urllib.request.Request(
             f"{_GEMINI_BASE}?pageSize=100",
@@ -283,7 +314,8 @@ def discover_gemini_models(api_key: str, timeout_s: float = 10.0) -> List[str]:
     except Exception:
         return []
     items = data.get("models") if isinstance(data, dict) else []
-    candidates: List[str] = []
+    candidates: List[Dict[str, str]] = []
+    seen: set[str] = set()
     for item in items or []:
         if not isinstance(item, dict):
             continue
@@ -292,19 +324,63 @@ def discover_gemini_models(api_key: str, timeout_s: float = 10.0) -> List[str]:
             continue
         raw_name = str(item.get("name") or "").strip()
         short = raw_name.split("/", 1)[-1]
-        if not short.startswith("gemini-") or not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", short):
+        if short in seen or not short.startswith("gemini-") or not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", short):
             continue
         low = short.lower()
         if any(tok in low for tok in _EXCLUDED_MODEL_TOKENS):
             continue
-        candidates.append(short)
-    candidates.sort(key=_model_rank, reverse=True)
-    top = candidates[:5]
+        seen.add(short)
+        candidates.append({"id": short, "label": _pretty_model_label(short, str(item.get("displayName") or ""))})
+    candidates.sort(key=lambda d: _model_rank(d["id"]), reverse=True)
+    top = candidates[:12]
     if top:
         with _DISCOVER_LOCK:
             _DISCOVER_CACHE["ts"] = now
-            _DISCOVER_CACHE["models"] = list(top)
+            _DISCOVER_CACHE["models"] = [dict(x) for x in top]
     return top
+
+
+def discover_gemini_models(api_key: str, timeout_s: float = 10.0) -> List[str]:
+    """Query Google's ListModels endpoint once per hour when static IDs return 404."""
+    return [x["id"] for x in discover_gemini_model_details(api_key, timeout_s=timeout_s)]
+
+
+def list_available_models(
+    discover_details_fn: Optional[Callable[[str], List[Dict[str, str]]]] = None,
+) -> Dict[str, Any]:
+    """Return selectable chat models for the UI dropdown, merging defaults + live ListModels."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    env_model = os.environ.get("GEMINI_AI_MODEL", "").strip()
+    defaults = active_model_list()
+    details: List[Dict[str, str]] = []
+    if api_key or discover_details_fn is not None:
+        fn = discover_details_fn or discover_gemini_model_details
+        details = fn(api_key) or []
+    merged: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    by_id = {d["id"]: d.get("label") or _pretty_model_label(d["id"]) for d in details if isinstance(d, dict) and d.get("id")}
+    # Always include active defaults first, followed by live discovered models.
+    for mid in defaults:
+        if mid not in seen:
+            seen.add(mid)
+            merged.append({"id": mid, "label": by_id.get(mid, _pretty_model_label(mid))})
+    for d in details:
+        mid = str(d.get("id") or "") if isinstance(d, dict) else ""
+        if not mid or mid in seen:
+            continue
+        try:
+            clean = sanitize_model_id(mid)
+        except ValueError:
+            continue
+        seen.add(clean)
+        merged.append({"id": clean, "label": by_id.get(clean, _pretty_model_label(clean))})
+    return {
+        "ok": True,
+        "configured": bool(api_key),
+        "default_model": defaults[0],
+        "env_model": env_model or None,
+        "models": merged[:14],
+    }
 
 
 def _read_http_error_detail(exc: urllib.error.HTTPError) -> str:
@@ -900,6 +976,7 @@ def stream_chat_events(
     dashboard: Dict[str, Any],
     ui_context: Optional[Dict[str, Any]] = None,
     *,
+    preferred_model: Optional[str] = None,
     sse_fn: Optional[Callable[[str, str, Dict[str, Any]], Generator[Dict[str, Any], None, None]]] = None,
     discover_fn: Optional[Callable[[str], List[str]]] = None,
 ) -> Generator[Tuple[str, Dict[str, Any]], None, None]:
@@ -915,7 +992,7 @@ def stream_chat_events(
     contents = _build_contents(message, history, live_ctx)
     transport = sse_fn or _stream_gemini_sse
     discover = discover_fn or (discover_gemini_models if sse_fn is None else None)
-    models = list(active_model_list())
+    models = list(active_model_list(preferred_model))
     model_idx = 0
     tried_discovery = False
     saw_404 = False
@@ -1029,12 +1106,16 @@ def run_chat_json(
     dashboard: Dict[str, Any],
     ui_context: Optional[Dict[str, Any]] = None,
     *,
+    preferred_model: Optional[str] = None,
     sse_fn: Optional[Callable[[str, str, Dict[str, Any]], Generator[Dict[str, Any], None, None]]] = None,
     discover_fn: Optional[Callable[[str], List[str]]] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Non-streaming wrapper returning (http_status, json_body) for mobile clients."""
     final_done: Optional[Dict[str, Any]] = None
-    for ev_name, payload in stream_chat_events(message, history, dashboard, ui_context, sse_fn=sse_fn, discover_fn=discover_fn):
+    for ev_name, payload in stream_chat_events(
+        message, history, dashboard, ui_context,
+        preferred_model=preferred_model, sse_fn=sse_fn, discover_fn=discover_fn,
+    ):
         if ev_name == "error":
             return int(payload.get("status") or 502), payload
         if ev_name == "done":

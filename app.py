@@ -25,7 +25,9 @@ from ai_assistant import (
     ai_configured,
     check_ai_rate_limit,
     compute_proactive_insights,
+    list_available_models,
     run_chat_json,
+    sanitize_model_id,
     stream_chat_events,
 )
 from bluelink_client import BluelinkClient, RemotePinRejectedError
@@ -3615,6 +3617,14 @@ def api_ai_insights():
     })
 
 
+@app.get("/api/ai/models")
+def api_ai_models():
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("ai_assistant"):
+        return jsonify({"error": "AI Copilot is disabled in Feature Flags."}), 403
+    return jsonify(list_available_models())
+
+
 @app.post("/api/ai/chat")
 def api_ai_chat():
     flags = get_feature_flags(store.get_runtime_meta)
@@ -3626,6 +3636,10 @@ def api_ai_chat():
     message = str(body.get("message") or "").strip()
     if not message or len(message) > 2000:
         return jsonify({"error": "Message must be between 1 and 2000 characters."}), 400
+    try:
+        preferred_model = sanitize_model_id(body.get("model"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     history = body.get("history") if isinstance(body.get("history"), list) else []
     if len(history) > 12:
         history = history[-12:]
@@ -3649,11 +3663,11 @@ def api_ai_chat():
     dash = _build_dashboard(limit=150, period=period, vehicle_id=vid, light=True)
 
     if not want_stream:
-        status, payload = run_chat_json(message, history, dash, ui_context)
+        status, payload = run_chat_json(message, history, dash, ui_context, preferred_model=preferred_model or None)
         return jsonify(payload), status
 
     def _sse_gen():
-        for ev_name, payload in stream_chat_events(message, history, dash, ui_context):
+        for ev_name, payload in stream_chat_events(message, history, dash, ui_context, preferred_model=preferred_model or None):
             yield f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
     return Response(
