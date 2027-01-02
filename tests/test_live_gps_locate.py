@@ -169,3 +169,55 @@ def test_probe_live_location_client_parses_single_get(monkeypatch):
     assert out["ok"] is True and out["tz_detected"] == "utc"
     assert api.session.get.call_count == 1
     assert api.session.get.call_args.args[0].endswith("/vehicles/v1/location")
+
+
+def test_probe_live_location_requests_timeout_and_sanitized_exc_type(monkeypatch, tmp_path):
+    import requests
+
+    def _make_client(exc):
+        client = bc.BluelinkClient()
+        api = Mock()
+        api.SPA_API_URL = "https://synthetic.invalid/api/v1/spa/"
+        api._get_authenticated_headers.return_value = {}
+        api.session.get.side_effect = exc
+        vm = Mock()
+        vm.vehicles = {"v1": SimpleNamespace(id="v1", ccu_ccs2_protocol_support=1)}
+        vm.api = api
+        vm.token = object()
+        client._vm = vm
+        monkeypatch.setattr(client, "_ensure_vm", lambda: vm)
+        monkeypatch.setattr(client, "_check_circuit_breaker", lambda: None)
+        return client, api
+
+    # requests.exceptions.ReadTimeout is NOT a TimeoutError subclass — must still classify as timeout (504).
+    c_to, api_to = _make_client(requests.exceptions.ReadTimeout("https://secret.example/vin-123"))
+    res_to = c_to.probe_live_location()
+    assert res_to["ok"] is False and res_to["outcome"] == "timeout"
+    assert res_to["exc_type"] == "ReadTimeout"
+    assert "secret.example" not in res_to["error"] and "vin-123" not in res_to["error"]
+    assert c_to._vm is None and api_to.session.get.call_count == 1
+
+    # ConnectionError stays transport_error, clears stale session, and leaks only class name.
+    c_ce, api_ce = _make_client(requests.exceptions.ConnectionError("VIN=SECRET_999"))
+    res_ce = c_ce.probe_live_location()
+    assert res_ce["ok"] is False and res_ce["outcome"] == "transport_error"
+    assert res_ce["exc_type"] == "ConnectionError"
+    assert "SECRET_999" not in res_ce["error"]
+    assert c_ce._vm is None and api_ce.session.get.call_count == 1
+
+    # API route maps ReadTimeout -> 504 and ConnectionError -> 502 with sanitized event log & unsafe exc_type stripped.
+    store1, poller1, client1 = _setup_app(monkeypatch, tmp_path / "to.db", enabled=True, batt=85, age_h=0.1)
+    poller1.client.probe_live_location.return_value = res_to
+    r1 = client1.post("/api/location/locate", json={"confirmed": True})
+    assert r1.status_code == 504
+    assert r1.get_json()["result"]["exc_type"] == "ReadTimeout"
+    ev1 = store1.get_recent_events("gps_locate", limit=1)
+    assert ev1 and "timeout: ReadTimeout" in ev1[0]["message"]
+
+    store2, poller2, client2 = _setup_app(monkeypatch, tmp_path / "ce.db", enabled=True, batt=85, age_h=0.1)
+    poller2.client.probe_live_location.return_value = {**res_ce, "exc_type": "Bad Type!"}
+    r2 = client2.post("/api/location/locate", json={"confirmed": True})
+    assert r2.status_code == 502
+    assert "exc_type" not in r2.get_json()["result"]
+    ev2 = store2.get_recent_events("gps_locate", limit=1)
+    assert ev2 and "Bad Type!" not in ev2[0]["message"]
