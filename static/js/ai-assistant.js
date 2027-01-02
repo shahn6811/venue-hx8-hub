@@ -601,6 +601,7 @@ export function initAiAssistant(deps) {
   });
 
   $("openAiDrawerBtn")?.addEventListener("click", openAiDrawer);
+  $("aiFabBtn")?.addEventListener("click", openAiDrawer);
   $("closeAiDrawerBtn")?.addEventListener("click", closeAiDrawer);
   $("aiDrawerBackdrop")?.addEventListener("click", (e) => {
     if (e.target === $("aiDrawerBackdrop")) closeAiDrawer();
