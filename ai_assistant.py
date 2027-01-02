@@ -19,11 +19,19 @@ import urllib.request
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 _GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-_DEFAULT_MODEL = "gemini-2.5-flash"
-_FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
+_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+_FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest")
 _MAX_TOOL_ROUNDS = 4
 _MAX_HISTORY_TURNS = 10
 _MAX_MSG_CHARS = 2000
+
+_DISCOVER_LOCK = threading.Lock()
+_DISCOVER_CACHE: Dict[str, Any] = {"ts": 0.0, "models": []}
+_DISCOVER_TTL_S = 3600.0
+_EXCLUDED_MODEL_TOKENS = (
+    "-tts", "-image", "-audio", "-live", "-embedding", "-omni",
+    "-transcribe", "-vision", "aqa", "imagen", "veo", "learnlm",
+)
 
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: Dict[str, List[float]] = {}
@@ -237,6 +245,89 @@ def check_ai_rate_limit(key: str, max_calls: int = 20, window_s: int = 60) -> Tu
 def reset_rate_limits() -> None:
     with _RATE_LOCK:
         _RATE_BUCKETS.clear()
+
+
+def reset_model_cache() -> None:
+    with _DISCOVER_LOCK:
+        _DISCOVER_CACHE["ts"] = 0.0
+        _DISCOVER_CACHE["models"] = []
+
+
+def _model_rank(name: str) -> Tuple[int, int, int, int, int]:
+    is_flash = 1 if "flash" in name else 0
+    is_stable = 0 if ("preview" in name or "exp" in name) else 1
+    is_lite = 1 if "lite" in name else 0
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", name)
+    major = int(m.group(1)) if m else 0
+    minor = int(m.group(2)) if (m and m.group(2)) else 0
+    return (is_flash, is_stable, major, minor, is_lite)
+
+
+def discover_gemini_models(api_key: str, timeout_s: float = 10.0) -> List[str]:
+    """Query Google's ListModels endpoint once per hour when static IDs return 404."""
+    key = (api_key or "").strip()
+    if not key:
+        return []
+    now = time.monotonic()
+    with _DISCOVER_LOCK:
+        if _DISCOVER_CACHE["models"] and now - float(_DISCOVER_CACHE["ts"]) < _DISCOVER_TTL_S:
+            return list(_DISCOVER_CACHE["models"])
+    try:
+        req = urllib.request.Request(
+            f"{_GEMINI_BASE}?pageSize=100",
+            headers={"x-goog-api-key": key},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            data = json.loads(resp.read(512 * 1024).decode("utf-8", errors="ignore"))
+    except Exception:
+        return []
+    items = data.get("models") if isinstance(data, dict) else []
+    candidates: List[str] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        methods = item.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        raw_name = str(item.get("name") or "").strip()
+        short = raw_name.split("/", 1)[-1]
+        if not short.startswith("gemini-") or not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", short):
+            continue
+        low = short.lower()
+        if any(tok in low for tok in _EXCLUDED_MODEL_TOKENS):
+            continue
+        candidates.append(short)
+    candidates.sort(key=_model_rank, reverse=True)
+    top = candidates[:5]
+    if top:
+        with _DISCOVER_LOCK:
+            _DISCOVER_CACHE["ts"] = now
+            _DISCOVER_CACHE["models"] = list(top)
+    return top
+
+
+def _read_http_error_detail(exc: urllib.error.HTTPError) -> str:
+    """Safely extract a short, redacted Google API error message from an HTTPError."""
+    try:
+        raw = exc.read(1024)
+        if not raw:
+            return ""
+        txt = raw.decode("utf-8", errors="ignore").strip()
+        try:
+            obj = json.loads(txt)
+            if isinstance(obj, dict):
+                err = obj.get("error")
+                if isinstance(err, dict) and err.get("message"):
+                    txt = str(err["message"])
+        except ValueError:
+            pass
+    except Exception:
+        return ""
+    txt = re.sub(r"AIza[A-Za-z0-9_-]{10,}", "[redacted]", txt)
+    txt = re.sub(r"(?i)(?:key|token)=[^&\s\"']+", "[redacted]", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:140]
 
 
 def _scrub_text(val: Any, privacy_mode: bool = False, max_len: int = 160) -> str:
@@ -810,6 +901,7 @@ def stream_chat_events(
     ui_context: Optional[Dict[str, Any]] = None,
     *,
     sse_fn: Optional[Callable[[str, str, Dict[str, Any]], Generator[Dict[str, Any], None, None]]] = None,
+    discover_fn: Optional[Callable[[str], List[str]]] = None,
 ) -> Generator[Tuple[str, Dict[str, Any]], None, None]:
     """Yield (event_name, payload_dict) tuples for SSE or JSON collection."""
     t0 = time.monotonic()
@@ -822,8 +914,11 @@ def stream_chat_events(
     live_ctx = build_live_context(dashboard, ui_context)
     contents = _build_contents(message, history, live_ctx)
     transport = sse_fn or _stream_gemini_sse
-    models = active_model_list()
+    discover = discover_fn or (discover_gemini_models if sse_fn is None else None)
+    models = list(active_model_list())
     model_idx = 0
+    tried_discovery = False
+    saw_404 = False
     tools_used: List[str] = []
     actions: List[Dict[str, Any]] = []
     full_text_parts: List[str] = []
@@ -859,15 +954,27 @@ def stream_chat_events(
                             yield "delta", {"text": part["text"]}
                 break
             except urllib.error.HTTPError as exc:
-                if exc.code in (404, 429, 503) and not streamed_any_text and model_idx + 1 < len(models):
-                    model_idx += 1
-                    retry_next_model = True
-                    continue
+                if exc.code == 404:
+                    saw_404 = True
+                if exc.code in (404, 429, 503) and not streamed_any_text:
+                    if model_idx + 1 < len(models):
+                        model_idx += 1
+                        retry_next_model = True
+                        continue
+                    if saw_404 and not tried_discovery and discover is not None:
+                        tried_discovery = True
+                        extra = [m for m in discover(api_key) if m not in models]
+                        if extra:
+                            models.extend(extra)
+                            model_idx += 1
+                            retry_next_model = True
+                            continue
+                detail = _read_http_error_detail(exc)
                 code = "rate_limited" if exc.code == 429 else "upstream_error"
                 msg = (
                     "Gemini free-tier rate limit reached — wait a minute and retry."
                     if exc.code == 429
-                    else f"Gemini API returned HTTP {exc.code}."
+                    else (f"Gemini API returned HTTP {exc.code}: {detail}" if detail else f"Gemini API returned HTTP {exc.code}.")
                 )
                 yield "error", {"code": code, "status": 429 if exc.code == 429 else 502, "error": msg}
                 return
@@ -923,10 +1030,11 @@ def run_chat_json(
     ui_context: Optional[Dict[str, Any]] = None,
     *,
     sse_fn: Optional[Callable[[str, str, Dict[str, Any]], Generator[Dict[str, Any], None, None]]] = None,
+    discover_fn: Optional[Callable[[str], List[str]]] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Non-streaming wrapper returning (http_status, json_body) for mobile clients."""
     final_done: Optional[Dict[str, Any]] = None
-    for ev_name, payload in stream_chat_events(message, history, dashboard, ui_context, sse_fn=sse_fn):
+    for ev_name, payload in stream_chat_events(message, history, dashboard, ui_context, sse_fn=sse_fn, discover_fn=discover_fn):
         if ev_name == "error":
             return int(payload.get("status") or 502), payload
         if ev_name == "done":
