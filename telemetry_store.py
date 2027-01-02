@@ -1015,7 +1015,7 @@ class TelemetryStore:
         if dust is not None and dust >= int(settings["high_dust_alert"]):
             if not prev or (prev.get("fine_dust_pm") or 0) < int(settings["high_dust_alert"]):
                 dust_lvl = curr.get("fine_dust_level")
-                dust_lvl_txt = f" (level {dust_lvl})" if dust_lvl is not None else ""
+                dust_lvl_txt = f" (level {dust_lvl})" if (dust_lvl is not None and dust_lvl > 0) else ""
                 self._log_event(
                     conn, vt, "high_fine_dust",
                     f"Elevated cabin fine dust detected: {dust}{dust_lvl_txt}.",
@@ -1454,7 +1454,18 @@ class TelemetryStore:
                         if status == "recovered" and dist_i >= 2.0 and ptrip["gps_dist_km"] > dist_i * 1.45:
                             continue
                     else:
-                        if ov_s < 60.0 and ov_s < p_span_s * 0.4:
+                        # Require meaningful phone GPS overlap and distance coverage so short post-park
+                        # GPS tails never overwrite a valid Bluelink odometer drive's duration/speed.
+                        if ov_s < 30.0 or ptrip["dur_min"] < 0.5:
+                            continue
+                        if dist_i >= 1.0 and ptrip["gps_dist_km"] < 0.2:
+                            continue
+                        if dist_i >= 2.0 and (
+                            ptrip["dur_min"] < 1.0
+                            or ov_s < 60.0
+                            or ptrip["gps_dist_km"] < dist_i * 0.45
+                            or ptrip["gps_dist_km"] > dist_i * 1.60
+                        ):
                             continue
                     candidates.append((ov_s, idx, ptrip))
             candidates.sort(key=lambda x: x[0], reverse=True)
@@ -2081,7 +2092,7 @@ class TelemetryStore:
             ]
             expire_active(jd, float(self._get_meta(conn, "setting:journey_gap_min", DEFAULT_SETTINGS["journey_gap_min"])))
             jd["points"] = pts if jd["quality"] not in ("sparse", "recovered") else []
-            jd["route_kind"] = "recorded" if jd["points"] else "none"
+            jd["route_kind"] = "recorded" if len(jd["points"]) >= 2 else ("endpoints" if jd["points"] else "none")
             jd["endpoints"] = [{"lat": s["lat"], "lon": s["lon"], "location_time": s.get("location_time"),
                                 "source": "snapshot"} for s in (snaps[:1] + snaps[-1:])
                                if s.get("lat") is not None and s.get("lon") is not None]
@@ -2200,7 +2211,7 @@ class TelemetryStore:
             dust = latest.get("fine_dust_pm")
             if dust is not None and dust >= int(settings["high_dust_alert"]):
                 dust_lvl = latest.get("fine_dust_level")
-                dust_lvl_txt = f" (level {dust_lvl})" if dust_lvl is not None else ""
+                dust_lvl_txt = f" (level {dust_lvl})" if (dust_lvl is not None and dust_lvl > 0) else ""
                 alerts.append({"level": "warning", "title": "High Cabin Fine Dust", "detail": f"PM reading {dust}{dust_lvl_txt}. Consider closing windows / enabling air purifier."})
 
         # Maintenance status
