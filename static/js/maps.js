@@ -255,8 +255,13 @@ export function renderOverviewMap(points, opts = {}) {
   const source = last.point_source === "phone" ? "Phone" : last.point_source === "vehicle" ? "Vehicle" : "GPS";
   const lastMs = parseIstMs(last.location_time);
   const isStale = !Number.isFinite(lastMs) || Date.now() - lastMs > 1800000;
-  if (key === "overview" && metaEl) {
-    metaEl.textContent = `${source} · ${relativeAge(last.location_time)}${isStale ? " · stale" : ""}`;
+  if (key === "overview") {
+    if (metaEl) metaEl.textContent = `${source} · ${relativeAge(last.location_time)}${isStale ? " · stale" : ""}`;
+    const legDot = document.querySelector(".overview-map-legend .leg-latest");
+    if (legDot) {
+      legDot.classList.toggle("is-stale", isStale);
+      if (legDot.nextSibling) legDot.nextSibling.textContent = isStale ? "Latest fix (stale)" : "Latest fix";
+    }
   }
   if (key === "overview" && sig === lastOverviewSig) return;
   if (key === "overview") lastOverviewSig = sig;
