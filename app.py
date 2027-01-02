@@ -777,7 +777,7 @@ def _offline_scope():
         return f"{row[0]}.{_get_token_epoch()}"
 
 
-def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None, light: bool = False):
+def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | None = None, light: bool = False, yir_year: str | None = None):
     # Read active vehicle tank capacity with a single lightweight query before computing payloads.
     with store._lock, store._connect() as _vc:
         primary = _vc.execute("SELECT id, tank_capacity_l FROM vehicles ORDER BY id ASC LIMIT 1").fetchone()
@@ -799,6 +799,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
         period=period, vehicle_id=vehicle_id,
         latest_odo_km=latest_odo if primary and primary["id"] == vehicle_id else None,
         latest_odo_time=(payload.get("latest") or {}).get("vehicle_time"),
+        yir_year=yir_year,
     )
     payload["active_vehicle_id"] = vehicle_id
     payload["active_period"] = period
@@ -1299,7 +1300,9 @@ def api_dashboard():
     period = request.args.get("period", "all")
     vid_raw = request.args.get("vehicle_id") or ""
     vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
-    dashboard = _build_dashboard(limit=limit, period=period, vehicle_id=vid)
+    yir_raw = str(request.args.get("yir_year") or "").strip()
+    yir_year = yir_raw if (yir_raw.isascii() and yir_raw.isdigit() and len(yir_raw) == 4) else None
+    dashboard = _build_dashboard(limit=limit, period=period, vehicle_id=vid, yir_year=yir_year)
     if vid is not None and not any(v["id"] == vid for v in dashboard["fuelio"]["vehicles"]):
         return jsonify(error="Vehicle unavailable. Select a listed vehicle."), 404
     return jsonify(dashboard)

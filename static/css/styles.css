@@ -2564,7 +2564,7 @@ html:not([data-theme="light"]) .leaflet-bar a:hover {
   #tab-smart .subtab-btn,
   #rpSwapBtn,
   #calcUseAvgBtn { display: inline-flex; align-items: center; justify-content: center; }
-  .sm-plan-strip { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+  .sm-plan-strip { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px; padding-right: 68px; }
   .sm-plan-strip::-webkit-scrollbar { display: none; }
   .sm-plan-pill { flex-shrink: 0; }
 }
@@ -3226,6 +3226,14 @@ html:not([data-theme="light"]) .leaflet-bar a:hover {
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 /* Responsive Breakpoints */
+@media (max-width: 1200px) {
+  .cmd-bar { gap: 8px; padding: 10px 14px; overflow-x: clip; }
+  .cmd-left { flex: 1 1 0%; gap: 7px; min-width: 0; }
+  #headerVehicleTitle { max-width: 140px; }
+  .vehicle-select { max-width: 128px; }
+  #activityBadge { flex-shrink: 1; min-width: 0; max-width: 136px; }
+  #activityText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 @media (max-width: 1120px) {
   .side-nav:not(.expanded) { width: var(--sidebar-w-collapsed); }
   .side-nav:not(.expanded) .sidebar-brand-row { flex-direction: column; align-items: center; gap: 8px; padding-left: 0; padding-right: 0; }
@@ -3794,7 +3802,7 @@ dialog.shell-dialog .btn { min-height: 40px; }
 
 @media (max-width: 767px) {
   #tab-journeys :is(.trip-filter-chip, .subtab-btn, .btn-sm, #tripSearchInput, #playStepPrevBtn, #playStepNextBtn, #playSpeedSelect, #journeyLabelInput, #cmpTripA, #cmpTripB, #runCompareBtn) { min-height: 44px; min-width: 44px; }
-  #tab-journeys .trip-filter-row { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
+  #tab-journeys .trip-filter-row { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; padding-right: 68px; }
   #tab-journeys .trip-filter-row::-webkit-scrollbar { display: none; }
   #tab-journeys .trip-filter-chip { flex-shrink: 0; }
   #tab-journeys .trip-search-box .kbd-hint { display: none; }
@@ -3937,7 +3945,7 @@ dialog.shell-dialog .btn { min-height: 40px; }
   .trip-gap-summary { min-height: 44px; }
   #tab-journeys .trip-card-shell:has(.trip-log-gap-btn) .trip-meta-row { padding-right: 102px !important; }
   #tab-stations .st-poi-row,
-  #tab-stations #stBrandFilterRow { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
+  #tab-stations #stBrandFilterRow { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; padding-right: 68px; }
   #tab-stations .st-poi-row::-webkit-scrollbar,
   #tab-stations #stBrandFilterRow::-webkit-scrollbar { display: none; }
   #tab-stations .trip-filter-chip { flex-shrink: 0; min-height: 44px; min-width: 44px; }
