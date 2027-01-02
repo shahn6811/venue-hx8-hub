@@ -3785,7 +3785,7 @@ dialog.shell-dialog .btn { min-height: 40px; }
 }
 .ai-drawer-backdrop.hidden { display: none !important; }
 .ai-drawer {
-  width: min(440px, 100vw);
+  width: min(480px, 100vw);
   height: 100dvh;
   background: var(--surface);
   border-left: 1px solid var(--border-strong);
@@ -3797,13 +3797,15 @@ dialog.shell-dialog .btn { min-height: 40px; }
 .ai-drawer.is-wide { width: min(720px, 100vw); }
 .ai-drawer-head {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-glass);
 }
+#aiDrawerTitle { white-space: nowrap; }
 .ai-ctx-badge, .ai-priv-badge {
   font-size: 10px;
   font-weight: 600;

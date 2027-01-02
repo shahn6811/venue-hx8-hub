@@ -183,7 +183,7 @@ def test_receipt_ocr_flag_validation_and_gemini_header(tmp_path, monkeypatch):
     assert r_ok.status_code == 200
     j = r_ok.get_json()
     assert j["auto_saved"] is False
-    assert j["source"] == "gemini-2.5-flash"
+    assert j["source"] == "gemini-3.5-flash-lite"
     assert j["parsed"]["price_per_l"] == round(2500.0 / 24.51, 2)
     assert "test-gem-key-xyz" not in captured["url"]
     assert captured["hdrs"].get("x-goog-api-key") == "test-gem-key-xyz"

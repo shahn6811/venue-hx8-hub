@@ -20,9 +20,11 @@ import math
 import os
 import re
 from typing import Any, Dict, List, Optional
+import urllib.error
 import urllib.parse
 import urllib.request
 
+from ai_assistant import active_model_list, discover_gemini_models
 from time_utils import IST, parse_dt
 
 _BRAND_PATTERNS = [
@@ -186,8 +188,9 @@ def _opt_float(val: Any, lo: float, hi: float) -> Optional[float]:
 
 def ocr_receipt_image(image_bytes: bytes, mime_type: str = "image/jpeg") -> Dict[str, Any]:
     """
-    Extract fuel bill fields from a photo using optional GEMINI_API_KEY (gemini-2.5-flash)
-    or OCR_SPACE_API_KEY fallback. Pure stdlib urllib, zero new pip deps. Never auto-saves.
+    Extract fuel bill fields from a photo using optional GEMINI_API_KEY (current Flash
+    models with automatic ListModels discovery on 404) or OCR_SPACE_API_KEY fallback.
+    Pure stdlib urllib, zero new pip deps. Never auto-saves.
     """
     if not image_bytes or len(image_bytes) > 5 * 1024 * 1024:
         return {"ok": False, "error": "Upload an image under 5 MB.", "status_code": 400}
@@ -212,41 +215,59 @@ def ocr_receipt_image(image_bytes: bytes, mime_type: str = "image/jpeg") -> Dict
             }],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
         }
-        try:
-            req = urllib.request.Request(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=20.0) as resp:
-                raw = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
-            text = raw["candidates"][0]["content"]["parts"][0]["text"]
-            parsed_raw = json.loads(text)
-            if not isinstance(parsed_raw, dict):
-                raise ValueError("Non-object JSON from OCR model")
-            parsed = {
-                "cost_inr": _opt_float(parsed_raw.get("cost_inr"), 1.0, 200000.0),
-                "liters_actual": _opt_float(parsed_raw.get("liters_actual"), 0.5, 150.0),
-                "price_per_l": _opt_float(parsed_raw.get("price_per_l"), 30.0, 250.0),
-                "odometer_km": _opt_float(parsed_raw.get("odometer_km"), 0.0, 2000000.0),
-                "station": (str(parsed_raw.get("station")).strip()[:80] or None) if parsed_raw.get("station") else None,
-                "fuel_type": (str(parsed_raw.get("fuel_type")).strip()[:30] or None) if parsed_raw.get("fuel_type") else None,
-                "event_time": (str(parsed_raw.get("event_time")).strip()[:19] or None) if parsed_raw.get("event_time") else None,
-            }
-            if parsed["cost_inr"] and parsed["liters_actual"] and not parsed["price_per_l"]:
-                parsed["price_per_l"] = round(parsed["cost_inr"] / parsed["liters_actual"], 2)
-            hits = sum(1 for v in parsed.values() if v is not None)
-            return {
-                "ok": True,
-                "parsed": parsed,
-                "fields_found": hits,
-                "confidence": "high" if (parsed["cost_inr"] and parsed["liters_actual"]) else ("medium" if parsed["cost_inr"] else "low"),
-                "source": "gemini-2.5-flash",
-                "auto_saved": False,
-            }
-        except Exception:
-            pass
+        models = list(active_model_list())
+        tried_discovery = False
+        idx = 0
+        while idx < len(models):
+            model = models[idx]
+            try:
+                req = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=20.0) as resp:
+                    raw = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
+                text = raw["candidates"][0]["content"]["parts"][0]["text"]
+                parsed_raw = json.loads(text)
+                if not isinstance(parsed_raw, dict):
+                    raise ValueError("Non-object JSON from OCR model")
+                parsed = {
+                    "cost_inr": _opt_float(parsed_raw.get("cost_inr"), 1.0, 200000.0),
+                    "liters_actual": _opt_float(parsed_raw.get("liters_actual"), 0.5, 150.0),
+                    "price_per_l": _opt_float(parsed_raw.get("price_per_l"), 30.0, 250.0),
+                    "odometer_km": _opt_float(parsed_raw.get("odometer_km"), 0.0, 2000000.0),
+                    "station": (str(parsed_raw.get("station")).strip()[:80] or None) if parsed_raw.get("station") else None,
+                    "fuel_type": (str(parsed_raw.get("fuel_type")).strip()[:30] or None) if parsed_raw.get("fuel_type") else None,
+                    "event_time": (str(parsed_raw.get("event_time")).strip()[:19] or None) if parsed_raw.get("event_time") else None,
+                }
+                if parsed["cost_inr"] and parsed["liters_actual"] and not parsed["price_per_l"]:
+                    parsed["price_per_l"] = round(parsed["cost_inr"] / parsed["liters_actual"], 2)
+                hits = sum(1 for v in parsed.values() if v is not None)
+                return {
+                    "ok": True,
+                    "parsed": parsed,
+                    "fields_found": hits,
+                    "confidence": "high" if (parsed["cost_inr"] and parsed["liters_actual"]) else ("medium" if parsed["cost_inr"] else "low"),
+                    "source": model,
+                    "auto_saved": False,
+                }
+            except urllib.error.HTTPError as exc:
+                if exc.code in (404, 429, 503):
+                    if idx + 1 < len(models):
+                        idx += 1
+                        continue
+                    if exc.code == 404 and not tried_discovery:
+                        tried_discovery = True
+                        extra = [m for m in discover_gemini_models(gemini_key) if m not in models]
+                        if extra:
+                            models.extend(extra)
+                            idx += 1
+                            continue
+                break
+            except Exception:
+                break
 
     ocr_key = os.environ.get("OCR_SPACE_API_KEY", "").strip()
     if ocr_key:

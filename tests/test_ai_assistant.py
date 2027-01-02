@@ -210,7 +210,7 @@ def test_ai_api_endpoints_flag_unconfigured_ratelimit_and_sse(monkeypatch):
 
     # 3. Configured -> JSON mode + SSE mode work cleanly
     monkeypatch.setenv("GEMINI_API_KEY", "synthetic-test-key")
-    fake_stream = lambda *a, **kw: iter([("delta", {"text": "Hi "}), ("delta", {"text": "owner!"}), ("done", {"ok": True, "response": "Hi owner!", "actions": [], "tools_used": [], "model": "gemini-2.5-flash", "elapsed_s": 0.2})])
+    fake_stream = lambda *a, **kw: iter([("delta", {"text": "Hi "}), ("delta", {"text": "owner!"}), ("done", {"ok": True, "response": "Hi owner!", "actions": [], "tools_used": [], "model": "gemini-3.5-flash-lite", "elapsed_s": 0.2})])
     monkeypatch.setattr(ai, "stream_chat_events", fake_stream)
     monkeypatch.setattr(hub_app, "stream_chat_events", fake_stream)
     r_json = c.post("/api/ai/chat", json={"message": "status?", "stream": False})
@@ -226,3 +226,39 @@ def test_ai_api_endpoints_flag_unconfigured_ratelimit_and_sse(monkeypatch):
     monkeypatch.setattr(ai, "check_ai_rate_limit", lambda *a, **kw: (False, 45))
     monkeypatch.setattr(hub_app, "check_ai_rate_limit", lambda *a, **kw: (False, 45))
     assert c.post("/api/ai/chat", json={"message": "spam"}).status_code == 429
+
+
+def test_model_404_discovers_live_models_and_redacts_error_detail(monkeypatch):
+    import io
+    ai.reset_model_cache()
+    dash = _sample_dashboard()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-synthetic")
+    seen = []
+
+    def all_404_then_discovered(model, key, body):
+        seen.append(model)
+        if model != "gemini-next-flash":
+            payload = json.dumps({"error": {"message": "Model retired key=SECRET123 AIzaFakeKeyValue123456"}}).encode("utf-8")
+            raise urllib.error.HTTPError("https://invalid", 404, "Not Found", {}, io.BytesIO(payload))
+        yield {"candidates": [{"content": {"parts": [{"text": "Recovered via discovery."}]}}]}
+
+    status, body = ai.run_chat_json(
+        "hello",
+        [],
+        dash,
+        {},
+        sse_fn=all_404_then_discovered,
+        discover_fn=lambda key: ["gemini-next-flash"],
+    )
+    assert status == 200 and body["response"] == "Recovered via discovery."
+    assert body["model"] == "gemini-next-flash"
+    assert "gemini-next-flash" in seen
+
+    def always_404(model, key, body):
+        payload = json.dumps({"error": {"message": "Model not found key=LEAK999 AIzaSySecretToken99999"}}).encode("utf-8")
+        raise urllib.error.HTTPError("https://invalid", 404, "Not Found", {}, io.BytesIO(payload))
+
+    st_err, err_body = ai.run_chat_json("hello", [], dash, {}, sse_fn=always_404, discover_fn=lambda key: [])
+    assert st_err == 502
+    assert "HTTP 404" in err_body["error"] and "Model not found" in err_body["error"]
+    assert "LEAK999" not in err_body["error"] and "AIzaSySecretToken99999" not in err_body["error"]
