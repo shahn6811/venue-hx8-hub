@@ -493,6 +493,7 @@ export function renderFeaturesPanel(data, onApplyDashboard, showToast) {
       air_quality_compare: ["Zero-key Ready", "badge-ok"],
       enhanced_routing: intStat.ors ? ["ORS Free Ready", "badge-ok"] : ["OSRM Zero-Key", "badge-ok"],
       receipt_ocr: intStat.gemini_ocr ? ["Gemini Ready", "badge-ok"] : intStat.ocr_space ? ["OCR.space Ready", "badge-ok"] : ["Needs API Key", "badge-warn"],
+      ai_assistant: intStat.gemini_ai ? ["Gemini Ready", "badge-ok"] : ["Needs API Key", "badge-warn"],
       expo_push_alerts: intStat.expo_push_tokens ? ["Device Registered", "badge-ok"] : ["Zero-key Relay", "badge-ok"],
       sentry_telemetry: (intStat.sentry_dsn && intStat.sentry_sdk) ? ["Sentry Ready", "badge-ok"] : ["Needs DSN/SDK", "badge-warn"],
     };

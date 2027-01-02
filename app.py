@@ -17,9 +17,17 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlparse
 import uuid
 
-from flask import g, Flask, Response, after_this_request, jsonify, redirect, render_template, request, send_file, send_from_directory, session
+from flask import g, Flask, Response, after_this_request, jsonify, redirect, render_template, request, send_file, send_from_directory, session, stream_with_context
 from werkzeug.utils import secure_filename
 
+from ai_assistant import (
+    active_model_list,
+    ai_configured,
+    check_ai_rate_limit,
+    compute_proactive_insights,
+    run_chat_json,
+    stream_chat_events,
+)
 from bluelink_client import BluelinkClient, RemotePinRejectedError
 from config import (
     APP_NAME,
@@ -182,6 +190,7 @@ def _get_integration_status() -> dict[str, bool]:
         "locationiq": bool(os.environ.get("LOCATIONIQ_API_KEY", "").strip()),
         "ors": bool(os.environ.get("ORS_API_KEY", "").strip()),
         "gemini_ocr": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        "gemini_ai": ai_configured(),
         "ocr_space": bool(os.environ.get("OCR_SPACE_API_KEY", "").strip()),
         "expo_push": True,
         "expo_push_tokens": len(_get_expo_push_tokens()) > 0,
@@ -3587,6 +3596,75 @@ def api_remote_command():
         store.record_event("remote_control", "warning", f"{action} failed ({detail}).")
         msg = str(exc) if rc or et != type(exc).__name__ else "Hyundai Bluelink could not complete the command."
         return jsonify({"error": msg, "remote_status": _get_remote_status()}), 502
+
+
+@app.get("/api/ai/insights")
+def api_ai_insights():
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("ai_assistant"):
+        return jsonify({"error": "AI Copilot is disabled in Feature Flags."}), 403
+    vid_raw = request.args.get("vehicle_id") or ""
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
+    period = request.args.get("period", "all")
+    dash = _build_dashboard(limit=120, period=period, vehicle_id=vid, light=True)
+    return jsonify({
+        "ok": True,
+        "configured": ai_configured(),
+        "model": active_model_list()[0],
+        "insights": compute_proactive_insights(dash),
+    })
+
+
+@app.post("/api/ai/chat")
+def api_ai_chat():
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("ai_assistant"):
+        return jsonify({"error": "AI Copilot is disabled in Feature Flags."}), 403
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "JSON body required."}), 400
+    message = str(body.get("message") or "").strip()
+    if not message or len(message) > 2000:
+        return jsonify({"error": "Message must be between 1 and 2000 characters."}), 400
+    history = body.get("history") if isinstance(body.get("history"), list) else []
+    if len(history) > 12:
+        history = history[-12:]
+    ui_context = body.get("ui_context") if isinstance(body.get("ui_context"), dict) else {}
+    want_stream = bool(body.get("stream", True))
+
+    rl_key = f"ai:{request.remote_addr or 'local'}"
+    allowed, retry_s = check_ai_rate_limit(rl_key, max_calls=20, window_s=60)
+    if not allowed:
+        return jsonify({"error": f"Too many AI requests. Retry in {retry_s}s.", "retry_after_s": retry_s}), 429
+
+    if not ai_configured():
+        return jsonify({
+            "error": "Set GEMINI_API_KEY on the server to enable AI Copilot.",
+            "code": "unconfigured",
+        }), 503
+
+    vid_raw = str(ui_context.get("vehicle_id") or "")
+    vid = int(vid_raw) if (vid_raw.isascii() and vid_raw.isdigit()) else None
+    period = str(ui_context.get("active_period") or "all")
+    dash = _build_dashboard(limit=150, period=period, vehicle_id=vid, light=True)
+
+    if not want_stream:
+        status, payload = run_chat_json(message, history, dash, ui_context)
+        return jsonify(payload), status
+
+    def _sse_gen():
+        for ev_name, payload in stream_chat_events(message, history, dash, ui_context):
+            yield f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return Response(
+        stream_with_context(_sse_gen()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 if __name__ == "__main__":
