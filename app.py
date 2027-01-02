@@ -3402,19 +3402,27 @@ def api_location_locate():
             store.set_locate_circuit(86400)
         elif outcome == "rate_limited":
             store.set_locate_circuit(1800)
-        elif outcome == "rejected":
+        elif outcome in ("rejected", "timeout"):
             store.set_locate_circuit(900)
 
+        raw_elapsed = res.get("elapsed_s")
+        elapsed_s = (
+            round(float(raw_elapsed), 1)
+            if isinstance(raw_elapsed, (int, float)) and not isinstance(raw_elapsed, bool) and 0.0 <= raw_elapsed <= 600.0
+            else None
+        )
         if res.get("ok") and res.get("fix"):
             persisted = store.record_location_fix(res["fix"])
             fix_hhmm = str(res["fix"].get("location_time") or "")[11:16]
-            store.record_event("gps_locate", "info", f"Live GPS locate ok (fix {fix_hhmm} IST, tz={tz_det}).")
+            dur_note = f", {elapsed_s:.1f}s" if elapsed_s is not None else ""
+            store.record_event("gps_locate", "info", f"Live GPS locate ok (fix {fix_hhmm} IST, tz={tz_det}{dur_note}).")
             result_out = {
                 "ok": True,
                 "outcome": "ok",
                 "http_status": http_status,
                 "tz_detected": tz_det,
                 "fix_time": res["fix"].get("location_time"),
+                **({"elapsed_s": elapsed_s} if elapsed_s is not None else {}),
                 **persisted,
             }
             return jsonify({"result": result_out, "locate_status": _get_locate_status(), "dashboard": _build_dashboard()}), 200
@@ -3428,7 +3436,8 @@ def api_location_locate():
             else ""
         )
         detail = f"{outcome}: {exc_type}" if exc_type else outcome
-        store.record_event("gps_locate", "warning", f"Live GPS locate failed ({detail}, HTTP {http_status or 'n/a'}).")
+        dur_note = f", {elapsed_s:.1f}s" if elapsed_s is not None else ""
+        store.record_event("gps_locate", "warning", f"Live GPS locate failed ({detail}{dur_note}, HTTP {http_status or 'n/a'}).")
         code = 504 if outcome == "timeout" else (429 if outcome == "rate_limited" else 502)
         fail_result = {
             "ok": False,
@@ -3439,6 +3448,8 @@ def api_location_locate():
         }
         if exc_type:
             fail_result["exc_type"] = exc_type
+        if elapsed_s is not None:
+            fail_result["elapsed_s"] = elapsed_s
         return jsonify({
             "error": res.get("error") or "Live GPS locate failed.",
             "result": fail_result,
@@ -3559,8 +3570,20 @@ def api_remote_command():
         store.record_event("remote_control", "warning", f"{action} outcome unknown (timeout).")
         return jsonify({"error": str(exc), "outcome": "unknown", "remote_status": _get_remote_status()}), 504
     except Exception as exc:
-        store.record_event("remote_control", "warning", f"{action} failed ({type(exc).__name__}).")
-        return jsonify({"error": "Hyundai Bluelink could not complete the command.", "remote_status": _get_remote_status()}), 502
+        raw_et = str(getattr(exc, "exc_type", "") or type(exc).__name__)
+        et = (
+            raw_et
+            if raw_et and len(raw_et) <= 40 and raw_et.isascii()
+            and (raw_et[0].isalpha() or raw_et[0] == "_")
+            and all(ch.isalnum() or ch == "_" for ch in raw_et)
+            else type(exc).__name__
+        )
+        raw_rc = str(getattr(exc, "res_code", "") or "")
+        rc = raw_rc if (raw_rc.isascii() and raw_rc.isdigit() and 3 <= len(raw_rc) <= 6) else ""
+        detail = f"{et}, resCode={rc}" if rc else et
+        store.record_event("remote_control", "warning", f"{action} failed ({detail}).")
+        msg = str(exc) if rc or et != type(exc).__name__ else "Hyundai Bluelink could not complete the command."
+        return jsonify({"error": msg, "remote_status": _get_remote_status()}), 502
 
 
 if __name__ == "__main__":
