@@ -4576,6 +4576,25 @@ function renderReports() {
       ? `${fmtPricePerVol(pMin)}–${fmtPricePerVol(pMax)}`
       : fmtPricePerVol(pMin ?? pMax);
   $("yirFullTitle").textContent = `${yir.year} Year in Review`;
+  const yirChips = $("yirYearChips");
+  if (yirChips) {
+    const yrs = Array.isArray(yir.available_years) && yir.available_years.length ? yir.available_years : [String(yir.year || new Date().getFullYear())];
+    yirChips.innerHTML = yrs.length > 1
+      ? yrs.map((yr) => {
+        const active = String(yr) === String(yir.year);
+        return `<button type="button" class="btn btn-sm ${active ? "btn-primary" : "hero-ghost-btn"}" data-yir-year="${esc(yr)}" aria-pressed="${active}">${esc(yr)}</button>`;
+      }).join("")
+      : "";
+    yirChips.querySelectorAll("[data-yir-year]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const picked = btn.dataset.yirYear;
+        if (!picked || picked === String(yir.year)) return;
+        state.yirYear = picked;
+        if (demoMode) return;
+        void fetchDashboard(true);
+      });
+    });
+  }
   $("yirStatsGrid").innerHTML = [
     ["Distance", fmtDist(yir.odo_distance_km, 0)], ["Fill-Ups", `${yir.fill_count}`], ["Fuel", fmtVol(yir.total_liters, 1)],
     ["Fuel Spend", fmtINR(yir.fuel_spend_inr)], ["Other Costs", fmtINR(yir.other_spend_inr)], ["Avg Economy", fmtEcon(yir.avg_kml)],
@@ -5237,6 +5256,7 @@ async function fetchDashboard(userInitiated = false, periodic = false, selection
   const target = selection || {vehicle:state.vehicleId, period:state.period};
   const qs = new URLSearchParams({limit:"300", period:target.period});
   if (target.vehicle) qs.set("vehicle_id",target.vehicle);
+  if (state.yirYear) qs.set("yir_year", state.yirYear);
   try {
     const r = await fetch(`/api/dashboard?${qs.toString()}`, { signal: dashboardAbort.signal });
     if (r.status === 401 && !demoMode) {

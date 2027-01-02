@@ -1718,7 +1718,10 @@
           <div class="yir-banner p-5 space-y-4">
             <div class="relative z-10 flex flex-wrap justify-between items-center gap-2">
               <div><div class="text-[10.5px] uppercase tracking-widest text-slate-400 font-semibold">Year in Review</div><h2 id="yirFullTitle" class="text-xl sm:text-2xl font-semibold text-white mt-0.5">2026 Summary</h2></div>
-              <button type="button" onclick="window.print()" class="btn btn-sm no-print hero-ghost-btn">Print / PDF</button>
+              <div class="flex flex-wrap items-center gap-2 no-print">
+                <div id="yirYearChips" class="flex flex-wrap items-center gap-1" role="group" aria-label="Year in Review year"></div>
+                <button type="button" onclick="window.print()" class="btn btn-sm hero-ghost-btn">Print / PDF</button>
+              </div>
             </div>
             <div id="yirStatsGrid" class="relative z-10 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5"></div>
           </div>
@@ -1746,9 +1749,9 @@
                 </div>
               </div>
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <div><label for="calcDist" id="calcDistLbl" class="text-[10.5px] text-muted block mb-1">Distance</label><input id="calcDist" type="number" min="0" value="250" class="app-input tabular-nums" /></div>
-                <div><label for="calcEff" id="calcEffLbl" class="text-[10.5px] text-muted block mb-1">Efficiency</label><input id="calcEff" type="number" min="0" step="0.1" value="9.17" class="app-input tabular-nums" /></div>
-                <div><label for="calcPrice" id="calcPriceLbl" class="text-[10.5px] text-muted block mb-1">Price/L</label><input id="calcPrice" type="number" min="0" step="0.1" value="102" class="app-input tabular-nums" /></div>
+                <div><label for="calcDist" id="calcDistLbl" class="text-[10.5px] text-muted block mb-1">Distance</label><input id="calcDist" type="number" min="0" step="0.1" value="250" class="app-input tabular-nums" /></div>
+                <div><label for="calcEff" id="calcEffLbl" class="text-[10.5px] text-muted block mb-1">Efficiency</label><input id="calcEff" type="number" min="0" step="0.01" value="9.17" class="app-input tabular-nums" /></div>
+                <div><label for="calcPrice" id="calcPriceLbl" class="text-[10.5px] text-muted block mb-1">Price/L</label><input id="calcPrice" type="number" min="0" step="0.01" value="102" class="app-input tabular-nums" /></div>
                 <div><label for="calcPeople" class="text-[10.5px] text-muted block mb-1">Passengers</label><input id="calcPeople" type="number" min="1" value="1" class="app-input tabular-nums" /></div>
               </div>
               <div id="calcOutput" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>

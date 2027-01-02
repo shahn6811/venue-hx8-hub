@@ -827,7 +827,7 @@ class FuelioStore:
             return round(latest_price_l / weighted_avg_kml, 2)
         return None
 
-    def get_fuelio_payload(self, period: str = "all", vehicle_id: Optional[int] = None, latest_odo_km: Optional[float] = None, latest_odo_time: Optional[str] = None) -> Dict[str, Any]:
+    def get_fuelio_payload(self, period: str = "all", vehicle_id: Optional[int] = None, latest_odo_km: Optional[float] = None, latest_odo_time: Optional[str] = None, yir_year: Optional[str] = None) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:
             vehicles = [dict(r) for r in conn.execute("SELECT * FROM vehicles ORDER BY id ASC").fetchall()]
             cost_categories = [dict(r) for r in conn.execute("SELECT * FROM cost_categories ORDER BY priority ASC, id ASC").fetchall()]
@@ -1072,9 +1072,10 @@ class FuelioStore:
             # Unified reminders (custom + recurring costs + Hyundai maintenance)
             reminders = self._build_unified_reminders(conn, latest_odo_km or 0.0, costs, vehicle_id=vehicle_id)
 
-            # Year in Review (current year or latest year with data)
+            # Year in Review (requested year if available, else current/latest year)
             years = sorted({r["event_time"][:4] for r in refuels} | {t["start_time"][:4] for t in trips} | {str(_now_ist().year)}, reverse=True)
-            yir_year = years[0]
+            req_yir = str(yir_year or "").strip()
+            yir_year = req_yir if req_yir in years else years[0]
             yir_fills = [r for r in refuels if r["event_time"].startswith(yir_year)]
             yir_trips = [t for t in trips if t["start_time"].startswith(yir_year)]
             yir_timed_trips = [t for t in yir_trips if timed(t)]
