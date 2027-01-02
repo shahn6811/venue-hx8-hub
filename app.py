@@ -24,9 +24,11 @@ from bluelink_client import BluelinkClient, RemotePinRejectedError
 from config import (
     APP_NAME,
     APP_VERSION,
+    DAILY_LOCATE_BUDGET,
     DEBUG,
     FUELIO_SEED_CSV,
     HOST,
+    LOCATE_COOLDOWN_S,
     LOGS_DIR,
     MIN_WAKE_12V_PCT,
     PORT,
@@ -868,6 +870,7 @@ def _build_dashboard(limit: int = 300, period: str = "all", vehicle_id: int | No
     payload["ownership_value"] = ov if isinstance(ov, dict) else {"purchase_price_inr": 0, "current_value_inr": 0}
     payload["india"] = compute_india_insights(payload, store.get_runtime_meta)
     payload["remote_status"] = _get_remote_status()
+    payload["locate_status"] = _get_locate_status()
     if payload["feature_flags"].get("hybrid_gps"):
         payload["live_phone_trip"] = read_live_phone_trip(db_mgr)
     else:
@@ -3285,6 +3288,147 @@ def api_backup_restore():
         return jsonify(error="Restore rejected. Check the archive, version and file integrity."), 400
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def _is_fresh_driving_snapshot(latest: Dict[str, Any] | None) -> bool:
+    if not latest:
+        return False
+    if latest.get("ignition1") != 1 or latest.get("driving_ready") is not True:
+        return False
+    vt = parse_dt(str(latest.get("vehicle_time") or ""))
+    if vt is None:
+        return False
+    age_s = (datetime.now(IST) - vt).total_seconds()
+    return -300.0 <= age_s <= 300.0
+
+
+def _get_locate_status() -> Dict[str, Any]:
+    flags = get_feature_flags(store.get_runtime_meta)
+    st = store.locate_status(LOCATE_COOLDOWN_S, DAILY_LOCATE_BUDGET)
+    latest = store.get_dashboard_payload(limit_snapshots=1, light=True).get("latest") or {}
+    return {
+        "enabled": bool(flags.get("live_gps_locate")),
+        "fresh_driving": _is_fresh_driving_snapshot(latest),
+        "battery_12v_safety": store.assess_12v_safety(),
+        **st,
+    }
+
+
+@app.get("/api/location/status")
+def api_location_status():
+    return jsonify(_get_locate_status())
+
+
+@app.post("/api/location/locate")
+def api_location_locate():
+    flags = get_feature_flags(store.get_runtime_meta)
+    if not flags.get("live_gps_locate"):
+        return jsonify({"error": "Live GPS Locate is disabled in Feature Flags."}), 403
+    body = request.get_json(silent=True)
+    allowed = {"confirmed", "override_stale_12v"}
+    if not isinstance(body, dict) or set(body) - allowed:
+        return jsonify({"error": "Specify confirmed: true to request a live GPS fix."}), 400
+    if body.get("confirmed") is not True:
+        return jsonify({"error": "Explicit confirmation is required for live GPS locate."}), 400
+    ovr = body.get("override_stale_12v", False)
+    if not isinstance(ovr, bool):
+        return jsonify({"error": "'override_stale_12v' must be a JSON boolean (true or false)."}), 400
+
+    ls_before = _get_locate_status()
+    if ls_before["circuit_remaining_s"] > 0:
+        return jsonify({
+            "error": f"Live GPS locate paused after previous error ({ls_before['circuit_remaining_s']}s remaining).",
+            "blocked_reason": "circuit_open",
+            "locate_status": ls_before,
+        }), 429
+
+    # Exempt from parked 12V floor ONLY when a fresh (<=5m) driving reading confirms alternator charging.
+    if not ls_before["fresh_driving"]:
+        safety = ls_before["battery_12v_safety"]
+        if safety["state"] == "low":
+            return jsonify({
+                "error": (
+                    f"Locate blocked: 12V battery is at {safety['battery_12v_pct']}% "
+                    f"(hard floor {MIN_WAKE_12V_PCT}% while parked)."
+                ),
+                "blocked_reason": "low_12v",
+                "battery_12v_safety": safety,
+                "locate_status": ls_before,
+            }), 409
+        if safety["state"] in ("missing", "stale") and not ovr:
+            return jsonify({
+                "error": f"Locate blocked: 12V reading is {'missing' if safety['state'] == 'missing' else f'stale (>{STALE_12V_MAX_HOURS}h)'}. Confirm override to locate anyway.",
+                "blocked_reason": "stale_12v",
+                "needs_stale_12v_override": True,
+                "battery_12v_safety": safety,
+                "locate_status": ls_before,
+            }), 409
+
+    if ls_before["remaining_24h"] <= 0:
+        return jsonify({
+            "error": f"Daily locate budget reached ({DAILY_LOCATE_BUDGET}/24h).",
+            "blocked_reason": "daily_budget",
+            "locate_status": ls_before,
+        }), 429
+    if ls_before["cooldown_remaining_s"] > 0:
+        return jsonify({
+            "error": f"Locate cooldown active ({ls_before['cooldown_remaining_s']}s left).",
+            "cooldown_remaining_s": ls_before["cooldown_remaining_s"],
+            "locate_status": ls_before,
+        }), 429
+
+    if not poller._poll_lock.acquire(blocking=False):
+        return jsonify({"error": "A sync is already in progress. Try again in a few seconds.", "locate_status": ls_before}), 409
+
+    attempt_id = uuid.uuid4().hex
+    reserved = False
+    try:
+        reserved = store.reserve_locate(LOCATE_COOLDOWN_S, attempt_id, max_per_24h=DAILY_LOCATE_BUDGET)
+        if not reserved:
+            ls_now = _get_locate_status()
+            return jsonify({
+                "error": "Locate cooldown or daily budget active.",
+                "blocked_reason": "daily_budget" if ls_now["remaining_24h"] <= 0 else "cooldown",
+                "locate_status": ls_now,
+            }), 429
+        res = poller.client.probe_live_location()
+        outcome = str(res.get("outcome") or "error")
+        http_status = res.get("http_status")
+        res_code = str(res.get("res_code") or "")
+        tz_det = str(res.get("tz_detected") or "")
+        store.finish_locate(attempt_id, outcome, http_status=http_status, res_code=res_code, tz_detected=tz_det)
+
+        if outcome == "unsupported":
+            store.set_locate_circuit(86400)
+        elif outcome == "rate_limited":
+            store.set_locate_circuit(1800)
+        elif outcome == "rejected":
+            store.set_locate_circuit(900)
+
+        if res.get("ok") and res.get("fix"):
+            persisted = store.record_location_fix(res["fix"])
+            fix_hhmm = str(res["fix"].get("location_time") or "")[11:16]
+            store.record_event("gps_locate", "info", f"Live GPS locate ok (fix {fix_hhmm} IST, tz={tz_det}).")
+            result_out = {
+                "ok": True,
+                "outcome": "ok",
+                "http_status": http_status,
+                "tz_detected": tz_det,
+                "fix_time": res["fix"].get("location_time"),
+                **persisted,
+            }
+            return jsonify({"result": result_out, "locate_status": _get_locate_status(), "dashboard": _build_dashboard()}), 200
+
+        store.record_event("gps_locate", "warning", f"Live GPS locate failed ({outcome}, HTTP {http_status or 'n/a'}).")
+        code = 504 if outcome == "timeout" else (429 if outcome == "rate_limited" else 502)
+        return jsonify({
+            "error": res.get("error") or "Live GPS locate failed.",
+            "result": {"ok": False, "outcome": outcome, "http_status": http_status, "res_code": res_code, "tz_detected": tz_det},
+            "locate_status": _get_locate_status(),
+            "dashboard": _build_dashboard(),
+        }), code
+    finally:
+        poller._poll_lock.release()
 
 
 @app.get("/api/remote/status")

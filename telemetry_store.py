@@ -20,10 +20,12 @@ from typing import Any, Dict, List, Optional
 import xml.sax.saxutils as saxutils
 
 from config import (
+    DAILY_LOCATE_BUDGET,
     DAILY_WAKE_BUDGET,
     DEFAULT_SETTINGS,
     LEGACY_DESKTOP_JSON_FILE,
     LEGACY_JSONL_FILE,
+    LOCATE_COOLDOWN_S,
     MIN_WAKE_12V_PCT,
     STALE_12V_MAX_HOURS,
 )
@@ -221,6 +223,16 @@ class TelemetryStore:
                     outcome TEXT NOT NULL DEFAULT 'uncertain'
                 );
                 CREATE INDEX IF NOT EXISTS wake_attempt_time ON wake_attempts(reserved_at);
+                CREATE TABLE IF NOT EXISTS locate_attempts (
+                    id TEXT PRIMARY KEY,
+                    reserved_at TEXT NOT NULL,
+                    protected_until TEXT NOT NULL,
+                    outcome TEXT NOT NULL DEFAULT 'uncertain',
+                    http_status INTEGER,
+                    res_code TEXT,
+                    tz_detected TEXT
+                );
+                CREATE INDEX IF NOT EXISTS locate_attempt_time ON locate_attempts(reserved_at);
                 CREATE TABLE IF NOT EXISTS telemetry_snapshots (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     vehicle_time TEXT NOT NULL UNIQUE,
@@ -503,6 +515,115 @@ class TelemetryStore:
             out["budget_24h"] = int(max_per_24h)
             out["remaining_24h"] = max(0, int(max_per_24h) - int(out.get("today") or 0))
             return out
+
+    def reserve_locate(
+        self,
+        seconds: int = LOCATE_COOLDOWN_S,
+        attempt: Optional[str] = None,
+        max_per_24h: int = DAILY_LOCATE_BUDGET,
+    ) -> bool:
+        """Atomically claim a manual live-GPS locate slot respecting cooldown, circuit breaker, and 24h cap."""
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """INSERT INTO locate_attempts(id, reserved_at, protected_until)
+                   SELECT ?, datetime('now','+330 minutes'),
+                          datetime('now','+330 minutes','+'||?||' seconds')
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM locate_attempts
+                     WHERE max(protected_until, datetime(reserved_at,'+'||?||' seconds'))
+                         > datetime('now','+330 minutes'))
+                   AND NOT EXISTS (
+                     SELECT 1 FROM app_meta WHERE key='locate_circuit_until'
+                        AND value > datetime('now','+330 minutes'))
+                   AND (
+                     SELECT count(*) FROM locate_attempts
+                     WHERE reserved_at >= datetime('now','+330 minutes','-24 hours')
+                   ) < ?""",
+                (attempt or uuid.uuid4().hex, int(seconds), int(seconds), int(max_per_24h)),
+            )
+            return cur.rowcount == 1
+
+    def finish_locate(
+        self,
+        attempt: str,
+        outcome: str,
+        http_status: Optional[int] = None,
+        res_code: str = "",
+        tz_detected: str = "",
+    ) -> None:
+        safe_code = str(res_code or "")[:8]
+        safe_tz = str(tz_detected or "")[:16]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE locate_attempts SET outcome=?, http_status=?, res_code=?, tz_detected=? WHERE id=?",
+                (str(outcome)[:40], http_status, safe_code, safe_tz, attempt),
+            )
+
+    def set_locate_circuit(self, backoff_seconds: int) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO app_meta(key, value)
+                   VALUES ('locate_circuit_until', datetime('now','+330 minutes','+'||?||' seconds'))
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (max(0, int(backoff_seconds)),),
+            )
+
+    def locate_status(
+        self,
+        seconds: int = LOCATE_COOLDOWN_S,
+        max_per_24h: int = DAILY_LOCATE_BUDGET,
+    ) -> Dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """SELECT count(*) AS total,
+                    count(CASE WHEN reserved_at >= datetime('now','+330 minutes','-24 hours') THEN 1 END) AS today,
+                    max(reserved_at) AS last_attempt,
+                    max(coalesce(max(strftime('%s',max(protected_until,datetime(reserved_at,'+'||?||' seconds')))
+                        - strftime('%s','now','+330 minutes')),0), 0) AS cooldown_remaining_s,
+                    coalesce((
+                      SELECT max(0, strftime('%s',value) - strftime('%s','now','+330 minutes'))
+                      FROM app_meta WHERE key='locate_circuit_until'
+                    ), 0) AS circuit_remaining_s
+                   FROM locate_attempts""",
+                (int(seconds),),
+            ).fetchone()
+            last = conn.execute(
+                "SELECT outcome, http_status, res_code, tz_detected, reserved_at FROM locate_attempts "
+                "ORDER BY reserved_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+            out = dict(row)
+            out["budget_24h"] = int(max_per_24h)
+            out["remaining_24h"] = max(0, int(max_per_24h) - int(out.get("today") or 0))
+            out["cooldown_s"] = int(seconds)
+            out["last_outcome"] = last["outcome"] if last else None
+            out["last_http_status"] = last["http_status"] if last else None
+            out["last_res_code"] = last["res_code"] if last else ""
+            out["last_tz_detected"] = last["tz_detected"] if last else ""
+            return out
+
+    def record_location_fix(self, fix: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist a single dated vehicle GPS fix without fabricating status telemetry."""
+        lt = fix.get("location_time")
+        lat = fix.get("lat")
+        lon = fix.get("lon")
+        if not lt or lat is None or lon is None:
+            return {"inserted": False, "updated_latest": False}
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO location_points
+                   (location_time, lat, lon, alt_m, heading_deg, gps_speed_kmh, odometer_km, point_source)
+                   VALUES (?, ?, ?, ?, ?, ?, (SELECT odometer_km FROM telemetry_snapshots ORDER BY vehicle_time DESC, id DESC LIMIT 1), 'vehicle')""",
+                (lt, float(lat), float(lon), fix.get("alt_m"), fix.get("heading_deg"), fix.get("gps_speed_kmh")),
+            )
+            inserted = cur.rowcount == 1
+            upd = conn.execute(
+                """UPDATE telemetry_snapshots
+                   SET lat=?, lon=?, alt_m=?, heading_deg=?, gps_speed_kmh=?, location_time=?
+                   WHERE id = (SELECT id FROM telemetry_snapshots ORDER BY vehicle_time DESC, id DESC LIMIT 1)
+                     AND (location_time IS NULL OR location_time < ?)""",
+                (float(lat), float(lon), fix.get("alt_m"), fix.get("heading_deg"), fix.get("gps_speed_kmh"), lt, lt),
+            )
+            return {"inserted": inserted, "updated_latest": upd.rowcount == 1}
 
     def poll_lease(self, owner, release=False):
         with self._lock, self._connect() as conn:

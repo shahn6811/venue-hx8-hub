@@ -299,7 +299,7 @@ export function buildDemoDashboard() {
       toll_trip_match: false, e20_breakeven: false, bunk_trust_tags: false, india_doc_presets: false,
       service_checklist: false, wash_care_counter: false, seasonal_coach: false, highway_corridors: false,
       asc_bill_auditor: false, fastag_wallet: false, pump_blackbox: false, resale_dossier: false,
-      trip_postcard: false, arai_cab_gauge: false, driving_streaks: false, breakdown_mode: false, work_trips: false,
+      trip_postcard: false, arai_cab_gauge: false, driving_streaks: false, breakdown_mode: false, work_trips: false, live_gps_locate: false,
     },
     feature_registry: [
       { key: "hybrid_gps", label: "Optional phone trips", group: "System", description: "Unavailable in demo.", default: false, applies_to: "Both", enabled: false },
@@ -344,6 +344,7 @@ export function buildDemoDashboard() {
       { key: "arai_cab_gauge", label: "ARAI Claim & Car-vs-Cab Gauge", group: "India Suite", description: "Real mileage vs ARAI and ownership ₹/km vs cab rate.", default: false, applies_to: "Both", enabled: false },
       { key: "driving_streaks", label: "Driving Streaks & Fuel-Price Timing", group: "India Suite", description: "Longest drive, best tank, night run, top pump & 6-mo price range.", default: false, applies_to: "Both", enabled: false },
       { key: "breakdown_mode", label: "One-Tap Roadside Breakdown Screen", group: "India Suite", description: "Offline emergency card with cached GPS, RSA, policy & ICE.", default: false, applies_to: "Web", enabled: false },
+      { key: "live_gps_locate", label: "Manual Live GPS Locate Probe (Experimental)", group: "Telemetry", description: "Manual 1-shot GET /location probe (5m cooldown, 6/24h cap, 0 auto-retries).", default: false, applies_to: "Web", enabled: false },
       { key: "bluelink_remote_controls", label: "Remote Car Controls (Lock / Engine / Climate / Lights)", group: "Telemetry", description: "PIN-protected, cooldown-gated Hyundai Bluelink remote actions. Off by default.", default: false, applies_to: "Web", enabled: false },
       { key: "work_trips", label: "Work / Private Trip Tagging & Deduction", group: "Ownership", description: "Work/Private chips, quick-tag pills, tag toggle, and mileage deduction card. Off by default.", default: false, applies_to: "Web", enabled: false },
       { key: "ui_v2_ia", label: "Simplified Layout (IA v2)", group: "System", description: "Streamlined 5-pillar navigation + flag presets + instant Classic/v2 switcher.", default: false, applies_to: "Both", enabled: false },
@@ -369,5 +370,6 @@ export function buildDemoDashboard() {
     fastag_webhook: { configured: false, recent_count: 1 },
     ownership_value: { purchase_price_inr: 1350000, current_value_inr: 1180000 },
     remote_status: { enabled: false, pin_configured: false, cooldown_s: 30, cooldown_remaining_s: 0, recent: [] },
+    locate_status: { enabled: false, fresh_driving: false, today: 0, budget_24h: 6, remaining_24h: 6, cooldown_s: 300, cooldown_remaining_s: 0, circuit_remaining_s: 0, last_outcome: null, last_http_status: null, last_res_code: "", last_tz_detected: "" },
   };
 }

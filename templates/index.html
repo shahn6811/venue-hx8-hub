@@ -561,10 +561,12 @@
                   <span id="miniMapMeta" class="text-[11px] text-muted tabular-nums">—</span>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
+                  <button id="liveLocateBtn" type="button" data-flag="live_gps_locate" class="hidden btn btn-sm btn-warn" aria-haspopup="dialog" title="Manual experimental GET /location probe">Locate Car</button>
                   <button id="overviewMapRecenterBtn" type="button" class="btn btn-sm btn-ghost" title="Recenter map" aria-label="Recenter GPS map">Center</button>
                   <button id="overviewMapExpandBtn" type="button" class="btn btn-sm" aria-haspopup="dialog" title="Expand map" aria-label="Expand GPS map">Expand</button>
                 </div>
               </div>
+              <div id="locateStatusNote" data-flag="live_gps_locate" class="hidden text-[11px] text-muted tabular-nums"></div>
               <div class="overview-map-wrap relative h-[260px] w-full flex-1">
                 <div id="overviewMap" class="h-full w-full"></div>
                 <div id="overviewMapOverlay" class="hidden overview-map-overlay">
@@ -2417,6 +2419,31 @@
   </div>
 
   <!-- Wake Car Confirmation Modal (non-blocking alternative to window.confirm) -->
+  <div id="locateConfirmModal" role="dialog" aria-modal="true" aria-labelledby="locateTitle" aria-describedby="locateInfo locateLastMeta" class="hidden modal-backdrop">
+    <div class="modal-panel max-w-sm">
+      <div class="sheet-drag-handle" aria-hidden="true"><span></span></div>
+      <div class="wake-modal-head px-5 py-4 border-b flex items-center gap-2.5">
+        <div>
+          <h3 id="locateTitle" class="text-sm font-semibold text-primary">Request live GPS fix?</h3>
+          <p class="text-[11px] text-muted">Experimental 1-shot GET /location probe (0 auto-retries)</p>
+        </div>
+      </div>
+      <div class="p-5 space-y-4 text-xs text-secondary leading-relaxed">
+        <p id="locateInfo">Sends a single live location probe to Hyundai India. Strictly manual (never runs on cron). Auto-pauses if Hyundai rejects or rate-limits it.</p>
+        <div id="locateSafetyNotice" class="hidden card-subtle p-2.5 text-[11px]"></div>
+        <label id="locateStaleOverrideWrap" class="hidden flex items-start gap-2 text-[11px] text-warn cursor-pointer select-none">
+          <input id="locateStaleOverrideChk" type="checkbox" class="mt-0.5 shrink-0" />
+          <span>I understand the parked 12V reading is missing or &gt;24h old — proceed anyway.</span>
+        </label>
+        <div id="locateLastMeta" class="text-[11px] text-muted tabular-nums whitespace-pre-line">—</div>
+        <div class="flex justify-end gap-2">
+          <button id="locateConfirmCancelBtn" type="button" class="btn btn-sm">Cancel</button>
+          <button id="locateConfirmProceedBtn" type="button" class="btn btn-warn btn-sm">Locate now</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="wakeConfirmModal" role="dialog" aria-modal="true" aria-labelledby="wakeTitle" aria-describedby="wakeInfo wakeLastMeta" class="hidden modal-backdrop">
     <div class="modal-panel max-w-sm">
       <div class="sheet-drag-handle" aria-hidden="true"><span></span></div>

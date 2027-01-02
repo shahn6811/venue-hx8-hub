@@ -247,6 +247,126 @@ let midMode = (() => { try { const v = localStorage.getItem("venue_mid_mode") ||
 let pendingRemoteAction = null;
 let remoteDurationMin = 5;
 
+function renderLocateState() {
+  const ls = state.data?.locate_status;
+  const note = $("locateStatusNote");
+  const btn = $("liveLocateBtn");
+  const enabled = Boolean(state.data?.feature_flags?.live_gps_locate);
+  if (!enabled || !ls) {
+    note?.classList.add("hidden");
+    return;
+  }
+  const cd = Math.max(0, Number(ls.cooldown_remaining_s || 0));
+  const circ = Math.max(0, Number(ls.circuit_remaining_s || 0));
+  const rem = Math.max(0, Number(ls.remaining_24h ?? 0));
+  const bud = Number(ls.budget_24h ?? 6);
+  const lastParts = [];
+  if (ls.last_outcome) {
+    lastParts.push(`Last: ${ls.last_outcome}${ls.last_http_status ? ` HTTP ${ls.last_http_status}` : ""}${ls.last_tz_detected ? ` (${ls.last_tz_detected})` : ""}`);
+  }
+  if (circ > 0) lastParts.push(`Paused ${Math.ceil(circ / 60)}m`);
+  else if (cd > 0) lastParts.push(`Cooldown ${Math.ceil(cd / 60)}m`);
+  if (note) {
+    note.textContent = [`${rem}/${bud} locates left (24h)`, ...lastParts].join(" · ");
+    note.classList.remove("hidden");
+  }
+  if (btn) btn.disabled = demoMode || !navigator.onLine || !connectedVehicle();
+}
+
+function getLocateSafety() {
+  const ls = state.data?.locate_status || {};
+  const s = ls.battery_12v_safety || getWakeSafety();
+  const stateStr = s.state || "missing";
+  const freshDriving = Boolean(ls.fresh_driving);
+  const lowBlocked = !freshDriving && stateStr === "low";
+  const needsOverride = !freshDriving && (stateStr === "missing" || stateStr === "stale");
+  const circuitOpen = Number(ls.circuit_remaining_s || 0) > 0;
+  const cooldownActive = Number(ls.cooldown_remaining_s || 0) > 0;
+  const budgetExhausted = Number(ls.remaining_24h ?? 6) <= 0;
+  return { ls, s, stateStr, freshDriving, lowBlocked, needsOverride, circuitOpen, cooldownActive, budgetExhausted };
+}
+
+function syncLocateProceedState() {
+  const btn = $("locateConfirmProceedBtn");
+  if (!btn) return;
+  const st = getLocateSafety();
+  const blocked = demoMode || !navigator.onLine || !connectedVehicle() || st.lowBlocked || st.circuitOpen || st.cooldownActive || st.budgetExhausted || (st.needsOverride && !$("locateStaleOverrideChk")?.checked);
+  btn.disabled = blocked;
+}
+
+function openLocateConfirm() {
+  if (!state.data?.feature_flags?.live_gps_locate) return;
+  if (demoMode) return showToast("Exit Demo Mode to locate your real vehicle.", "info");
+  const st = getLocateSafety();
+  const ls = st.ls;
+  const metaLines = [
+    `Daily budget   ${ls.remaining_24h ?? 0} / ${ls.budget_24h ?? 6} left (24h)`,
+    `Cooldown   ${Math.round((ls.cooldown_s || 300) / 60)} min between probes`,
+    `Mode   ${st.freshDriving ? "Driving (alternator charging)" : `Parked (${st.s.battery_12v_pct == null ? "12V unknown" : `${st.s.battery_12v_pct}%`}, floor ${st.s.min_pct ?? 65}%)`}`,
+  ];
+  if (ls.last_outcome) {
+    metaLines.push(`Last result   ${ls.last_outcome}${ls.last_http_status ? ` · HTTP ${ls.last_http_status}` : ""}${ls.last_res_code ? ` · resCode ${ls.last_res_code}` : ""}${ls.last_tz_detected ? ` · tz=${ls.last_tz_detected}` : ""}`);
+  }
+  if ($("locateLastMeta")) $("locateLastMeta").textContent = metaLines.join("\n");
+  const notice = $("locateSafetyNotice");
+  if (notice) {
+    if (st.circuitOpen) {
+      notice.textContent = `Paused after previous error (${Math.ceil(ls.circuit_remaining_s / 60)}m remaining).`;
+      notice.className = "card-subtle p-2.5 text-[11px] text-warn font-medium";
+    } else if (st.budgetExhausted) {
+      notice.textContent = `Daily locate budget reached (${ls.budget_24h ?? 6}/24h).`;
+      notice.className = "card-subtle p-2.5 text-[11px] text-warn font-medium";
+    } else if (st.cooldownActive) {
+      notice.textContent = `Cooldown active (${ls.cooldown_remaining_s}s remaining).`;
+      notice.className = "card-subtle p-2.5 text-[11px] text-warn";
+    } else if (st.lowBlocked) {
+      notice.textContent = `Blocked: parked 12V battery is ${st.s.battery_12v_pct}% (hard floor ${st.s.min_pct ?? 65}%).`;
+      notice.className = "card-subtle p-2.5 text-[11px] text-danger font-medium";
+    } else if (st.needsOverride) {
+      notice.textContent = "Parked 12V reading is missing or >24h old. Check the override box below to proceed.";
+      notice.className = "card-subtle p-2.5 text-[11px] text-warn";
+    } else {
+      notice.className = "hidden card-subtle p-2.5 text-[11px]";
+      notice.textContent = "";
+    }
+  }
+  if ($("locateStaleOverrideChk")) $("locateStaleOverrideChk").checked = false;
+  $("locateStaleOverrideWrap")?.classList.toggle("hidden", st.lowBlocked || st.circuitOpen || st.budgetExhausted || st.cooldownActive || !st.needsOverride);
+  syncLocateProceedState();
+  openOverlay("locateConfirmModal", { origin: $("liveLocateBtn"), focusEl: $("locateConfirmCancelBtn") });
+}
+
+async function triggerLiveLocate() {
+  if (demoMode) return;
+  const ovr = Boolean($("locateStaleOverrideChk")?.checked);
+  void closeOverlay("locateConfirmModal", { force: true, silent: true });
+  const btn = $("liveLocateBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const body = { confirmed: true };
+    if (ovr) body.override_stale_12v = true;
+    const r = await fetch("/api/location/locate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (r.status === 401 && !demoMode) { window.location.href = "/login"; return; }
+    const j = await r.json().catch(() => ({}));
+    if (j.locate_status && state.data) state.data.locate_status = j.locate_status;
+    if (j.dashboard) applyDashboard(j.dashboard);
+    renderLocateState();
+    if (r.ok && j.result?.ok) {
+      showToast(`Live GPS ok (HTTP ${j.result.http_status || 200}, tz=${j.result.tz_detected || "?"}).`, "success");
+    } else {
+      showToast(j.error || `Locate failed (HTTP ${r.status}).`, "warning");
+    }
+  } catch {
+    showToast("Network error during live GPS locate — NOT auto-retrying.", "danger");
+  } finally {
+    if (btn) btn.disabled = demoMode || !navigator.onLine || !connectedVehicle();
+  }
+}
+
 function renderRemoteModalState() {
   const latest = state.data?.latest || {};
   const rs = state.data?.remote_status || {};
@@ -1900,6 +2020,7 @@ function renderOverview() {
       ? [{ lat: latest.lat, lon: latest.lon, location_time: latest.location_time, point_source: latest.location_source || "vehicle" }]
       : []);
   renderOverviewMap(mapPts);
+  renderLocateState();
 }
 
 function renderPriceTrendChart() {
@@ -5481,6 +5602,12 @@ function wireEvents() {
     renderMainChart();
   });
   $("overviewMapRecenterBtn")?.addEventListener("click", () => recenterMap("overview"));
+  $("liveLocateBtn")?.addEventListener("click", openLocateConfirm);
+  $("locateStaleOverrideChk")?.addEventListener("change", syncLocateProceedState);
+  $("locateConfirmCancelBtn")?.addEventListener("click", () => void closeOverlay("locateConfirmModal", { force: true }));
+  $("locateConfirmProceedBtn")?.addEventListener("click", () => {
+    if (!$("locateConfirmProceedBtn")?.disabled) void triggerLiveLocate();
+  });
   $("overviewMapExpandBtn")?.addEventListener("click", () => {
     if (isPrivacyMode()) return showToast("Turn off Privacy Mode to expand map.", "info");
     if (!onlineMaps()) return switchTab("features");

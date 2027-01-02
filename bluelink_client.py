@@ -126,6 +126,55 @@ def _clean_pressure(val: Any) -> Optional[float]:
     return round(f, 1)
 
 
+def _parse_live_location_time(loc_dt: Any, *, now_utc: Optional[datetime] = None) -> tuple[Optional[str], str]:
+    """Normalize GET /location timestamps safely across UTC vs IST (never shift by +5h30m blindly)."""
+    has_tz = False
+    try:
+        if isinstance(loc_dt, datetime):
+            dt = loc_dt
+            has_tz = dt.tzinfo is not None
+        elif isinstance(loc_dt, dict):
+            fields = ("Year", "Mon", "Day", "Hour", "Min", "Sec")
+            dt = datetime(*(int(loc_dt[key]) for key in fields))
+        elif isinstance(loc_dt, str):
+            stamp = loc_dt.strip()
+            if stamp.isascii() and stamp.isdigit() and len(stamp) in (14, 17):
+                dt = datetime.strptime(stamp[:14], "%Y%m%d%H%M%S")
+            elif stamp[:14].isdigit() and stamp[14:15] == "." and stamp[15:].isdigit():
+                dt = datetime.strptime(stamp[:14], "%Y%m%d%H%M%S")
+            elif len(stamp) >= 15 and ("T" in stamp or " " in stamp):
+                dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                has_tz = dt.tzinfo is not None
+            else:
+                return (None, "invalid")
+        else:
+            return (None, "invalid")
+        now_u = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        now_i = now_u.astimezone(IST)
+        if dt.year <= 2001:
+            return (None, "invalid")
+        if has_tz:
+            dt_i = dt.astimezone(IST)
+            if dt_i > now_i + timedelta(minutes=5):
+                return (None, "invalid_future")
+            return (dt_i.strftime("%Y-%m-%d %H:%M:%S"), "explicit")
+        dt_as_utc = dt.replace(tzinfo=timezone.utc)
+        dt_as_ist = dt.replace(tzinfo=IST)
+        utc_diff = abs((now_u - dt_as_utc).total_seconds())
+        ist_diff = abs((now_i - dt_as_ist).total_seconds())
+        if dt_as_ist > now_i + timedelta(minutes=5) and dt_as_utc <= now_u + timedelta(minutes=5):
+            return (dt_as_utc.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S"), "utc")
+        if utc_diff <= 1800 and ist_diff > 7200:
+            return (dt_as_utc.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S"), "utc")
+        if ist_diff <= 1800:
+            return (dt_as_ist.strftime("%Y-%m-%d %H:%M:%S"), "ist")
+        if dt_as_ist <= now_i + timedelta(minutes=5):
+            return (dt_as_ist.strftime("%Y-%m-%d %H:%M:%S"), "assumed_ist")
+        return (None, "invalid_future")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return (None, "invalid")
+
+
 def _format_location_time(loc_dt: Any) -> Optional[str]:
     """Normalize Indian GPS timestamps. Reject undated or malformed fixes."""
     try:
@@ -925,3 +974,82 @@ class BluelinkClient:
                     token.pin = prev_pin
                     token.control_token = prev_ctrl
                     token.control_token_expiry = prev_exp
+
+    def probe_live_location(self) -> Dict[str, Any]:
+        """Single zero-retry experimental GET /vehicles/{id}/location call for Hyundai India."""
+        with self._lock:
+            self._deadline = time.monotonic() + 30
+            self._check_circuit_breaker()
+            vm = self._ensure_vm()
+            try:
+                vm.check_and_refresh_token()
+            except AuthenticationError:
+                self._record_auth_failure()
+                return {"ok": False, "outcome": "auth_error", "http_status": 401, "res_code": "", "tz_detected": "",
+                        "error": "Hyundai Bluelink login failed. Verify credentials."}
+            if not vm.vehicles:
+                return {"ok": False, "outcome": "no_vehicle", "http_status": None, "res_code": "", "tz_detected": "",
+                        "error": "No primary vehicle available."}
+            vid = self._primary_id(vm)
+            vehicle = vm.vehicles[vid]
+            api = vm.api
+            ccs2 = getattr(vehicle, "ccu_ccs2_protocol_support", 1) or 1
+            url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/location"
+            try:
+                resp = api.session.get(
+                    url,
+                    headers=api._get_authenticated_headers(vm.token, ccs2),
+                    timeout=self._timeout(25),
+                )
+            except TimeoutError:
+                return {"ok": False, "outcome": "timeout", "http_status": None, "res_code": "", "tz_detected": "",
+                        "error": "Live GPS locate timed out — NOT auto-retrying."}
+            except Exception as exc:
+                logger.warning("Live GPS locate transport error (%s)", type(exc).__name__)
+                return {"ok": False, "outcome": "transport_error", "http_status": None, "res_code": "", "tz_detected": "",
+                        "error": "Live GPS locate failed — NOT auto-retrying."}
+
+            status = int(getattr(resp, "status_code", 0) or 0)
+            try:
+                data = resp.json()
+            except ValueError:
+                data = None
+            raw_code = str(_dig(data, "resCode", default="")) if isinstance(data, dict) else ""
+            res_code = raw_code if (raw_code.isascii() and raw_code.isdigit() and 3 <= len(raw_code) <= 6) else ""
+            if status in (401, 403) or res_code == "7501":
+                self._record_auth_failure()
+                return {"ok": False, "outcome": "auth_error", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "error": f"Live GPS locate auth rejected (HTTP {status})."}
+            if status == 429:
+                return {"ok": False, "outcome": "rate_limited", "http_status": 429, "res_code": res_code, "tz_detected": "",
+                        "error": "Hyundai rate-limited live GPS locate (HTTP 429). Paused 30m."}
+            if status in (404, 405, 501):
+                return {"ok": False, "outcome": "unsupported", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "error": f"Live GPS endpoint not supported on India CCS2 (HTTP {status}). Paused 24h."}
+            if status != 200 or not isinstance(data, dict):
+                return {"ok": False, "outcome": "http_error", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "error": f"Live GPS locate returned HTTP {status}."}
+            if data.get("retCode") == "F" or data.get("error"):
+                return {"ok": False, "outcome": "rejected", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "error": f"Hyundai rejected live GPS locate (resCode={res_code or 'unknown'}). Paused 15m."}
+            msg = data.get("resMsg")
+            loc = _dig(msg, "gpsDetail") or msg if isinstance(msg, dict) else None
+            if not isinstance(loc, dict):
+                return {"ok": False, "outcome": "no_valid_fix", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "error": "Hyundai returned HTTP 200 with no GPS payload."}
+            fix_time, tz_detected = _parse_live_location_time(_dig(loc, "time"))
+            lat, lon = _gps_number(_dig(loc, "coord", "lat")), _gps_number(_dig(loc, "coord", "lon"))
+            if (not fix_time or lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180
+                    or (abs(lat) <= 0.001 and abs(lon) <= 0.001)):
+                return {"ok": False, "outcome": "no_valid_fix", "http_status": status, "res_code": res_code, "tz_detected": tz_detected,
+                        "error": f"Hyundai returned HTTP 200 without a valid dated fix (tz={tz_detected})."}
+            alt, heading, speed = map(_gps_number, (_dig(loc, "coord", "alt"), _dig(loc, "head"), _dig(loc, "speed", "value")))
+            fix = {
+                "location_time": fix_time,
+                "lat": lat,
+                "lon": lon,
+                "alt_m": alt if alt is not None and -500 <= alt <= 9000 else None,
+                "heading_deg": heading if heading is not None and 0 <= heading < 360 else None,
+                "gps_speed_kmh": speed if speed is not None and 0 <= speed <= 350 else None,
+            }
+            return {"ok": True, "outcome": "ok", "http_status": status, "res_code": res_code, "tz_detected": tz_detected, "fix": fix}
