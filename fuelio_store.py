@@ -1289,7 +1289,12 @@ class FuelioStore:
                     "repeat_months": m["interval_months"],
                     "completed": False,
                     "status": status,
-                    "notes": f"Every {m['interval_km']} km / {m['interval_months']} mo",
+                    "notes": " / ".join(
+                        p for p in (
+                            f"Every {m['interval_km']} km" if (m["interval_km"] or 0) > 0 else "",
+                            f"{m['interval_months']} mo" if (m["interval_months"] or 0) > 0 else "",
+                        ) if p
+                    ),
                 })
 
         order = {"overdue": 0, "due_soon": 1, "ok": 2, "done": 3}

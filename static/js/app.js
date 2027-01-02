@@ -1184,7 +1184,7 @@ function updateCountdowns() {
   if (ajEl && ajEl.dataset.startMs && !$("activeJourneyBanner")?.classList.contains("hidden")) {
     const liveMin = Math.max(Number(ajEl.dataset.baseDur || 0), Math.round((Date.now() - Number(ajEl.dataset.startMs)) / 60000));
     const pingTxt = ajEl.dataset.pingTs ? ` · ping ${relativeAge(ajEl.dataset.pingTs)}` : "";
-    ajEl.textContent = `${ajEl.dataset.prefix || ""}${fmtDur(liveMin)}${ajEl.dataset.fuelTxt || ""}${pingTxt}`;
+    ajEl.textContent = `${ajEl.dataset.prefix || ""}${fmtDur(liveMin)} elapsed${ajEl.dataset.fuelTxt || ""}${pingTxt}`;
   }
   const lptEl = $("livePhoneTripSummary");
   if (lptEl && lptEl.dataset.fetchedMs && !$("livePhoneTripBanner")?.classList.contains("hidden")) {
@@ -1440,7 +1440,9 @@ function renderOverview() {
   }
   const vTitle = ($("headerVehicleTitle")?.textContent || "Car OS").trim();
   $("yirBannerTitle").textContent = `Your ${yir.year || new Date().getFullYear()} in ${vTitle}`;
-  $("yirBannerSub").textContent = `${yir.fill_count ?? 0} fill-ups · ${yir.trip_count ?? 0} trips · Avg ${fmtEcon(yir.avg_kml)}`;
+  const yirFills = Number(yir.fill_count ?? 0);
+  const yirTrips = Number(yir.trip_count ?? 0);
+  $("yirBannerSub").textContent = `${yirFills} fill-up${yirFills === 1 ? "" : "s"} · ${yirTrips} trip${yirTrips === 1 ? "" : "s"} · Avg ${fmtEcon(yir.avg_kml)}`;
   if ($("yirStatLiters")) $("yirStatLiters").textContent = fmtVol(yir.total_liters, 1);
   if ($("yirStatSpend")) $("yirStatSpend").textContent = fmtINR(yir.fuel_spend_inr);
   if ($("yirStatDist")) $("yirStatDist").textContent = fmtDist(yir.trip_distance_km, 1);
@@ -1467,7 +1469,7 @@ function renderOverview() {
     ajEl.dataset.baseDur = String(aj.duration_min || 0);
     ajEl.dataset.fuelTxt = estFuel;
     ajEl.dataset.pingTs = latest?.vehicle_time || "";
-    ajEl.textContent = `${ajPrefix}${fmtDur(liveMin)}${estFuel}${pingAge}`;
+    ajEl.textContent = `${ajPrefix}${fmtDur(liveMin)} elapsed${estFuel}${pingAge}`;
   }
 
   const rawLpt = !priv && state.data?.feature_flags?.hybrid_gps ? state.data?.live_phone_trip : null;
@@ -1556,12 +1558,13 @@ function renderOverview() {
     }
     const rc = isBluelinkVeh ? (sm.range_comparison || {}) : {};
     const ageHtml = latest.vehicle_time ? ` · <span id="kpiFuelAge" data-age-ts="${esc(latest.vehicle_time)}">read ${esc(relativeAge(latest.vehicle_time))}</span>` : "";
+    const smoothedTag = (fp !== null && latest.fuel_pct != null && latest.fuel_pct !== fp) ? ` · smoothed (raw ${esc(latest.fuel_pct)}%)` : "";
     if (rc.km_to_reserve === 0 && fp !== null) {
-      $("kpiFuelSub").innerHTML = `Refuel soon (at reserve)${ageHtml}`;
+      $("kpiFuelSub").innerHTML = `Refuel soon (at reserve)${smoothedTag}${ageHtml}`;
     } else if (rc.days_to_refuel != null && rc.predicted_refuel_date) {
-      $("kpiFuelSub").innerHTML = `Next fill ~${esc(rc.days_to_refuel)}d (${esc(rc.predicted_refuel_date)})${ageHtml}`;
+      $("kpiFuelSub").innerHTML = `Next fill ~${esc(rc.days_to_refuel)}d (${esc(rc.predicted_refuel_date)})${smoothedTag}${ageHtml}`;
     } else if (realDte != null) {
-      $("kpiFuelSub").innerHTML = `Need more recent driving data for a fill date${ageHtml}`;
+      $("kpiFuelSub").innerHTML = `Need more recent driving data for a fill date${smoothedTag}${ageHtml}`;
     } else if (fp !== null && latest.fuel_pct != null && latest.fuel_pct !== fp) {
       $("kpiFuelSub").innerHTML = `Smoothed from raw ${esc(latest.fuel_pct)}%${ageHtml}`;
     } else if (!isBluelinkVeh) {
@@ -1761,8 +1764,9 @@ function renderOverview() {
   $("homeTripTime").textContent = fmtDur(ps.duration_min ?? 0);
   if ($("homeTripCoverage")) {
     const gap = Number(fStats.recovered_gap_km || 0);
-    $("homeTripCoverage").textContent = sm.tracked_coverage_pct != null
-      ? `All-time: ${sm.tracked_coverage_pct}% of odo tracked${gap > 0 ? ` (incl. ${fmtDist(gap, 0)} gap)` : ""}`
+    const recPct = sm.recorded_coverage_pct ?? sm.tracked_coverage_pct;
+    $("homeTripCoverage").textContent = recPct != null
+      ? `All-time: ${recPct}% recorded${gap > 0 ? ` (${fmtDist(gap, 0)} poll gap)` : ""}`
       : (isBluelinkVeh ? "—" : "Manual vehicle log");
   }
 
@@ -3573,6 +3577,7 @@ function renderTrips() {
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-muted tabular-nums font-semibold">${esc(String(t.start_time || "").slice(11, 16))}</span>
               <span class="badge ${badgeCls}">${esc(isMinorGap ? "Minor gap" : badgeTxt)}</span>
+              ${t.status === "active" ? '<span class="badge badge-ok">Live</span>' : ""}
               ${catName && catName !== "Private" ? `<span class="badge badge-accent">${esc(catName)}</span>` : ""}
               ${clusterBadge}
             </div>
@@ -3814,7 +3819,11 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
   const hasCost = j.trip_cost != null;
   const tripCostVal = hasCost ? j.trip_cost : (j.distance_km != null && estRate ? j.distance_km * estRate : null);
   const cpkVal = (tripCostVal != null && distKm > 0) ? (Number(tripCostVal) / distKm) : null;
-  const estLiters = (Number(j.fuel_used_l_est) > 0) ? Number(j.fuel_used_l_est) : (avgKml > 0 && distKm > 0 ? distKm / avgKml : null);
+  const rawFuelL = Number(j.fuel_used_l_est || 0);
+  const impliedKml = rawFuelL > 0 && distKm > 0 ? distKm / rawFuelL : null;
+  const useRawFuel = j.status !== "active" && distKm >= 30 && impliedKml != null && impliedKml >= 4 && impliedKml <= 30;
+  const refKml = Number(j.trip_avg_kml) > 0 ? Number(j.trip_avg_kml) : avgKml;
+  const estLiters = useRawFuel ? rawFuelL : (refKml > 0 && distKm > 0 ? distKm / refKml : null);
   const co2Kg = estLiters != null ? estLiters * 2.31 : null;
   const isEst = j.trip_cost_estimated === true || (!hasCost && tripCostVal != null);
   const tripCostSub = [isEst ? "est" : "", cpkVal != null ? fmtCostPerDist(cpkVal) : ""].filter(Boolean).join(" · ");
@@ -3834,7 +3843,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
     tripMetric("Duration", isGap ? "Gap span" : (j.duration_min != null ? fmtDur(j.duration_min) : "—")),
     tripMetric("Avg / Max", isGap ? "—" : fmtSpeed(j.avg_speed_kmh), isGap ? "" : `max ${fmtSpeed(j.max_speed_kmh)}`),
     tripMetric("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", tripCostSub),
-    tripMetric("MID / Fuel", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—", estLiters != null ? `~${fmtVol(estLiters, 2)} · ${co2Kg.toFixed(1)} kg CO₂` : ""),
+    tripMetric("MID / Fuel", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—", estLiters != null ? `~${fmtVol(estLiters, 2)}${useRawFuel ? "" : " est"} · ${co2Kg.toFixed(1)} kg CO₂` : ""),
     tripMetric(source === "bluelink" ? "GPS fixes" : "Endpoints", `${(j.points || []).length}`, j.route_source === "phone" ? "phone track" : ""),
     ...(listTrip.cluster_count >= 2 ? [tripMetric("Repeat Run", `${listTrip.cluster_count}× · ${listTrip.cluster_avg_min != null ? fmtDur(listTrip.cluster_avg_min) : "—"}`, [listTrip.cluster_delta_min != null ? (listTrip.cluster_delta_min > 0 ? `+${listTrip.cluster_delta_min}m slower` : listTrip.cluster_delta_min < 0 ? `${listTrip.cluster_delta_min}m faster` : "right on avg") : "", listTrip.cluster_avg_kml ? `avg ${fmtEcon(listTrip.cluster_avg_kml)}` : ""].filter(Boolean).join(" · "))] : []),
   ].join("");
@@ -3847,15 +3856,16 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
     return;
   }
   const points = j.points?.length ? j.points : (j.endpoints || []);
-  const recorded = j.route_kind === "recorded";
+  const recorded = j.route_kind === "recorded" && (j.points || []).length >= 2;
   const srcTag = j.route_source === "phone" ? "Phone" : "Vehicle";
-  $("routeEvidence").textContent = recorded ? `Recorded GPS (${srcTag})` : points.length ? "Endpoints only" : "No GPS track";
+  const singleFix = !recorded && (j.points || []).length === 1;
+  $("routeEvidence").textContent = recorded ? `Recorded GPS (${srcTag})` : singleFix ? `Single fix (${srcTag})` : points.length ? "Endpoints only" : "No GPS track";
   const renderedPoints = await renderJourneyPlaybackMap(id, source, points, (pts, est, metaPts, fallback) => {
     if (selection !== state.selectedTrip || isPrivacyMode()) return;
     currentRouteMetaPts = metaPts || [];
     const pb = $("playbackBar");
     if (pts.length) $("routeEvidence").textContent = (est ? (recorded ? `Estimated road - replay uses recorded ${srcTag.toLowerCase()} fixes` : "Estimated road route") :
-      recorded ? `Recorded GPS (${srcTag})` : "Endpoints only") + (fallback ? " - Road estimate unavailable" : "");
+      recorded ? `Recorded GPS (${srcTag})` : singleFix ? `Single fix (${srcTag})` : "Endpoints only") + (fallback ? " - Road estimate unavailable" : "");
     pb.classList.toggle("hidden", pts.length < 2 || !recorded);
     $("playSpeedLegend")?.classList.toggle("hidden", !(recorded && !est && metaPts?.some((p) => Number.isFinite(Number(p.gps_speed_kmh)))));
     $("playSlider").max = Math.max(0, pts.length - 1);
@@ -3863,7 +3873,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
     $("playStatusLabel").textContent = recorded ? pts.length + (srcTag === "Phone" ? " Phone GPS fixes" : " GPS fixes") : "";
     const badge = $("tripRouteSourceBadge");
     if (badge) {
-      badge.textContent = est ? "Estimated road" : recorded ? (srcTag === "Phone" ? "Phone GPS" : "GPS") : "Endpoints";
+      badge.textContent = est ? "Estimated road" : recorded ? (srcTag === "Phone" ? "Phone GPS" : "GPS") : singleFix ? "Single fix" : "Endpoints";
       badge.className = `badge ${est ? "badge-warn" : (recorded && srcTag === "Phone") ? "badge-accent" : pts.length >= 2 ? "badge-ok" : ""}`;
       badge.classList.toggle("hidden", pts.length < 1);
     }
@@ -4156,12 +4166,15 @@ function renderHealth() {
       const acTxt = latest.ac_on == null ? "Unknown" : latest.ac_on ? "On" : "Off";
       const tempSub = latest.hvac_temp_c != null ? `Set ${Number(latest.hvac_temp_c).toFixed(1)}°C` : "No set temp";
       const fanTxt = latest.hvac_blower == null ? "Unknown" : latest.hvac_blower > 0 ? `Level ${latest.hvac_blower}` : "Off";
+      const carOff = latest.ignition1 !== 1 && latest.driving_ready !== true && !(latest.hvac_blower > 0);
+      const purifierTxt = latest.air_cleaning == null ? "Unknown" : (carOff && latest.air_cleaning ? "Off (parked)" : latest.air_cleaning ? "Active" : "Standby");
+      const purifierSub = (!carOff && latest.fine_dust_pm != null) ? `PM ${latest.fine_dust_pm}` : (latest.fine_dust_pm != null && latest.fine_dust_pm > 0 ? `Last PM ${latest.fine_dust_pm}` : "");
       climEl.innerHTML = [
         healthTile("A/C", acTxt, latest.ac_on == null ? "unknown" : "ok", tempSub),
         healthTile("Fan", fanTxt, latest.hvac_blower == null ? "unknown" : "ok", latest.hvac_blower != null && latest.hvac_blower > 0 ? "Running" : ""),
         healthTile("Front Defogger", latest.front_defrost == null ? "Unknown" : latest.front_defrost ? "ON" : "Off", latest.front_defrost == null ? "unknown" : latest.front_defrost ? "warn" : "ok"),
         healthTile("Rear Heating", latest.rear_defrost == null ? "Unknown" : latest.rear_defrost ? "ON" : "Off", latest.rear_defrost == null ? "unknown" : latest.rear_defrost ? "warn" : "ok"),
-        healthTile("Air Purifier", latest.air_cleaning == null ? "Unknown" : latest.air_cleaning ? "Active" : "Standby", latest.air_cleaning == null ? "unknown" : "ok", latest.fine_dust_pm != null ? `PM ${latest.fine_dust_pm}` : ""),
+        healthTile("Air Purifier", purifierTxt, latest.air_cleaning == null ? "unknown" : "ok", purifierSub),
       ].join("");
     }
     const lampsEl = $("exteriorLampsGrid");
@@ -4953,6 +4966,25 @@ function applyDashboard(payload, fromRead = false, sample = false) {
     state.calcSeeded = true;
   }
   renderDashboard(payload);
+  // Keep open Trip Log detail pane in sync when a live poll updates an active/changed trip.
+  if (!sample && !demoMode && !tripDetailAbort && state.selectedTrip && currentTripDetail && !isPrivacyMode()) {
+    const sel = state.selectedTrip;
+    const focused = document.activeElement;
+    const editingTrip = focused && (focused.id === "journeyLabelInput" || focused.id === "journeyNotesInput");
+    const updated = (payload.fuelio?.trips || []).find((t) => Number(t.id) === Number(sel.id) && t.source === sel.source);
+    if (
+      !editingTrip &&
+      updated &&
+      (
+        updated.status !== currentTripDetail.status ||
+        Number(updated.distance_km ?? -1) !== Number(currentTripDetail.distance_km ?? -1) ||
+        String(updated.end_time || "") !== String(currentTripDetail.end_time || "") ||
+        Number(updated.snapshot_count ?? -1) !== Number(currentTripDetail.snapshot_count ?? -1)
+      )
+    ) {
+      void loadTripDetail(sel.id, sel.source, false);
+    }
+  }
 }
 
 let lastBrowserSecSig = "";

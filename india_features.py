@@ -336,7 +336,15 @@ def compute_highway_corridors(
             "avg_total_inr": round(avg_fuel + avg_toll, 0),
         })
     rows.sort(key=lambda r: (-r["trips"], -r["avg_km"]))
-    return rows[:10]
+    # Disambiguate duplicate corridor labels (e.g., two different "Evening drive" clusters).
+    top = rows[:10]
+    counts: Dict[str, int] = defaultdict(int)
+    for r in top:
+        counts[r["label"]] += 1
+    for r in top:
+        if counts[r["label"]] > 1:
+            r["label"] = f"{r['label']} · {r['avg_km']:.1f} km"
+    return top
 
 
 def compute_asc_audit(costs: List[Dict[str, Any]], asc_meta: Dict[str, Any]) -> Dict[str, Any]:

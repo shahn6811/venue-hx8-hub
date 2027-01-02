@@ -514,6 +514,8 @@ def compute_smart_insights(
     latest_odo = latest.get("odometer_km") if (latest and is_bluelink_vehicle) else None
     all_trip_km = float(f_stats.get("all_trips_dist_km") or 0.0)
     tracked_coverage_pct = round(min(100.0, (all_trip_km / latest_odo) * 100.0), 1) if (latest_odo and latest_odo > 0) else None
+    recorded_trip_km = round(sum(float(t.get("distance_km") or 0.0) for t in trips if t.get("status") != "recovered"), 1)
+    recorded_coverage_pct = round(min(100.0, (recorded_trip_km / latest_odo) * 100.0), 1) if (latest_odo and latest_odo > 0) else None
 
     # 7. Driving Pattern Heatmap (Hour of day 0..23 & Day of week Mon..Sun)
     by_hour = [{"hour": h, "trips": 0, "distance_km": 0.0} for h in range(24)]
@@ -655,6 +657,10 @@ def compute_smart_insights(
     drain_rates: List[float] = []
     total_parked_hours = 0.0
     curr_batt = latest.get("battery_12v_pct") if (latest and is_bluelink_vehicle) else None
+    # Recency-aware weighting: recent <=14d parked spans count 2x vs older spans.
+    ref_dt = _parse_dt(latest.get("vehicle_time")) if latest else None
+    drain_weighted: List[tuple[float, float]] = []
+    recent_samples = 0
     if is_bluelink_vehicle:
         sorted_snaps = sorted(
             [s for s in snaps if _parse_dt(s.get("vehicle_time"))],
@@ -664,14 +670,19 @@ def compute_smart_insights(
         prev_s = None
 
         def _flush_seg(start_s, end_s):
-            nonlocal total_parked_hours
+            nonlocal total_parked_hours, recent_samples
             if start_s is None or end_s is None or end_s is start_s or start_s.get("battery_12v_pct") is None or end_s.get("battery_12v_pct") is None:
                 return
             t0, t1 = _parse_dt(start_s.get("vehicle_time")), _parse_dt(end_s.get("vehicle_time"))
             hours = (t1 - t0).total_seconds() / 3600.0 if (t0 and t1) else 0.0
             drop = float(start_s["battery_12v_pct"]) - float(end_s["battery_12v_pct"])
             if hours >= 6.0 and 0.0 <= drop <= 35.0:
-                drain_rates.append((drop / hours) * 24.0)
+                rate = (drop / hours) * 24.0
+                drain_rates.append(rate)
+                is_recent = bool(ref_dt and t1 and (ref_dt - t1).total_seconds() <= 14 * 86400)
+                if is_recent:
+                    recent_samples += 1
+                drain_weighted.append((rate, 2.0 if is_recent else 1.0))
                 total_parked_hours += hours
 
         for s in sorted_snaps:
@@ -692,8 +703,9 @@ def compute_smart_insights(
                 prev_s = None
         _flush_seg(seg_start, prev_s)
 
-    avg_drop_day = round(sum(drain_rates) / len(drain_rates), 2) if drain_rates else None
-    batt_conf = "none" if not drain_rates else ("high" if (len(drain_rates) >= 3 and total_parked_hours >= 24.0) else ("medium" if (len(drain_rates) >= 2 or total_parked_hours >= 18.0) else "low"))
+    w_sum = sum(w for _, w in drain_weighted)
+    avg_drop_day = round(sum(r * w for r, w in drain_weighted) / w_sum, 2) if w_sum > 0 else None
+    batt_conf = "none" if not drain_rates else ("high" if (len(drain_rates) >= 3 and total_parked_hours >= 24.0 and recent_samples >= 2) else ("medium" if (len(drain_rates) >= 2 or total_parked_hours >= 18.0) else "low"))
     days_to_warn = None
     if avg_drop_day is not None and avg_drop_day > 0.1 and curr_batt is not None:
         days_to_warn = round(max(0.0, (float(curr_batt) - low_12v_thresh) / avg_drop_day), 1)
@@ -859,6 +871,8 @@ def compute_smart_insights(
         "velocity_basis_days": velocity_basis_days,
         "velocity_confidence": velocity_confidence,
         "tracked_coverage_pct": tracked_coverage_pct,
+        "recorded_trip_km": recorded_trip_km,
+        "recorded_coverage_pct": recorded_coverage_pct,
         "tyre_alerts": tyre_alerts,
         "mileage_drop_alerts": mileage_drop_alerts,
         "monthly_comparison": monthly_comparison,
@@ -868,6 +882,7 @@ def compute_smart_insights(
             "drop_pct_per_day": avg_drop_day,
             "days_to_warning": days_to_warn,
             "segments_analyzed": len(drain_rates),
+            "recent_samples": recent_samples,
             "total_parked_hours": round(total_parked_hours, 1),
             "confidence": batt_conf,
             "health_status": batt_health,

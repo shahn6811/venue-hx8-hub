@@ -174,13 +174,15 @@ function renderTimelineGroupsHtml(groups, groupBy, { onTripAttr = true, onTabAtt
                 : targetTab
                   ? `role="button" tabindex="0" aria-label="${esc(ariaLbl)}" data-tl-open-tab="${targetTab}"${focusId ? ` data-tl-focus="${focusId}"` : ""}`
                   : "";
+          const isSleepInfo = safeKind === "alert" && it.severity === "info" && /sleep/i.test(String(it.title || ""));
+          const iconName = isSleepInfo ? "moon" : (KIND_ICONS[safeKind] || "clock");
           return `
             <div class="tl-item">
               <span class="tl-dot ${safeKind} ${alertTone}" aria-hidden="true"></span>
               <div class="tl-event-card text-xs ${clickable ? "is-clickable" : ""}" ${clickAttr}>
                 <div class="flex items-start justify-between gap-2 flex-nowrap">
                   <div class="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
-                    <span class="tl-kind-chip ${safeKind} ${alertTone}" aria-hidden="true">${icon(KIND_ICONS[safeKind] || "clock", 13)}</span>
+                    <span class="tl-kind-chip ${safeKind} ${alertTone}" aria-hidden="true">${icon(iconName, 13)}</span>
                     <strong class="text-primary font-semibold truncate">${esc(titleTxt)}</strong>
                     ${badgeTxt ? `<span class="badge ${badgeCls}">${esc(badgeTxt)}</span>` : ""}
                   </div>

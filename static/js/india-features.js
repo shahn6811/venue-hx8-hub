@@ -154,10 +154,10 @@ function renderCorridors(data) {
     rows.map((r) => `<tr>
       <td class="font-medium text-primary">${esc(priv ? "Repeat Corridor" : r.label)}</td>
       <td class="num tabular-nums">${r.trips}×</td>
-      <td class="num tabular-nums">${fmtDist(r.avg_km, 1)}</td>
-      <td class="num tabular-nums">${r.avg_min != null ? fmtDur(r.avg_min) : "—"}</td>
-      <td class="num tabular-nums">${r.avg_kml != null ? fmtEcon(r.avg_kml) : "—"}</td>
-      <td class="num tabular-nums font-semibold text-primary">${fmtINR(r.avg_total_inr)}${r.avg_toll_inr > 0 ? ` <span class="text-[10px] text-muted">(${fmtINR(r.avg_toll_inr)} toll)</span>` : ""}</td>
+      <td class="num tabular-nums whitespace-nowrap">${fmtDist(r.avg_km, 1)}</td>
+      <td class="num tabular-nums whitespace-nowrap">${r.avg_min != null ? fmtDur(r.avg_min) : "—"}</td>
+      <td class="num tabular-nums whitespace-nowrap">${r.avg_kml != null ? fmtEcon(r.avg_kml) : "—"}</td>
+      <td class="num tabular-nums whitespace-nowrap font-semibold text-primary">${fmtINR(r.avg_total_inr)}${r.avg_toll_inr > 0 ? ` <span class="text-[10px] text-muted">(${fmtINR(r.avg_toll_inr)} toll)</span>` : ""}</td>
     </tr>`).join("")
   }</tbody></table></div>`;
 }
