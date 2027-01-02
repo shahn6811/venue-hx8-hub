@@ -232,6 +232,14 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
         "applies_to": "Web",
     },
     {
+        "key": "work_trips",
+        "label": "Work / Private Trip Tagging & Deduction",
+        "group": "Ownership",
+        "description": "Shows Work/Private filter chips, trip card quick-tag buttons, tag selector, and Work Mileage Deduction card. Off by default; keeps any previously saved tags intact.",
+        "default": False,
+        "applies_to": "Web",
+    },
+    {
         "key": "ui_v2_ia",
         "label": "Simplified Layout (IA v2)",
         "group": "System",

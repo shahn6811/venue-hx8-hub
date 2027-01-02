@@ -173,3 +173,30 @@ def test_live_11_single_gps_fix_is_endpoints_not_recorded(tmp_path):
     detail = st.get_journey_detail(jid)
     assert len(detail["points"]) == 1
     assert detail["route_kind"] == "endpoints"
+
+
+def test_repeat_run_ignores_stale_identical_endpoints_and_alert_includes_time(tmp_path):
+    import app as hub_app
+    trips = [
+        # Stale Bluelink pins: start === end at same parked spot -> must NOT cluster!
+        {"id": 1, "distance_km": 6.8, "duration_min": 25.0, "start_lat": 25.43, "start_lon": 83.67, "end_lat": 25.43, "end_lon": 83.67, "start_name": "A", "end_name": "A"},
+        {"id": 2, "distance_km": 12.9, "duration_min": 37.0, "start_lat": 25.43, "start_lon": 83.67, "end_lat": 25.43, "end_lon": 83.67, "start_name": "A", "end_name": "A"},
+        # Genuine repeat A -> B drives (>250m apart) -> MUST cluster!
+        {"id": 3, "distance_km": 8.0, "duration_min": 20.0, "start_lat": 25.43, "start_lon": 83.67, "end_lat": 25.50, "end_lon": 83.72, "start_name": "Home", "end_name": "Town"},
+        {"id": 4, "distance_km": 8.2, "duration_min": 22.0, "start_lat": 25.43, "start_lon": 83.67, "end_lat": 25.50, "end_lon": 83.72, "start_name": "Home", "end_name": "Town"},
+    ]
+    hub_app._attach_commute_clusters(trips)
+    assert "cluster_count" not in trips[0]
+    assert "cluster_count" not in trips[1]
+    assert trips[2]["cluster_count"] == 2
+    assert trips[3]["cluster_count"] == 2
+
+    st = TelemetryStore(tmp_path / "unlocked.db")
+    st.record_snapshot({
+        "vehicle_time": "2027-01-02 12:10:33", "fetched_at": "2027-01-02 12:10:33",
+        "source": "cached", "sleep_mode": 0, "ignition1": 0, "parking_position": 1,
+        "all_locked": False, "doors_ok": True,
+    })
+    alerts = st.get_dashboard_payload(limit_snapshots=5)["analytics"]["alerts"]
+    pu = [a for a in alerts if a["title"] == "Parked Unlocked"][0]
+    assert "as of 12:10 IST" in pu["detail"]

@@ -1863,16 +1863,35 @@ html:not([data-theme="light"]) .leaflet-bar a:hover {
   flex-direction: column;
   gap: 12px;
 }
+.trip-snap-hdr,
 .trip-snap-row {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(60px, 1fr) minmax(72px, 1.1fr) minmax(44px, 0.7fr) minmax(68px, 1fr);
   align-items: center;
   gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.trip-snap-hdr {
+  padding: 2px 10px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.trip-snap-row {
   padding: 6px 10px;
   border-radius: 9px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  font-variant-numeric: tabular-nums;
+}
+.trip-snap-row > span:nth-child(3),
+.trip-snap-row > span:nth-child(4) {
+  text-align: right;
+}
+.trip-filter-chip.hidden,
+.seg-group.hidden {
+  display: none !important;
 }
 @media (max-width: 767px) {
   .trip-hero-card { padding: 16px; }

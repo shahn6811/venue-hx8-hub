@@ -1321,8 +1321,8 @@
                 <button type="button" class="trip-filter-chip" data-trip-filter="bluelink">Bluelink</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="phone">Phone GPS</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="manual">Manual</button>
-                <button type="button" class="trip-filter-chip" data-trip-filter="work">Work</button>
-                <button type="button" class="trip-filter-chip" data-trip-filter="private">Private</button>
+                <button type="button" data-flag="work_trips" class="hidden trip-filter-chip" data-trip-filter="work">Work</button>
+                <button type="button" data-flag="work_trips" class="hidden trip-filter-chip" data-trip-filter="private">Private</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="sparse">Sparse</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="recovered">Poll Gap</button>
                 <button type="button" class="trip-filter-chip" data-trip-filter="gps">Has GPS</button>
@@ -1399,7 +1399,7 @@
                 <div class="card-subtle p-3 space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="micro-label">Tag &amp; Notes</span>
-                    <div class="seg-group" role="group" aria-label="Trip category">
+                    <div data-flag="work_trips" class="hidden seg-group" role="group" aria-label="Trip category">
                       <button id="tripTagPrivateBtn" type="button" class="subtab-btn" data-detail-cat="Private">Private</button>
                       <button id="tripTagWorkBtn" type="button" class="subtab-btn" data-detail-cat="Work">Work</button>
                     </div>
@@ -1414,6 +1414,7 @@
                 </div>
                 <div id="journeySnapshotsWrap" class="hidden pt-2 border-t border-default">
                   <div class="micro-label mb-1.5">Live Snapshots</div>
+                  <div class="trip-snap-hdr" aria-hidden="true"><span>Time</span><span>Odo</span><span class="text-right">Fuel</span><span class="text-right">Speed</span></div>
                   <div id="journeySnapshotsMini" class="max-h-36 overflow-y-auto space-y-1 text-[11px] text-secondary tabular-nums"></div>
                 </div>
               </div>

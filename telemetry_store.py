@@ -2204,10 +2204,12 @@ class TelemetryStore:
                 open_parts = [p for p, k in (("Trunk", "trunk_open"), ("Hood", "hood_open"), ("Sunroof", "sunroof_open")) if latest.get(k)]
                 alerts.append({"level": "warning", "title": "Panel Open", "detail": f"{', '.join(open_parts)} currently open."})
             parked = classify_activity(latest) in ("parked", "sleeping")
+            vt_hhmm = str(latest.get("vehicle_time") or "")[11:16]
+            as_of = f" (as of {vt_hhmm} IST)" if len(vt_hhmm) == 5 and ":" in vt_hhmm else ""
             if parked and latest.get("any_window_open"):
-                alerts.append({"level": "warning", "title": "Window Open", "detail": "A window was open at the last parked reading."})
+                alerts.append({"level": "warning", "title": "Window Open", "detail": f"A window was open at the last parked reading{as_of}."})
             if parked and latest.get("all_locked") is False:
-                alerts.append({"level": "danger", "title": "Parked Unlocked", "detail": "Door locks reported unlocked at the last parked reading."})
+                alerts.append({"level": "danger", "title": "Parked Unlocked", "detail": f"Door locks reported unlocked at the last parked reading{as_of}."})
             dust = latest.get("fine_dust_pm")
             if dust is not None and dust >= int(settings["high_dust_alert"]):
                 dust_lvl = latest.get("fine_dust_level")
