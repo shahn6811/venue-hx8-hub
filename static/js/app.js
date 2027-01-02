@@ -10,6 +10,7 @@ import { icon } from "./icons.js";
 import { abortFeaturesRequests, clearPrivacyFeatureOutputs, openFeaturesSubTab, renderFeaturesPanel, runMultiCalc, wireFeaturesEvents } from "./features.js";
 import { openBreakdownModal, renderIndiaFeatures, renderIndiaTripExtras, wireIndiaEvents } from "./india-features.js";
 import { renderGuidePage, wireGuideEvents } from "./guide.js";
+import { clearAiHistoryForPrivacy, closeAiDrawer, initAiAssistant } from "./ai-assistant.js";
 import {
   applyVehicleAccent,
   closeOverlay,
@@ -7686,6 +7687,80 @@ wireRemoteEvents();
 wireFeaturesEvents(applyDashboard, showToast);
 wireIndiaEvents(applyDashboard, showToast, () => currentTripDetail);
 wireGuideEvents(() => state.data);
+initAiAssistant({
+  isEnabled: () => Boolean(state.data?.feature_flags?.ai_assistant),
+  isDemo: () => demoMode,
+  showToast,
+  getContext: () => ({
+    active_tab: state.activeTab || "overview",
+    active_period: state.period || "all",
+    vehicle_id: state.vehicleId || state.data?.active_vehicle_id || null,
+    selected_trip_id: currentTripDetail?.id ?? null,
+    privacy_mode: isPrivacyMode(),
+  }),
+  handleAction: async (action, btn) => {
+    const p = action?.payload || {};
+    if (action.kind === "navigate_to_tab" && p.tab_id) {
+      closeAiDrawer();
+      switchTab(p.tab_id);
+      return;
+    }
+    if (action.kind === "draft_fuel_log") {
+      closeAiDrawer();
+      openRefuelModal(null, false);
+      if (p.cost_inr != null) $("refuelCost").value = p.cost_inr;
+      if (p.liters_actual != null) $("refuelLiters").value = p.liters_actual;
+      if (p.price_per_l != null) $("refuelPrice").value = p.price_per_l;
+      if (p.odometer_km != null) $("refuelOdo").value = p.odometer_km;
+      if (p.station) $("refuelStation").value = p.station;
+      if (p.fuel_type) $("refuelType").value = p.fuel_type;
+      if (typeof p.full_tank === "boolean") $("refuelFull").checked = p.full_tank;
+      showToast("Draft fill-up loaded — review and tap Save.", "info");
+      return;
+    }
+    if (action.kind === "draft_expense") {
+      closeAiDrawer();
+      switchTab("costs");
+      if (p.amount_inr != null && $("costAmount")) $("costAmount").value = p.amount_inr;
+      if (p.notes != null && $("costNotes")) $("costNotes").value = p.notes;
+      const catSel = $("costCategory");
+      if (catSel && p.category) {
+        const opt = Array.from(catSel.options).find((o) => o.text.toLowerCase().includes(String(p.category).toLowerCase()));
+        if (opt) catSel.value = opt.value;
+      }
+      $("costAmount")?.focus();
+      showToast("Draft expense loaded — review and submit.", "info");
+      return;
+    }
+    if (action.kind === "draft_reminder") {
+      if (btn) btn.disabled = true;
+      const r = await smartWrite("/api/reminders", {
+        method: "POST",
+        body: { title: p.title, due_date: p.due_date || null, due_odo_km: p.due_odo_km ?? null, notes: p.notes || "", vehicle_id: state.vehicleId || 1 },
+        label: `Reminder: ${p.title}`,
+      });
+      if (r?.dashboard) applyDashboard(r.dashboard);
+      if (btn) btn.textContent = r?.ok ? "Saved" : "Queued";
+      showToast("Reminder saved.", "success");
+      return;
+    }
+    if (action.kind === "draft_parking_note") {
+      if (btn) btn.disabled = true;
+      const r = await smartWrite("/api/parking-note", {
+        method: "POST",
+        body: { note: p.note, timer_min: p.timer_minutes || 0 },
+        label: `Parking: ${p.note}`,
+      });
+      if (r?.dashboard) applyDashboard(r.dashboard);
+      if (btn) btn.textContent = r?.ok ? "Saved" : "Queued";
+      showToast("Parking note saved.", "success");
+    }
+  },
+});
+// Ensure cached AI insights clear whenever Privacy Mode is active
+document.addEventListener("click", (e) => {
+  if (e.target?.closest?.("#privacyToggleBtn") && isPrivacyMode()) clearAiHistoryForPrivacy();
+});
 
 const initParams = new URLSearchParams(window.location.search);
 const initTab = initParams.get("tab");

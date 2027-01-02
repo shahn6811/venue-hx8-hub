@@ -248,6 +248,14 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
         "applies_to": "Web",
     },
     {
+        "key": "ai_assistant",
+        "label": "AI Copilot (Ask AI Drawer)",
+        "group": "System",
+        "description": "Free-tier Gemini assistant with live vehicle context, proactive insights, streaming replies, and review-before-save draft actions. Never runs Wake/Remote commands.",
+        "default": False,
+        "applies_to": "Both",
+    },
+    {
         "key": "ui_v2_ia",
         "label": "Simplified Layout (IA v2)",
         "group": "System",

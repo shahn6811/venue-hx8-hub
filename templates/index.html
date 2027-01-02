@@ -225,6 +225,9 @@
             <button id="openCmdBtnTop" type="button" class="icon-btn lg:hidden hide-xs" aria-haspopup="dialog" title="Search" aria-label="Search">
               <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             </button>
+            <button id="openAiDrawerBtn" type="button" data-flag="ai_assistant" class="hidden icon-btn text-accent" aria-haspopup="dialog" title="Ask AI Copilot (Ctrl+J)" aria-label="Ask AI Copilot">
+              <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            </button>
             <button id="openSettingsBtn" type="button" class="icon-btn" aria-haspopup="dialog" title="Settings" aria-label="Settings">
               <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
             </button>
@@ -2948,6 +2951,56 @@ BLUELINK_PIN=your_pin</pre>
       </div>
       <div id="receiptLightboxBody" class="receipt-lightbox-body"></div>
     </div>
+  </div>
+
+  <!-- AI Copilot Slide-Over Drawer (feature-gated: ai_assistant) -->
+  <div id="aiDrawerBackdrop" role="dialog" aria-modal="true" aria-labelledby="aiDrawerTitle" class="hidden ai-drawer-backdrop no-print">
+    <aside id="aiDrawer" class="ai-drawer">
+      <div class="ai-drawer-head">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h2 id="aiDrawerTitle" class="text-sm font-semibold text-primary">Venue Copilot</h2>
+            <span id="aiContextBadge" class="ai-ctx-badge">Context: overview</span>
+            <span id="aiPrivacyBadge" class="hidden ai-priv-badge">Privacy ON</span>
+          </div>
+          <p class="text-[11px] text-muted mt-0.5">Live telemetry Q&amp;A · Drafts require review · Zero car wakes</p>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button id="aiExpandBtn" type="button" class="btn btn-sm btn-ghost hide-sm">Wide</button>
+          <button id="aiHistoryToggleBtn" type="button" class="btn btn-sm btn-ghost" title="Conversation history">History</button>
+          <button id="aiNewThreadBtn" type="button" class="btn btn-sm btn-ghost" title="New conversation">New</button>
+          <button id="closeAiDrawerBtn" type="button" class="btn btn-sm" aria-label="Close AI Copilot">Close</button>
+        </div>
+      </div>
+
+      <div id="aiUnconfiguredNote" class="hidden ai-unconf-note">
+        Set <code>GEMINI_API_KEY</code> on the server to enable AI replies. Proactive insights below still run locally (₹0).
+      </div>
+
+      <div id="aiHistoryPanel" class="hidden ai-history-panel">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">Saved Threads</span>
+          <button id="aiClearAllBtn" type="button" class="btn btn-sm btn-ghost text-danger">Clear All</button>
+        </div>
+        <div id="aiHistoryList" class="space-y-1"></div>
+      </div>
+
+      <div class="ai-drawer-body">
+        <div id="aiInsightsStrip" class="hidden ai-insights-strip"></div>
+        <div id="aiWelcome" class="ai-welcome">
+          <div class="text-sm font-semibold text-primary">Ask anything about your Venue HX8</div>
+          <p class="text-xs text-muted mt-1">Query trips, fuel efficiency, 12V battery trends, budgets, or draft a fill-up, expense, reminder, or parking note.</p>
+          <div id="aiStarterChips" class="ai-chips"></div>
+        </div>
+        <div id="aiMessages" class="ai-messages" aria-live="polite"></div>
+      </div>
+
+      <form id="aiComposer" class="ai-composer">
+        <input id="aiInput" type="text" maxlength="2000" autocomplete="off" placeholder="Ask about mileage, 12V, trips, or draft a fill-up…" class="app-input" />
+        <button id="aiSendBtn" type="submit" class="btn btn-primary shrink-0">Send</button>
+        <button id="aiStopBtn" type="button" class="hidden btn btn-warn shrink-0">Stop</button>
+      </form>
+    </aside>
   </div>
 
   <!-- Non-blocking Toast Container -->
