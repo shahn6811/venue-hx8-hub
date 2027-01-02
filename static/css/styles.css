@@ -3363,7 +3363,7 @@ a[href="/phone-gps"][hidden] {display:none !important}
 
 /* Offline controls */
 #offlineBadge { min-height:44px; min-width:44px; max-width:132px; white-space:normal; cursor:pointer; }
-#updateHub:not([hidden]) { position:fixed; right:1rem; bottom:6rem; z-index:var(--z-update); }
+#updateHub:not([hidden]) { position:fixed; left:50%; transform:translateX(-50%); top:calc(env(safe-area-inset-top) + 4.25rem); min-height:44px; max-width:calc(100vw - 24px); white-space:nowrap; box-shadow:var(--shadow-modal); z-index:var(--z-update); }
 #updateHub[hidden], #pwaInstallBtn[hidden], [data-demo="true"] :is(#packTools,#backupTools,[data-gen-rpt],a[href^="/api/"],#offlineBadge,#installHelp) {display:none!important}
 dialog.offline-review { margin:auto; width:min(92vw,440px); max-height:85dvh; overflow:auto; color:var(--text); overflow-wrap:anywhere; }
 dialog.offline-review::backdrop {background:rgb(0 0 0 / 55%)}
@@ -3763,6 +3763,7 @@ dialog.shell-dialog .btn { min-height: 40px; }
 .overview-map-legend > span { display: inline-flex; align-items: center; gap: 5px; }
 .leg-dot { width: 8px; height: 8px; border-radius: 9999px; display: inline-block; }
 .leg-latest { background: var(--ok); }
+.leg-latest.is-stale { background: var(--warn); }
 .leg-dwell { background: var(--accent); opacity: 0.75; }
 .leg-line { width: 14px; height: 3px; border-radius: 2px; background: var(--accent); display: inline-block; }
 .action-radar-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }

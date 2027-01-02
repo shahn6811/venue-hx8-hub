@@ -246,8 +246,38 @@ const VALID_MID_MODES = new Set(["drive", "refuel", "accum"]);
 let midMode = (() => { try { const v = localStorage.getItem("venue_mid_mode") || "drive"; return VALID_MID_MODES.has(v) ? v : "drive"; } catch { return "drive"; } })();
 let pendingRemoteAction = null;
 let remoteDurationMin = 5;
+let locateInFlight = false;
+let locateInFlightStartMs = 0;
+let locateInFlightTimer = null;
+
+function updateLocateInFlightUI() {
+  if (!locateInFlight) return;
+  const elapsed = Math.max(0, Math.floor((Date.now() - locateInFlightStartMs) / 1000));
+  const btn = $("liveLocateBtn");
+  const note = $("locateStatusNote");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `Locating… ${elapsed}s`;
+  }
+  if (note) {
+    note.textContent = `Waiting for car GPS (${elapsed}s / 90s) — don't close tab · no auto-retry`;
+    note.classList.remove("hidden");
+  }
+}
+
+function fmtMaxSpeedLabel(avg, max) {
+  if (max == null || !(Number(max) > 0)) return "";
+  if (avg != null && Number(avg) > 0 && Number(max) < Number(avg)) {
+    return `sampled ${fmtSpeed(max)} (peak missed)`;
+  }
+  return `max ${fmtSpeed(max)}`;
+}
 
 function renderLocateState() {
+  if (locateInFlight) {
+    updateLocateInFlightUI();
+    return;
+  }
   const ls = state.data?.locate_status;
   const note = $("locateStatusNote");
   const btn = $("liveLocateBtn");
@@ -270,7 +300,10 @@ function renderLocateState() {
     note.textContent = [`${rem}/${bud} locates left (24h)`, ...lastParts].join(" · ");
     note.classList.remove("hidden");
   }
-  if (btn) btn.disabled = demoMode || !navigator.onLine || !connectedVehicle();
+  if (btn) {
+    btn.textContent = "Locate Car";
+    btn.disabled = demoMode || !navigator.onLine || !connectedVehicle();
+  }
 }
 
 function getLocateSafety() {
@@ -295,6 +328,7 @@ function syncLocateProceedState() {
 }
 
 function openLocateConfirm() {
+  if (locateInFlight) return;
   if (!state.data?.feature_flags?.live_gps_locate) return;
   if (demoMode) return showToast("Exit Demo Mode to locate your real vehicle.", "info");
   const st = getLocateSafety();
@@ -337,11 +371,14 @@ function openLocateConfirm() {
 }
 
 async function triggerLiveLocate() {
-  if (demoMode) return;
+  if (demoMode || locateInFlight) return;
   const ovr = Boolean($("locateStaleOverrideChk")?.checked);
   void closeOverlay("locateConfirmModal", { force: true, silent: true });
-  const btn = $("liveLocateBtn");
-  if (btn) btn.disabled = true;
+  locateInFlight = true;
+  locateInFlightStartMs = Date.now();
+  if (locateInFlightTimer) clearInterval(locateInFlightTimer);
+  locateInFlightTimer = setInterval(updateLocateInFlightUI, 1000);
+  updateLocateInFlightUI();
   try {
     const body = { confirmed: true };
     if (ovr) body.override_stale_12v = true;
@@ -354,16 +391,23 @@ async function triggerLiveLocate() {
     const j = await r.json().catch(() => ({}));
     if (j.locate_status && state.data) state.data.locate_status = j.locate_status;
     if (j.dashboard) applyDashboard(j.dashboard);
-    renderLocateState();
     if (r.ok && j.result?.ok) {
-      showToast(`Live GPS ok (HTTP ${j.result.http_status || 200}, tz=${j.result.tz_detected || "?"}).`, "success");
+      const dur = typeof j.result.elapsed_s === "number" ? `, ${j.result.elapsed_s.toFixed(1)}s` : "";
+      showToast(`Live GPS ok (HTTP ${j.result.http_status || 200}, tz=${j.result.tz_detected || "?"}${dur}).`, "success");
     } else {
       showToast(j.error || `Locate failed (HTTP ${r.status}).`, "warning");
     }
   } catch {
     showToast("Network error during live GPS locate — NOT auto-retrying.", "danger");
   } finally {
-    if (btn) btn.disabled = demoMode || !navigator.onLine || !connectedVehicle();
+    if (locateInFlightTimer) {
+      clearInterval(locateInFlightTimer);
+      locateInFlightTimer = null;
+    }
+    locateInFlight = false;
+    const btn = $("liveLocateBtn");
+    if (btn) btn.textContent = "Locate Car";
+    renderLocateState();
   }
 }
 
@@ -3681,7 +3725,11 @@ function renderTrips() {
         : [
             `<span>${t.duration_min != null ? fmtDur(t.duration_min) : "—"}</span>`,
             t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : "",
-            t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : "",
+            t.max_speed_kmh
+              ? (t.avg_speed_kmh && Number(t.max_speed_kmh) < Number(t.avg_speed_kmh)
+                ? `<span title="5-min polling missed the peak speed (sampled ${esc(fmtSpeed(t.max_speed_kmh))})">peak missed</span>`
+                : `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>`)
+              : "",
           ].filter(Boolean);
     const workFlagOn = Boolean(state.data?.feature_flags?.work_trips);
     const catName = workFlagOn ? getTripCategoryName(t) : "Private";
@@ -3966,7 +4014,7 @@ async function loadTripDetail(id, source = "bluelink", explicit = false) {
   $("journeyMetricsGrid").innerHTML = [
     tripMetric("Distance", fmtDist(j.distance_km, 2), distSub),
     tripMetric("Duration", isGap ? "Gap span" : (j.duration_min != null ? fmtDur(j.duration_min) : "—")),
-    tripMetric("Avg / Max", isGap ? "—" : fmtSpeed(j.avg_speed_kmh), isGap ? "" : `max ${fmtSpeed(j.max_speed_kmh)}`),
+    tripMetric("Avg / Max", isGap ? "—" : fmtSpeed(j.avg_speed_kmh), isGap ? "" : fmtMaxSpeedLabel(j.avg_speed_kmh, j.max_speed_kmh)),
     tripMetric("Cost", tripCostVal != null ? fmtINR(tripCostVal) : "—", tripCostSub),
     tripMetric("MID / Fuel", j.trip_avg_kml ? fmtEcon(j.trip_avg_kml) : "—", estLiters != null ? `~${fmtVol(estLiters, 2)}${useRawFuel ? "" : " est"} · ${co2Kg.toFixed(1)} kg CO₂` : ""),
     tripMetric(source === "bluelink" ? "GPS fixes" : "Endpoints", `${(j.points || []).length}`, j.route_source === "phone" ? "phone track" : ""),
@@ -6124,7 +6172,7 @@ function wireEvents() {
           </div>
           <div class="trip-cmp-row"><span class="text-muted">Distance</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtDist(x.distance_km, 2)}</strong>${delta("distance_km", dFac, dUnit, "low")}</span></div>
           <div class="trip-cmp-row"><span class="text-muted">Duration</span><span class="flex items-center gap-1.5"><strong class="text-primary">${x.status === "recovered" || x.quality === "sparse" ? "Gap span" : (x.duration_min != null ? fmtDur(x.duration_min) : "—")}</strong></span></div>
-          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${x.status === "recovered" || x.quality === "sparse" ? "—" : fmtSpeed(x.avg_speed_kmh)}</strong>${x.status === "recovered" || x.quality === "sparse" ? "" : ` <span class="text-muted">/ ${fmtSpeed(x.max_speed_kmh)}</span>`}</span></div>
+          <div class="trip-cmp-row"><span class="text-muted">Avg / Max</span><span><strong class="text-primary">${x.status === "recovered" || x.quality === "sparse" ? "—" : fmtSpeed(x.avg_speed_kmh)}</strong>${x.status === "recovered" || x.quality === "sparse" ? "" : ` <span class="text-muted">/ ${x.avg_speed_kmh && x.max_speed_kmh != null && Number(x.max_speed_kmh) < Number(x.avg_speed_kmh) ? `sampled ${fmtSpeed(x.max_speed_kmh)}` : fmtSpeed(x.max_speed_kmh)}</span>`}</span></div>
           <div class="trip-cmp-row"><span class="text-muted">Cost</span><span class="flex items-center gap-1.5"><strong class="text-primary tabular-nums">${esc(costTxt)}</strong>${delta("trip_cost", 1, "", "low", "₹")}</span></div>
           <div class="trip-cmp-row"><span class="text-muted">Fuel Used</span><strong class="text-primary tabular-nums">${esc(fuelTxt)}</strong></div>
           <div class="trip-cmp-row"><span class="text-muted">MID</span><span class="flex items-center gap-1.5"><strong class="text-primary">${fmtEcon(x.trip_avg_kml)}</strong>${delta("trip_avg_kml", eFac, eUnit, "high")}</span></div>
