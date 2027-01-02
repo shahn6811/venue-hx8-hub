@@ -413,14 +413,15 @@ def reset_model_cache() -> None:
             cache["models"] = []
 
 
-def _model_rank(name: str) -> Tuple[int, int, int, int, int]:
-    is_flash = 1 if "flash" in name else 0
+def _model_rank(name: str) -> Tuple[int, int, int, int, int, int]:
     is_stable = 0 if ("preview" in name or "exp" in name) else 1
+    is_element = 1 if any(el in name for el in ("helium", "hydrogen", "neon", "carbon", "argon")) else 0
+    is_flash = 1 if "flash" in name else 0
     is_lite = 1 if "lite" in name else 0
     m = re.search(r"gemini-(\d+)(?:\.(\d+))?", name)
-    major = int(m.group(1)) if m else 0
+    major = int(m.group(1)) if m else (4 if is_element else 0)
     minor = int(m.group(2)) if (m and m.group(2)) else 0
-    return (is_flash, is_stable, major, minor, is_lite)
+    return (is_stable, 1 if (is_element or is_flash) else 0, major, is_element, minor, is_lite)
 
 
 def discover_gemini_model_details(api_key: str, timeout_s: float = 10.0) -> List[Dict[str, str]]:
@@ -462,7 +463,7 @@ def discover_gemini_model_details(api_key: str, timeout_s: float = 10.0) -> List
         seen.add(short)
         candidates.append({"id": short, "label": _pretty_model_label(short, str(item.get("displayName") or ""))})
     candidates.sort(key=lambda d: _model_rank(d["id"]), reverse=True)
-    top = candidates[:12]
+    top = candidates[:20]
     if top:
         with _DISCOVER_LOCK:
             _DISCOVER_CACHE["ts"] = now
@@ -622,7 +623,7 @@ def list_available_models(
         "providers": st,
         "default_model": chain[0] if chain else active_model_list()[0],
         "env_model": env_model or None,
-        "models": merged[:24],
+        "models": merged[:32],
     }
 
 
