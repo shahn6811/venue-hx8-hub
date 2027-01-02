@@ -28,6 +28,9 @@ DEBUG = os.environ.get("TELEMETRY_DEBUG", "false").lower() in ("1", "true", "yes
 MIN_WAKE_12V_PCT = 65
 DAILY_WAKE_BUDGET = 6
 STALE_12V_MAX_HOURS = 24
+# Experimental manual-only GET /location probe guardrails (server-enforced).
+LOCATE_COOLDOWN_S = 300
+DAILY_LOCATE_BUDGET = 6
 
 DEFAULT_SETTINGS = {
     "auto_poll_enabled": True,

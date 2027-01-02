@@ -224,6 +224,14 @@ FEATURE_REGISTRY: List[Dict[str, Any]] = [
     {"key": "driving_streaks", "label": "Driving Streaks & Fuel-Price Timing", "group": "India Suite", "description": "Highlights longest drive, best tank, quietest night run, top pump & 6-mo price range.", "default": False, "applies_to": "Both"},
     {"key": "breakdown_mode", "label": "One-Tap Roadside Breakdown Screen", "group": "India Suite", "description": "High-contrast offline emergency card with cached GPS, RSA, policy & ICE numbers (0 wakes).", "default": False, "applies_to": "Web"},
     {
+        "key": "live_gps_locate",
+        "label": "Manual Live GPS Locate Probe (Experimental)",
+        "group": "Telemetry",
+        "description": "Adds a manual-only Locate Car button calling GET /location (5m cooldown, 6/24h cap, 65% parked 12V floor, 0 auto-retries, circuit-breaks on 4xx/retCode=F). Never runs on cron or in the background.",
+        "default": False,
+        "applies_to": "Web",
+    },
+    {
         "key": "bluelink_remote_controls",
         "label": "Remote Car Controls (Lock / Engine / Climate / Lights)",
         "group": "Telemetry",
