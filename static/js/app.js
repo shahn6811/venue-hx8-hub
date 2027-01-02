@@ -707,7 +707,8 @@ function isoWeekKey(dateStr) {
 }
 function getFilteredTrips(allTrips) {
   const priv = isPrivacyMode();
-  const activeFilter = state.tripFilter || "all";
+  const rawFilter = state.tripFilter || "all";
+  const activeFilter = (!state.data?.feature_flags?.work_trips && (rawFilter === "work" || rawFilter === "private")) ? "all" : rawFilter;
   const q = ($("tripSearchInput")?.value || "").trim().toLowerCase();
   return (allTrips || []).filter((t) => {
     const cat = getTripCategoryName(t);
@@ -2290,7 +2291,8 @@ function renderSmart() {
   }
 
   const wd = sm.work_deduction || {};
-  const showWork = (wd.work_trips || 0) > 0 || Boolean(state.data.settings?.track_business_mileage);
+  const workFlagOn = Boolean(state.data?.feature_flags?.work_trips);
+  const showWork = workFlagOn && ((wd.work_trips || 0) > 0 || Boolean(state.data.settings?.track_business_mileage));
   $("smWorkCard")?.classList.toggle("hidden", !showWork);
   const midRow = $("smMidRow");
   if (midRow) {
@@ -3504,7 +3506,8 @@ function renderTrips() {
   }
   if ($("runCompareBtn")) $("runCompareBtn").disabled = allTrips.length < 2;
 
-  const activeFilter = state.tripFilter || "all";
+  const rawFilter = state.tripFilter || "all";
+  const activeFilter = (!state.data?.feature_flags?.work_trips && (rawFilter === "work" || rawFilter === "private")) ? "all" : rawFilter;
   document.querySelectorAll("[data-trip-filter]").forEach((b) => b.classList.toggle("is-active", b.dataset.tripFilter === activeFilter));
   const q = ($("tripSearchInput").value || "").trim().toLowerCase();
   const trips = getFilteredTrips(allTrips);
@@ -3559,7 +3562,8 @@ function renderTrips() {
             t.avg_speed_kmh ? `<span>avg ${fmtSpeed(t.avg_speed_kmh)}</span>` : "",
             t.max_speed_kmh ? `<span>max ${fmtSpeed(t.max_speed_kmh)}</span>` : "",
           ].filter(Boolean);
-    const catName = getTripCategoryName(t);
+    const workFlagOn = Boolean(state.data?.feature_flags?.work_trips);
+    const catName = workFlagOn ? getTripCategoryName(t) : "Private";
     const isMinorGap = isMinorGapTrip(t);
     const clusterDelta = t.cluster_delta_min != null
       ? (t.cluster_delta_min > 0 ? `+${t.cluster_delta_min}m` : t.cluster_delta_min < 0 ? `−${Math.abs(t.cluster_delta_min)}m` : "avg")
@@ -3567,7 +3571,7 @@ function renderTrips() {
     const clusterBadge = t.cluster_count >= 2
       ? `<span class="badge" title="Repeat run vs average duration">${t.cluster_count}×${clusterDelta ? ` · ${clusterDelta}` : ""}</span>`
       : "";
-    const canQuickTag = !isGap && !priv && !demoMode;
+    const canQuickTag = workFlagOn && !isGap && !priv && !demoMode;
     const canLogGap = isGap && !priv && !demoMode;
     const padRight = canLogGap ? 'style="padding-right:96px"' : canQuickTag ? 'style="padding-right:64px"' : "";
     return `

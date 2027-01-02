@@ -299,7 +299,7 @@ export function buildDemoDashboard() {
       toll_trip_match: false, e20_breakeven: false, bunk_trust_tags: false, india_doc_presets: false,
       service_checklist: false, wash_care_counter: false, seasonal_coach: false, highway_corridors: false,
       asc_bill_auditor: false, fastag_wallet: false, pump_blackbox: false, resale_dossier: false,
-      trip_postcard: false, arai_cab_gauge: false, driving_streaks: false, breakdown_mode: false,
+      trip_postcard: false, arai_cab_gauge: false, driving_streaks: false, breakdown_mode: false, work_trips: false,
     },
     feature_registry: [
       { key: "hybrid_gps", label: "Optional phone trips", group: "System", description: "Unavailable in demo.", default: false, applies_to: "Both", enabled: false },
@@ -345,6 +345,7 @@ export function buildDemoDashboard() {
       { key: "driving_streaks", label: "Driving Streaks & Fuel-Price Timing", group: "India Suite", description: "Longest drive, best tank, night run, top pump & 6-mo price range.", default: false, applies_to: "Both", enabled: false },
       { key: "breakdown_mode", label: "One-Tap Roadside Breakdown Screen", group: "India Suite", description: "Offline emergency card with cached GPS, RSA, policy & ICE.", default: false, applies_to: "Web", enabled: false },
       { key: "bluelink_remote_controls", label: "Remote Car Controls (Lock / Engine / Climate / Lights)", group: "Telemetry", description: "PIN-protected, cooldown-gated Hyundai Bluelink remote actions. Off by default.", default: false, applies_to: "Web", enabled: false },
+      { key: "work_trips", label: "Work / Private Trip Tagging & Deduction", group: "Ownership", description: "Work/Private chips, quick-tag pills, tag toggle, and mileage deduction card. Off by default.", default: false, applies_to: "Web", enabled: false },
       { key: "ui_v2_ia", label: "Simplified Layout (IA v2)", group: "System", description: "Streamlined 5-pillar navigation + flag presets + instant Classic/v2 switcher.", default: false, applies_to: "Both", enabled: false },
     ],
     india: {

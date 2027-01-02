@@ -986,6 +986,10 @@ def _attach_commute_clusters(trips: list[dict[str, Any]], radius_m: float = 350.
                 continue
             if (abs(slat) < 1e-6 and abs(slon) < 1e-6) or (abs(elat) < 1e-6 and abs(elon) < 1e-6):
                 continue
+            # Ignore stale/identical endpoint pins (e.g. lagged Bluelink parked GPS) so unrelated drives
+            # do not falsely cluster into Repeat Run badges.
+            if _haversine_m(slat, slon, elat, elon) < 250.0:
+                continue
         except (KeyError, TypeError, ValueError):
             continue
         hit = None
