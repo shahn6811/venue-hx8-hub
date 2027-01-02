@@ -167,8 +167,11 @@ def test_probe_live_location_client_parses_single_get(monkeypatch):
 
     out = client.probe_live_location()
     assert out["ok"] is True and out["tz_detected"] == "utc"
+    assert isinstance(out["elapsed_s"], float) and out["elapsed_s"] >= 0.0
     assert api.session.get.call_count == 1
     assert api.session.get.call_args.args[0].endswith("/vehicles/v1/location")
+    to = api.session.get.call_args.kwargs["timeout"]
+    assert isinstance(to, tuple) and to[0] == 10.0 and 80.0 <= to[1] <= 90.0
 
 
 def test_probe_live_location_requests_timeout_and_sanitized_exc_type(monkeypatch, tmp_path):
@@ -228,6 +231,7 @@ def test_probe_live_location_requests_timeout_and_sanitized_exc_type(monkeypatch
     res_sdk = c_sdk.probe_live_location()
     assert res_sdk["ok"] is False and res_sdk["outcome"] == "timeout"
     assert res_sdk["exc_type"] == "RequestTimeoutError"
+    assert isinstance(res_sdk["elapsed_s"], float) and res_sdk["elapsed_s"] >= 0.0
     assert "secret.example" not in res_sdk["error"]
     assert c_sdk._vm is None and api_sdk.session.get.call_count == 1
 
@@ -236,6 +240,7 @@ def test_probe_live_location_requests_timeout_and_sanitized_exc_type(monkeypatch
     r3 = client3.post("/api/location/locate", json={"confirmed": True})
     assert r3.status_code == 504
     assert r3.get_json()["result"]["exc_type"] == "RequestTimeoutError"
+    assert isinstance(r3.get_json()["result"]["elapsed_s"], float)
     assert store3.locate_status()["circuit_remaining_s"] > 0
     ev3 = store3.get_recent_events("gps_locate", limit=1)
-    assert ev3 and "timeout: RequestTimeoutError" in ev3[0]["message"]
+    assert ev3 and "timeout: RequestTimeoutError" in ev3[0]["message"] and "s, HTTP" in ev3[0]["message"]

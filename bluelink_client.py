@@ -1020,7 +1020,7 @@ class BluelinkClient:
     def probe_live_location(self) -> Dict[str, Any]:
         """Single zero-retry experimental GET /vehicles/{id}/location call for Hyundai India."""
         with self._lock:
-            self._deadline = time.monotonic() + 45
+            self._deadline = time.monotonic() + 105
             self._check_circuit_breaker()
             vm = self._ensure_vm()
             try:
@@ -1037,28 +1037,34 @@ class BluelinkClient:
             api = vm.api
             ccs2 = getattr(vehicle, "ccu_ccs2_protocol_support", 1) or 1
             url = f"{api.SPA_API_URL}vehicles/{vehicle.id}/location"
+            read_timeout = self._timeout(90)
+            connect_timeout = min(10.0, read_timeout)
+            t0 = time.monotonic()
             try:
                 resp = api.session.get(
                     url,
                     headers=api._get_authenticated_headers(vm.token, ccs2),
-                    timeout=self._timeout(30),
+                    timeout=(connect_timeout, read_timeout),
                 )
             except (TimeoutError, requests.exceptions.Timeout, RequestTimeoutError) as exc:
+                elapsed_s = round(max(0.0, time.monotonic() - t0), 1)
                 self._vm = None
                 exc_name = _safe_exc_name(exc)
-                logger.warning("Live GPS locate timeout (%s)", exc_name)
+                logger.warning("Live GPS locate timeout (%s, %.1fs)", exc_name, elapsed_s)
                 return {"ok": False, "outcome": "timeout", "http_status": None, "res_code": "", "tz_detected": "",
-                        "exc_type": exc_name,
-                        "error": f"Hyundai India GET /location timed out ({exc_name}) — paused 15m, NOT auto-retrying."}
+                        "exc_type": exc_name, "elapsed_s": elapsed_s,
+                        "error": f"Hyundai India GET /location timed out ({exc_name} after {elapsed_s:.1f}s) — paused 15m, NOT auto-retrying."}
             except Exception as exc:
+                elapsed_s = round(max(0.0, time.monotonic() - t0), 1)
                 if isinstance(exc, (requests.exceptions.ConnectionError, OSError)):
                     self._vm = None
                 exc_name = _safe_exc_name(exc)
-                logger.warning("Live GPS locate transport error (%s)", exc_name)
+                logger.warning("Live GPS locate transport error (%s, %.1fs)", exc_name, elapsed_s)
                 return {"ok": False, "outcome": "transport_error", "http_status": None, "res_code": "", "tz_detected": "",
-                        "exc_type": exc_name,
-                        "error": f"Live GPS locate failed ({exc_name}) — NOT auto-retrying."}
+                        "exc_type": exc_name, "elapsed_s": elapsed_s,
+                        "error": f"Live GPS locate failed ({exc_name} after {elapsed_s:.1f}s) — NOT auto-retrying."}
 
+            elapsed_s = round(max(0.0, time.monotonic() - t0), 1)
             status = int(getattr(resp, "status_code", 0) or 0)
             try:
                 data = resp.json()
@@ -1069,29 +1075,36 @@ class BluelinkClient:
             if status in (401, 403) or res_code == "7501":
                 self._record_auth_failure()
                 return {"ok": False, "outcome": "auth_error", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "elapsed_s": elapsed_s,
                         "error": f"Live GPS locate auth rejected (HTTP {status})."}
             if status == 429:
                 return {"ok": False, "outcome": "rate_limited", "http_status": 429, "res_code": res_code, "tz_detected": "",
+                        "elapsed_s": elapsed_s,
                         "error": "Hyundai rate-limited live GPS locate (HTTP 429). Paused 30m."}
             if status in (404, 405, 501):
                 return {"ok": False, "outcome": "unsupported", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "elapsed_s": elapsed_s,
                         "error": f"Live GPS endpoint not supported on India CCS2 (HTTP {status}). Paused 24h."}
             if status != 200 or not isinstance(data, dict):
                 return {"ok": False, "outcome": "http_error", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "elapsed_s": elapsed_s,
                         "error": f"Live GPS locate returned HTTP {status}."}
             if data.get("retCode") == "F" or data.get("error"):
                 return {"ok": False, "outcome": "rejected", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "elapsed_s": elapsed_s,
                         "error": f"Hyundai rejected live GPS locate (resCode={res_code or 'unknown'}). Paused 15m."}
             msg = data.get("resMsg")
             loc = _dig(msg, "gpsDetail") or msg if isinstance(msg, dict) else None
             if not isinstance(loc, dict):
                 return {"ok": False, "outcome": "no_valid_fix", "http_status": status, "res_code": res_code, "tz_detected": "",
+                        "elapsed_s": elapsed_s,
                         "error": "Hyundai returned HTTP 200 with no GPS payload."}
             fix_time, tz_detected = _parse_live_location_time(_dig(loc, "time"))
             lat, lon = _gps_number(_dig(loc, "coord", "lat")), _gps_number(_dig(loc, "coord", "lon"))
             if (not fix_time or lat is None or lon is None or abs(lat) > 90 or abs(lon) > 180
                     or (abs(lat) <= 0.001 and abs(lon) <= 0.001)):
                 return {"ok": False, "outcome": "no_valid_fix", "http_status": status, "res_code": res_code, "tz_detected": tz_detected,
+                        "elapsed_s": elapsed_s,
                         "error": f"Hyundai returned HTTP 200 without a valid dated fix (tz={tz_detected})."}
             alt, heading, speed = map(_gps_number, (_dig(loc, "coord", "alt"), _dig(loc, "head"), _dig(loc, "speed", "value")))
             fix = {
@@ -1102,4 +1115,5 @@ class BluelinkClient:
                 "heading_deg": heading if heading is not None and 0 <= heading < 360 else None,
                 "gps_speed_kmh": speed if speed is not None and 0 <= speed <= 350 else None,
             }
-            return {"ok": True, "outcome": "ok", "http_status": status, "res_code": res_code, "tz_detected": tz_detected, "fix": fix}
+            return {"ok": True, "outcome": "ok", "http_status": status, "res_code": res_code, "tz_detected": tz_detected,
+                    "elapsed_s": elapsed_s, "fix": fix}
